@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["io-util", "process"] }
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 handshaker-core = { path = "../handshaker-core", features = ["test-support"] }
 indexmap = { workspace = true }
 prost-reflect.workspace = true

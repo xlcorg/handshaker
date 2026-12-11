@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    call, collection, config, connect, env, json_text, request, row, server, write_bundle,
-    write_collection, write_config, write_environments,
+    call, collection, config, connect, connect_discovered, env, json_text, request, row, server,
+    write_bundle, write_collection, write_config, write_environments,
 };
 use handshaker_core::auth::RequestAuth;
 use handshaker_core::collections::HttpTemplate;
@@ -16,12 +16,15 @@ use handshaker_core::grpc::testing::{fixture_cached_contract, FakeTransport};
 use handshaker_core::grpc::{ContractCache, ContractKey, InMemoryContractCache, UnaryOutcome};
 use handshaker_core::history::{CallId, CallOrigin, CallRecord, HttpOutcome, RecordedCall};
 use handshaker_core::http::testing::FakeHttpTransport;
-use handshaker_core::http::{HeaderRow, HttpBody, HttpMethod, HttpResponse, ResponseBody};
+use handshaker_core::http::{
+    HeaderRow, HttpBody, HttpCallOptions, HttpMethod, HttpResponse, HttpTransport,
+    OutboundHttpRequest, ResponseBody,
+};
 use handshaker_core::mcp::environment_id;
 use handshaker_core::persist::{atomic_write_json, Envelope};
 use handshaker_mcp::fingerprint;
 use prost_reflect::Value;
-use rmcp::model::Tool;
+use rmcp::model::{CallToolRequestParams, Tool};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -171,14 +174,40 @@ async fn tools_advertise_schemas_and_annotations() {
             "object"
         );
     }
-    assert_readonly(find(&listed.tools, "list_requests"));
-    assert_readonly(find(&listed.tools, "get_request"));
-    assert_readonly(find(&listed.tools, "describe_method"));
-    assert_readonly(find(&listed.tools, "get_history"));
+    assert_local(
+        find(&listed.tools, "list_requests"),
+        "List allowed requests",
+    );
+    assert_local(find(&listed.tools, "get_request"), "Get request");
+    assert_local(find(&listed.tools, "get_history"), "Get call history");
+    let describe = find(&listed.tools, "describe_method");
+    assert_eq!(describe.title.as_deref(), Some("Describe gRPC method"));
+    assert_eq!(
+        describe
+            .annotations
+            .as_ref()
+            .and_then(|ann| ann.read_only_hint),
+        Some(true)
+    );
+    assert_eq!(
+        describe
+            .annotations
+            .as_ref()
+            .and_then(|ann| ann.open_world_hint),
+        Some(true)
+    );
     let send = find(&listed.tools, "send_request");
+    assert_eq!(send.title.as_deref(), Some("Send request"));
     let annotations = send.annotations.as_ref().unwrap();
     assert_eq!(annotations.destructive_hint, Some(true));
     assert_eq!(annotations.open_world_hint, Some(true));
+    for name in ["get_request", "describe_method", "send_request"] {
+        assert_eq!(
+            request_id_description(find(&listed.tools, name)),
+            Some("UUID from list_requests"),
+            "{name}"
+        );
+    }
     let properties = send
         .input_schema
         .get("properties")
@@ -209,13 +238,19 @@ fn find<'a>(tools: &'a [Tool], name: &str) -> &'a Tool {
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
-fn assert_readonly(tool: &Tool) {
-    assert_eq!(
-        tool.annotations.as_ref().and_then(|ann| ann.read_only_hint),
-        Some(true),
-        "{}",
-        tool.name
-    );
+fn assert_local(tool: &Tool, title: &str) {
+    assert_eq!(tool.title.as_deref(), Some(title), "{}", tool.name);
+    let annotations = tool.annotations.as_ref().unwrap();
+    assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
+    assert_eq!(annotations.open_world_hint, Some(false), "{}", tool.name);
+}
+
+fn request_id_description(tool: &Tool) -> Option<&str> {
+    tool.input_schema
+        .get("properties")?
+        .get("request_id")?
+        .get("description")?
+        .as_str()
 }
 
 #[tokio::test]
@@ -259,8 +294,11 @@ async fn disabled_config_rejects_every_tool_until_the_file_changes() {
         ),
         ("get_history", json!({})),
     ] {
-        let err = call(&session, name, args).await.unwrap_err();
-        assert!(err.contains("disabled"), "{name}: {err}");
+        let err = call(&session, name, args).await.unwrap_err().expect_tool();
+        assert!(
+            err.contains("disabled") && err.contains("Settings -> MCP -> Enable MCP"),
+            "{name}: {err}"
+        );
     }
 
     write_config(
@@ -331,7 +369,8 @@ async fn allowlist_hides_other_requests_and_refuses_them() {
         json!({"request_id": hidden, "env": env_id}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(hidden_send.contains("not allowed"), "{hidden_send}");
     let wrong_env = call(
         &session,
@@ -339,7 +378,8 @@ async fn allowlist_hides_other_requests_and_refuses_them() {
         json!({"request_id": allowed, "env": other_env}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(wrong_env.contains("not allowed"), "{wrong_env}");
     assert!(
         http.sent().is_empty(),
@@ -352,7 +392,8 @@ async fn allowlist_hides_other_requests_and_refuses_them() {
         json!({"request_id": allowed, "env": env_id, "target": "http://evil.test"}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(
         extra.contains("target") || extra.contains("unknown field"),
         "{extra}"
@@ -605,7 +646,8 @@ async fn resolve_errors_and_timeouts_stay_off_the_wire() {
         json!({"request_id": request_id, "env": env_id}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(unresolved.contains("missing"), "{unresolved}");
     assert_eq!(
         grpc.unary_calls.load(std::sync::atomic::Ordering::Relaxed),
@@ -618,7 +660,8 @@ async fn resolve_errors_and_timeouts_stay_off_the_wire() {
         json!({"request_id": request_id, "env": env_id, "timeout_ms": 50_000}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(too_long.contains("exceeds"), "{too_long}");
     assert_eq!(
         grpc.unary_calls.load(std::sync::atomic::Ordering::Relaxed),
@@ -653,7 +696,8 @@ async fn resolve_errors_and_timeouts_stay_off_the_wire() {
         json!({"request_id": request_id, "env": env_id, "timeout_ms": 50}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(deadline.contains("deadline exceeded"), "{deadline}");
 }
 
@@ -698,7 +742,8 @@ async fn http_validation_error_is_returned_and_query_override_is_grpc_only() {
         json!({"request_id": http_id, "env": env_id}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .expect_tool();
     assert!(invalid.to_ascii_lowercase().contains("url"), "{invalid}");
     let query = call(
         &session,
@@ -706,7 +751,8 @@ async fn http_validation_error_is_returned_and_query_override_is_grpc_only() {
         json!({"request_id": grpc_id, "env": env_id, "query_override": [{"key": "q", "value": "1"}]}),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+        .expect_tool();
     assert!(query.contains("query_override"), "{query}");
     assert_eq!(
         grpc.unary_calls.load(std::sync::atomic::Ordering::Relaxed),
@@ -866,4 +912,180 @@ async fn bundle_supplies_requests_without_reading_the_data_dir_copies() {
     assert_eq!(listed["requests"][0]["collection"], "bundled");
     assert_no_secrets(&listed);
     assert_eq!(fingerprint(dir.path()), before);
+}
+
+#[tokio::test]
+async fn initialize_and_discover_advertise_handshaker() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), &config(false, &[], &[], 15_000, 64));
+    let grpc = Arc::new(FakeTransport::default());
+    let http = FakeHttpTransport::replying([]);
+    let cache = Arc::new(InMemoryContractCache::new());
+    let legacy = connect(server(
+        dir.path(),
+        None,
+        grpc.clone(),
+        http.clone(),
+        cache.clone(),
+    ))
+    .await;
+    assert_server_identity(&legacy);
+    let modern = connect_discovered(server(dir.path(), None, grpc, http, cache)).await;
+    assert_server_identity(&modern);
+}
+
+fn assert_server_identity(session: &common::Session) {
+    let info = session.client.peer_info().expect("server info");
+    let server = info.server_info.as_ref().expect("serverInfo");
+    assert_eq!(server.name, "handshaker-mcp");
+    assert_eq!(server.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(server.title.as_deref(), Some("Handshaker MCP"));
+    let instructions = info.instructions.as_deref().expect("instructions");
+    for needle in [
+        "Call list_requests first",
+        "UUIDs returned by list_requests",
+        "describe_method before send_request",
+        "body_override replaces the entire request body",
+        "not isError",
+        "Settings -> MCP",
+        "do not retry",
+    ] {
+        assert!(
+            instructions.contains(needle),
+            "{needle} missing from {instructions}"
+        );
+    }
+    assert!(info.capabilities.tools.is_some());
+    assert!(info.capabilities.prompts.is_none());
+    assert!(info.capabilities.resources.is_none());
+}
+
+#[tokio::test]
+async fn refusals_are_tool_errors_and_a_corrupt_store_is_a_protocol_error() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), &config(true, &[], &[], 15_000, 64));
+    let session = connect(server(
+        dir.path(),
+        None,
+        Arc::new(FakeTransport::default()),
+        FakeHttpTransport::replying([]),
+        Arc::new(InMemoryContractCache::new()),
+    ))
+    .await;
+
+    let bad_id = call(&session, "get_request", json!({"request_id": "not-a-uuid"}))
+        .await
+        .unwrap_err()
+        .expect_tool();
+    assert!(bad_id.contains("not a UUID"), "{bad_id}");
+
+    let unknown = call(&session, "not_a_tool", json!({}))
+        .await
+        .unwrap_err()
+        .expect_protocol(-32602);
+    assert!(unknown.contains("tool not found"), "{unknown}");
+
+    let path = dir.path().join("mcp_config.json");
+    let raw = b"not-json";
+    std::fs::write(&path, raw).unwrap();
+    let fault = call(&session, "list_requests", json!({}))
+        .await
+        .unwrap_err()
+        .expect_protocol(-32603);
+    assert!(fault.contains("persistence error"), "{fault}");
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+}
+
+struct HangHttp {
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct DropGuard(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for HangHttp {
+    async fn send(
+        &self,
+        _request: OutboundHttpRequest,
+        _opts: HttpCallOptions,
+    ) -> Result<HttpResponse, handshaker_core::CoreError> {
+        self.entered
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _guard = DropGuard(self.dropped.clone());
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancelled_send_drops_the_in_flight_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let request_id = id(REQUEST);
+    let env_id = environment_id("prod");
+    write_environments(dir.path(), &[env("prod", &[])]);
+    write_collection(
+        dir.path(),
+        &collection(
+            id(COLLECTION),
+            "payments",
+            vec![request(
+                request_id,
+                "Hang",
+                http_template("http://example.test/hang", "{}"),
+            )],
+        ),
+    );
+    write_config(
+        dir.path(),
+        &config(true, &[env_id], &[request_id], 30_000, 64),
+    );
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let http = Arc::new(HangHttp {
+        entered: entered.clone(),
+        dropped: dropped.clone(),
+    });
+    let session = connect(server(
+        dir.path(),
+        None,
+        Arc::new(FakeTransport::default()),
+        http,
+        Arc::new(InMemoryContractCache::new()),
+    ))
+    .await;
+    let peer = session.client.peer().clone();
+    let pending = tokio::spawn(async move {
+        let args = json!({
+            "request_id": request_id.to_string(),
+            "env": env_id.to_string(),
+        });
+        peer.call_tool(
+            CallToolRequestParams::new("send_request".to_string())
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+    });
+    let started = tokio::time::Instant::now();
+    while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+        if started.elapsed() > Duration::from_secs(2) {
+            panic!("send_request never reached the transport");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    pending.abort();
+    let cancelled = tokio::time::Instant::now();
+    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+        if cancelled.elapsed() > Duration::from_secs(2) {
+            panic!("notifications/cancelled left the outbound call running");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let listed = call(&session, "list_requests", json!({})).await.unwrap();
+    assert_eq!(listed["requests"][0]["name"], "Hang");
 }

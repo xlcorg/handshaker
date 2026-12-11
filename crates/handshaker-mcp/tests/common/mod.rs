@@ -16,11 +16,54 @@ use handshaker_core::mcp::{store_mcp_config, McpConfig};
 use handshaker_core::persist::{atomic_write_json, Envelope};
 use handshaker_mcp::HandshakerServer;
 use indexmap::IndexMap;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService, ServiceExt};
-use rmcp::ServiceError;
+use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceError};
 use serde_json::Value;
 use uuid::Uuid;
+
+/// An `isError` tool result, or a JSON-RPC protocol error.
+#[derive(Debug)]
+pub enum CallError {
+    /// Tool result with `isError: true`. The message is the text content.
+    Tool(String),
+    /// JSON-RPC `error` object. `code` is the numeric code, such as `-32603`.
+    Protocol { code: i32, message: String },
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallError::Tool(message) => write!(f, "isError: {message}"),
+            CallError::Protocol { code, message } => write!(f, "JSON-RPC {code}: {message}"),
+        }
+    }
+}
+
+impl CallError {
+    /// The tool-result text. Panics when the failure was a JSON-RPC error.
+    pub fn expect_tool(self) -> String {
+        match self {
+            CallError::Tool(message) => message,
+            CallError::Protocol { code, message } => {
+                panic!("expected an isError tool result, got JSON-RPC {code}: {message}")
+            }
+        }
+    }
+
+    /// The protocol-error message when `code` matches. Panics on a tool result.
+    pub fn expect_protocol(self, code: i32) -> String {
+        match self {
+            CallError::Protocol { code: got, message } if got == code => message,
+            CallError::Protocol { code: got, message } => {
+                panic!("expected JSON-RPC {code}, got {got}: {message}")
+            }
+            CallError::Tool(message) => {
+                panic!("expected JSON-RPC {code}, got an isError tool result: {message}")
+            }
+        }
+    }
+}
 
 pub struct Session {
     pub client: RunningService<RoleClient, ()>,
@@ -34,7 +77,23 @@ impl Drop for Session {
 }
 
 /// Drive `server` over rmcp's in-memory byte pipe (`tokio::io::duplex`).
+/// The client uses the legacy `initialize` handshake.
 pub async fn connect(server: HandshakerServer) -> Session {
+    connect_with(server, ClientLifecycleMode::Initialize).await
+}
+
+/// Same pipe as [`connect`], speaking `server/discover` at protocol 2026-07-28.
+pub async fn connect_discovered(server: HandshakerServer) -> Session {
+    connect_with(
+        server,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
+    .await
+}
+
+async fn connect_with(server: HandshakerServer, lifecycle: ClientLifecycleMode) -> Session {
     let (server_io, client_io) = tokio::io::duplex(1024 * 1024);
     let server_task = tokio::spawn(async move {
         let running = server
@@ -43,22 +102,32 @@ pub async fn connect(server: HandshakerServer) -> Session {
             .expect("mcp server failed to start");
         let _ = running.waiting().await;
     });
-    let client = ().serve(client_io).await.expect("mcp client failed to start");
+    let client =
+        ().serve_with_lifecycle(client_io, lifecycle)
+            .await
+            .expect("mcp client failed to start");
     Session {
         client,
         server: server_task,
     }
 }
 
-pub async fn call(session: &Session, name: &str, args: Value) -> Result<Value, String> {
+pub async fn call(session: &Session, name: &str, args: Value) -> Result<Value, CallError> {
     let params = match args.as_object() {
         Some(object) => CallToolRequestParams::new(name.to_string()).with_arguments(object.clone()),
         None => CallToolRequestParams::new(name.to_string()),
     };
     match session.client.call_tool(params).await {
-        Ok(result) if result.is_error.unwrap_or(false) => Err(tool_text(&result)),
+        Ok(result) if result.is_error.unwrap_or(false) => Err(CallError::Tool(tool_text(&result))),
         Ok(result) => Ok(result.structured_content.unwrap_or(Value::Null)),
-        Err(err) => Err(explain(&err)),
+        Err(ServiceError::McpError(error)) => Err(CallError::Protocol {
+            code: error.code.0,
+            message: error.message.into_owned(),
+        }),
+        Err(err) => Err(CallError::Protocol {
+            code: 0,
+            message: err.to_string(),
+        }),
     }
 }
 
@@ -69,10 +138,6 @@ fn tool_text(result: &CallToolResult) -> String {
         .filter_map(|block| block.as_text().map(|text| text.text.clone()))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn explain(err: &ServiceError) -> String {
-    err.to_string()
 }
 
 pub fn env(name: &str, vars: &[(&str, &str)]) -> Environment {
