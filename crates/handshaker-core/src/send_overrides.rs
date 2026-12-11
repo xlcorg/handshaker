@@ -292,7 +292,7 @@ async fn body_override_matrix_keeps_form_and_rejects_a_kind_mismatch() {
         None,
         None,
         opts(),
-        &overrides(Some(BodyOverride::None), None),
+        &overrides(Some(BodyOverride::None {}), None),
     )
     .await
     .unwrap();
@@ -354,9 +354,9 @@ async fn grpc_rejects_a_non_json_body_and_any_query_override() {
 #[tokio::test]
 async fn http_report_tls_used_comes_from_the_response_that_was_kept() {
     let mut unauthorized = status_response(401);
-    unauthorized.tls_used = false;
+    unauthorized.tls_used = Some(false);
     let mut ok = status_response(200);
-    ok.tls_used = true;
+    ok.tls_used = Some(true);
     let http = FakeHttpTransport::replying([Ok(unauthorized), Ok(ok)]);
     let mut saved = template(HttpBody::None, vec![]);
     saved.auth = RequestAuth::Override(crate::send::tests::oauth_template());
@@ -378,6 +378,42 @@ async fn http_report_tls_used_comes_from_the_response_that_was_kept() {
     .unwrap();
     assert_eq!(report.response.status, 200);
     assert!(report.tls_used);
+}
+
+#[tokio::test]
+async fn an_invalid_json_override_never_reaches_the_transport() {
+    let saved = template(HttpBody::Json { text: "{}".into() }, vec![]);
+    let http = FakeHttpTransport::replying([Ok(status_response(200))]);
+    let err = http_sender(http.clone(), Arc::new(NoBuiltins))
+        .send_http(
+            &saved,
+            None,
+            None,
+            opts(),
+            &overrides(Some(BodyOverride::Json { text: "{".into() }), None),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidOverride(_)));
+    assert!(http.sent().is_empty());
+
+    let ok = FakeHttpTransport::replying([Ok(status_response(200))]);
+    http_sender(ok.clone(), Arc::new(NoBuiltins))
+        .send_http(
+            &saved,
+            None,
+            None,
+            opts(),
+            &overrides(
+                Some(BodyOverride::Json {
+                    text: r#"{"a" : 1}"#.into(),
+                }),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.sent()[0].body.as_deref(), Some(br#"{"a" : 1}"#.as_slice()));
 }
 
 fn grpc_opts() -> crate::grpc::invoke::CallOptions {

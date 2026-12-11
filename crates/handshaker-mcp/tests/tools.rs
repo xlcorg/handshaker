@@ -111,7 +111,7 @@ fn http_response(body: &str) -> HttpResponse {
         size_bytes: body.len() as u64,
         elapsed_ms: 4,
         truncation: None,
-        tls_used: false,
+        tls_used: Some(false),
     }
 }
 
@@ -856,7 +856,7 @@ fn history_record(n: u128, request: Option<Uuid>) -> CallRecord {
                     size_bytes: 2,
                     elapsed_ms: 5,
                     truncation: None,
-                    tls_used: false,
+                    tls_used: None,
                 },
             },
         },

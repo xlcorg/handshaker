@@ -84,15 +84,10 @@ pub struct HttpResponse {
     /// Set when [`OnExceed::KeepPrefix`] retained a prefix of a larger body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Truncation>,
-    /// `true` when `response.url().scheme()` was `https` for the response that
-    /// was read. Omitted from history JSON when false so older files stay unchanged;
-    /// a missing flag there means the connection method was not recorded.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub tls_used: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
+    /// `Some(true)` when the response URL scheme was `https`, `Some(false)` for
+    /// `http`. `None` is a legacy record that never stored the scheme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_used: Option<bool>,
 }
 
 /// How much of an over-cap body was kept. `total_bytes` is `response.content_length()`

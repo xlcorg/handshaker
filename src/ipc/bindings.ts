@@ -1068,6 +1068,14 @@ export type HttpResponseIpc = {
   body: ResponseBodyIpc;
   size_bytes: number;
   elapsed_ms: number;
+  /**
+   * Absent on a record written before the field existed.
+   */
+  truncation?: TruncationIpc | null;
+  /**
+   * `Some(false)` is HTTP, `Some(true)` is HTTPS, `None` is legacy unknown.
+   */
+  tls_used?: boolean | null;
 };
 /**
  * `auth_used` is the picked config in template form, `{ kind: "none" }` when
@@ -1462,6 +1470,10 @@ export type SummaryLineIpc =
  * narrow on a kind instead of regex-parsing the message string.
  */
 export type TransportKindIpc = "Refused" | "Tls" | "Dns" | "Other";
+/**
+ * Sizes and times saturate at `u32::MAX`: specta forbids u64 at the IPC boundary.
+ */
+export type TruncationIpc = { kept_bytes: number; total_bytes: number | null };
 export type UiStateIpc = {
   sort_key: string | null;
   active_request: ActiveRequestRefIpc | null;

@@ -64,7 +64,7 @@ pub fn status_response(status: u16) -> HttpResponse {
         size_bytes: 0,
         elapsed_ms: 0,
         truncation: None,
-        tls_used: false,
+        tls_used: Some(false),
     }
 }
 

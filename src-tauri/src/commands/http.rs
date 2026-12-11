@@ -157,7 +157,7 @@ mod tests {
             size_bytes: 17,
             elapsed_ms: u64::from(u32::MAX) + 5,
             truncation: None,
-            tls_used: false,
+            tls_used: Some(false),
         })]);
         let state = state_over(fake.clone());
         state
@@ -196,6 +196,7 @@ mod tests {
                     "body": { "type": "json", "text": "{\n  \"error\": \"gone\"\n}" },
                     "size_bytes": 17,
                     "elapsed_ms": 4294967295u32,
+                    "tls_used": false,
                 },
                 "auth_used": { "kind": "none" },
             })

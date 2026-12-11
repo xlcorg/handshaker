@@ -86,7 +86,7 @@ impl HttpTransport for ReqwestTransport {
         let started = Instant::now();
         let mut response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
-        let tls_used = response.url().scheme() == "https";
+        let tls_used = Some(response.url().scheme() == "https");
         // Known only from the header. Chunked responses leave this as None.
         let declared_len = response.content_length();
         let headers = response
@@ -185,7 +185,7 @@ async fn read_prefix(
         let size = bytes.len() as u64;
         return Ok((classify_response(content_type, &bytes), size, None));
     }
-    let (body, kept) = classify_kept(content_type, &bytes);
+    let (body, kept) = classify_kept(&bytes);
     Ok((
         body,
         kept as u64,
@@ -303,7 +303,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status, 302);
-        assert!(!response.tls_used);
+        assert_eq!(response.tls_used, Some(false));
         assert_eq!(response.reason, "Found");
         assert!(response.headers.contains(&HeaderRow {
             name: "location".into(),
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(response.body, ResponseBody::TooLarge { limit_bytes: 16 });
         assert_eq!(response.size_bytes, 64);
         assert_eq!(response.truncation, None);
-        assert!(!response.tls_used);
+        assert_eq!(response.tls_used, Some(false));
     }
 
     #[tokio::test]
@@ -363,7 +363,35 @@ mod tests {
             })
         );
         assert_eq!(response.size_bytes, text.len() as u64);
-        assert!(!response.tls_used);
+        assert_eq!(response.tls_used, Some(false));
+    }
+
+    #[tokio::test]
+    async fn keep_prefix_keeps_a_valid_json_prefix_inside_the_cap() {
+        let server = MockServer::start().await;
+        let prefix = b"[\"a\"]   ";
+        let mut body = prefix.to_vec();
+        body.extend(b"xxxxxxxxxxxxxxxx");
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"),
+            )
+            .mount(&server)
+            .await;
+
+        let response = transport()
+            .send(
+                outbound(server.uri()).await,
+                capped(prefix.len(), OnExceed::KeepPrefix),
+            )
+            .await
+            .unwrap();
+
+        let ResponseBody::Text { text } = response.body else {
+            panic!("raw prefix, got {:?}", response.body);
+        };
+        assert!(text.len() <= prefix.len(), "{text:?}");
+        assert_eq!(text.as_bytes(), prefix);
     }
 
     #[tokio::test]

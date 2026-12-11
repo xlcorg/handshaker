@@ -467,7 +467,7 @@ pub(crate) mod testing {
             size_bytes: 2,
             elapsed_ms: 9,
             truncation: None,
-            tls_used: false,
+            tls_used: None,
         }
     }
 
@@ -761,6 +761,46 @@ mod tests {
             unary(1, 2.0, RecordedBody::Omitted { size_bytes: 9 })
         );
         assert_eq!(record.source, RequestSource::User);
+    }
+
+    #[test]
+    fn http_response_keeps_known_tls_and_a_prefix() {
+        let samples = [
+            (None, None),
+            (Some(false), None),
+            (
+                Some(true),
+                Some(crate::http::Truncation {
+                    kept_bytes: 4,
+                    total_bytes: Some(9),
+                }),
+            ),
+            (
+                Some(false),
+                Some(crate::http::Truncation {
+                    kept_bytes: 8,
+                    total_bytes: None,
+                }),
+            ),
+        ];
+        for (tls_used, truncation) in samples {
+            let mut response = http_response(200, "OK", ResponseBody::Empty);
+            response.tls_used = tls_used;
+            response.truncation = truncation;
+            let json = serde_json::to_value(&response).unwrap();
+            match tls_used {
+                None => assert!(json.get("tls_used").is_none()),
+                Some(flag) => assert_eq!(json["tls_used"], flag),
+            }
+            let back: crate::http::HttpResponse = serde_json::from_value(json).unwrap();
+            assert_eq!(back.tls_used, tls_used);
+            assert_eq!(back.truncation, truncation);
+        }
+
+        let legacy = r#"{"status":200,"reason":"OK","headers":[],"body":{"type":"empty"},"size_bytes":0,"elapsed_ms":1}"#;
+        let loaded: crate::http::HttpResponse = serde_json::from_str(legacy).unwrap();
+        assert_eq!(loaded.tls_used, None);
+        assert_eq!(loaded.truncation, None);
     }
 
     #[test]

@@ -147,7 +147,10 @@ impl Sender {
         }
         let literal_body = match &overrides.body {
             None => None,
-            Some(crate::agent_wire::BodyOverride::Json { text }) => Some(text.clone()),
+            Some(crate::agent_wire::BodyOverride::Json { text }) => {
+                crate::http::body::require_json_text(text)?;
+                Some(text.clone())
+            }
             Some(_) => {
                 return Err(CoreError::InvalidOverride(
                     "gRPC body override must be json".into(),
@@ -231,7 +234,7 @@ impl Sender {
             .await?;
 
         Ok(HttpSendReport {
-            tls_used: response.tls_used,
+            tls_used: response.tls_used.unwrap_or(false),
             response,
             auth_used: auth.into_picked(),
         })

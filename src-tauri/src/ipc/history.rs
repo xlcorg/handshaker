@@ -762,7 +762,7 @@ pub(crate) mod tests {
                         size_bytes: 4,
                         elapsed_ms: 80,
                         truncation: None,
-                        tls_used: false,
+                        tls_used: None,
                     },
                 },
             },

@@ -131,8 +131,9 @@ fn literal_http_body(saved: &HttpBody, ov: &BodyOverride) -> Result<ResolvedBody
             .collect()
     };
     match (saved, ov) {
-        (_, BodyOverride::None) => Ok(ResolvedBody::None),
+        (_, BodyOverride::None {}) => Ok(ResolvedBody::None),
         (HttpBody::None | HttpBody::Json { .. }, BodyOverride::Json { text }) => {
+            super::body::require_json_text(text)?;
             Ok(ResolvedBody::Json(text.clone()))
         }
         (HttpBody::None | HttpBody::Text { .. }, BodyOverride::Text { text }) => {

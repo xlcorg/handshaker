@@ -70,18 +70,39 @@ pub(crate) fn classify_response(content_type: Option<&str>, bytes: &[u8]) -> Res
     }
 }
 
-/// Classify a prefix that was cut at `max_body_bytes`. A trailing partial UTF-8
-/// sequence is trimmed; an invalid byte earlier in the buffer stays binary.
-/// Partial JSON is text, not an error.
-pub(crate) fn classify_kept(content_type: Option<&str>, bytes: &[u8]) -> (ResponseBody, usize) {
+/// A prefix cut at `max_body_bytes`. Text stays the raw UTF-8 bytes — valid JSON
+/// is not pretty-printed, because that can grow past the cap. A trailing partial
+/// character is trimmed. An invalid byte earlier in the buffer stays binary.
+pub(crate) fn classify_kept(bytes: &[u8]) -> (ResponseBody, usize) {
     match std::str::from_utf8(bytes) {
-        Ok(_) => (classify_response(content_type, bytes), bytes.len()),
+        Ok(text) => (kept_text(text), bytes.len()),
         Err(err) if err.error_len().is_none() => {
             let end = err.valid_up_to();
-            (classify_response(content_type, &bytes[..end]), end)
+            let text = std::str::from_utf8(&bytes[..end]).unwrap_or("");
+            (kept_text(text), end)
         }
         Err(_) => (ResponseBody::Binary, bytes.len()),
     }
+}
+
+fn kept_text(text: &str) -> ResponseBody {
+    if text.is_empty() {
+        ResponseBody::Empty
+    } else {
+        ResponseBody::Text {
+            text: text.to_string(),
+        }
+    }
+}
+
+/// `Ok` keeps `text` unchanged. Invalid JSON is `InvalidOverride`, before auth or the network.
+pub(crate) fn require_json_text(text: &str) -> Result<(), crate::error::CoreError> {
+    if serde_json::from_str::<IgnoredAny>(text).is_err() {
+        return Err(crate::error::CoreError::InvalidOverride(
+            "json override is not valid json".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn reindent_json_lexemes(text: &str) -> Option<String> {

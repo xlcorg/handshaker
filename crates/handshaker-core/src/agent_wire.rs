@@ -12,8 +12,8 @@ pub enum ClientFrame {
     Hello(Hello),
     Call(Call),
     Cancel { id: u64 },
-    Ping,
-    Bye,
+    Ping {},
+    Bye {},
 }
 
 /// App → proxy.
@@ -23,7 +23,7 @@ pub enum ServerFrame {
     Welcome(Welcome),
     Rejected(Rejected),
     Reply(Reply),
-    Pong,
+    Pong {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +71,7 @@ pub struct Call {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CallRequest {
-    ListRequests,
+    ListRequests {},
     GetRequest {
         request_id: Uuid,
     },
@@ -103,7 +103,7 @@ pub enum BodyOverride {
     Json { text: String },
     Text { text: String },
     Form { fields: Vec<QueryRow> },
-    None,
+    None {},
 }
 
 /// One query or form row in an override. Order is the wire order.
@@ -195,7 +195,7 @@ pub struct WireHeader {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BodyOut {
-    Empty,
+    Empty {},
     Complete {
         text: String,
         bytes: u64,
@@ -297,7 +297,7 @@ mod tests {
 
         assert_eq!(
             round_trip::<BodyOverride>(r#"{"kind":"none"}"#),
-            BodyOverride::None
+            BodyOverride::None {}
         );
 
         let report = round_trip::<SendReport>(
@@ -333,7 +333,7 @@ mod tests {
             call,
             ClientFrame::Call(Call {
                 id: 7,
-                call: CallRequest::ListRequests
+                call: CallRequest::ListRequests {}
             })
         );
 
@@ -366,6 +366,14 @@ mod tests {
             r#"{"method":"get_request","request_id":"00000000-0000-4000-8000-000000000001","nope":1}"#
         )
         .is_err());
+        assert!(serde_json::from_str::<BodyOverride>(r#"{"kind":"none","text":"payload"}"#).is_err());
+        assert!(
+            serde_json::from_str::<CallRequest>(r#"{"method":"list_requests","env":"dev"}"#).is_err()
+        );
+        assert!(serde_json::from_str::<ClientFrame>(r#"{"frame":"ping","extra":1}"#).is_err());
+        assert!(serde_json::from_str::<ClientFrame>(r#"{"frame":"bye","extra":1}"#).is_err());
+        assert!(serde_json::from_str::<ServerFrame>(r#"{"frame":"pong","extra":1}"#).is_err());
+        assert!(serde_json::from_str::<BodyOut>(r#"{"state":"empty","text":"x"}"#).is_err());
     }
 
     #[test]
