@@ -14,10 +14,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `--config` merges tauri.release.conf.json (externalBin only).
+          # That file is not a platform config, so `cargo test` and
+          # `tauri dev` never require src-tauri/binaries/ to exist.
+          # Paths in `args` are relative to the repo root; tauri-action
+          # reads them before it changes into src-tauri.
           - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
+            args: "--target aarch64-apple-darwin --config src-tauri/tauri.release.conf.json"
           - platform: windows-latest
-            args: ""
+            args: "--config src-tauri/tauri.release.conf.json"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +45,36 @@ jobs:
 
       - name: Install frontend deps
         run: pnpm install
+
+      # Stage handshaker-mcp where tauri-build looks for externalBin:
+      # src-tauri/binaries/handshaker-mcp-<target-triple>[.exe].
+      # The bundler strips the triple, so the installed file is
+      # Contents/MacOS/handshaker-mcp or handshaker-mcp.exe beside
+      # Handshaker.exe. APPLE_SIGNING_IDENTITY "-" below ad-hoc signs
+      # that sidecar with the rest of the .app. createUpdaterArtifacts
+      # in tauri.conf.json packs the signed app / NSIS installer, sidecar
+      # included; the release overlay does not turn it off.
+      - name: Build and stage handshaker-mcp
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/binaries
+          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
+            triple="aarch64-apple-darwin"
+            cargo build --release -p handshaker-mcp --target "$triple"
+            cp "target/${triple}/release/handshaker-mcp" \
+              "src-tauri/binaries/handshaker-mcp-${triple}"
+          else
+            triple="x86_64-pc-windows-msvc"
+            host="$(rustc -vV | sed -n 's/^host: //p')"
+            if [ "$host" != "$triple" ]; then
+              echo "windows-latest host is ${host}, expected ${triple}" >&2
+              exit 1
+            fi
+            cargo build --release -p handshaker-mcp
+            cp "target/release/handshaker-mcp.exe" \
+              "src-tauri/binaries/handshaker-mcp-${triple}.exe"
+          fi
 
       - name: Build & release
         uses: tauri-apps/tauri-action@v0
