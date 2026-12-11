@@ -5,10 +5,11 @@ import { MetadataEditor } from "@/features/workflow/MetadataEditor";
 import type { VarCandidate } from "@/features/vars/candidates";
 import type { ResolveKey } from "@/features/workflow/resolveKey";
 import { messages } from "@/lib/messages";
+import { RequestMcpSettings } from "@/features/mcp/RequestMcpSettings";
 import { HttpAuthTab, type HttpAuthCollection } from "./HttpAuthTab";
 import { HttpBodyEditor } from "./HttpBodyEditor";
 
-type Tab = "params" | "headers" | "body" | "auth";
+type Tab = "params" | "headers" | "body" | "auth" | "settings";
 
 export interface HttpRequestTabsProps {
   draftId: string;
@@ -19,6 +20,8 @@ export interface HttpRequestTabsProps {
   varCandidates?: VarCandidate[];
   resolver?: (t: string) => Promise<ResolutionReportIpc>;
   resolveKey?: ResolveKey;
+  /** Saved request id, when this draft is bound to a collection item. */
+  requestId?: string | null;
 }
 
 export function HttpRequestTabs({
@@ -30,6 +33,7 @@ export function HttpRequestTabs({
   varCandidates,
   resolver,
   resolveKey,
+  requestId = null,
 }: HttpRequestTabsProps) {
   const [tab, setTab] = useState<Tab>("params");
   const t = messages.http.tabs;
@@ -55,6 +59,7 @@ export function HttpRequestTabs({
             { value: "headers", label: t.headers },
             { value: "body", label: t.body },
             { value: "auth", label: t.auth },
+            { value: "settings", label: messages.settings.mcp.tab },
           ]}
         />
       </div>
@@ -84,6 +89,7 @@ export function HttpRequestTabs({
             />
           </div>
         )}
+        {tab === "settings" && <RequestMcpSettings requestId={requestId} />}
       </div>
     </div>
   );

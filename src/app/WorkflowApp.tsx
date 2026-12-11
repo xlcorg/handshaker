@@ -10,7 +10,11 @@ import {
 import type { SavedRequestIpc } from "@/ipc/bindings";
 import { Titlebar } from "@/features/shell/Titlebar";
 import { AppVersionBadge } from "@/features/shell/AppVersionBadge";
-import { SettingsDialog } from "@/features/settings/SettingsDialog";
+import {
+  SettingsDialog,
+  type SettingsSection,
+} from "@/features/settings/SettingsDialog";
+import { useMcpConfigOptional } from "@/features/mcp/McpConfigProvider";
 import { envActiveGet } from "@/ipc/client";
 import { SidebarShell } from "@/features/catalog/SidebarShell";
 import { CollectionOverview } from "@/features/catalog/overview/CollectionOverview";
@@ -69,6 +73,15 @@ export function WorkflowApp() {
   // The ONE shared catalog instance — feeds overview + Save dialog AND the sidebar.
   const cat = useCatalog();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("appearance");
+  const mcp = useMcpConfigOptional();
+  useEffect(() => {
+    mcp?.registerOpenSettings(() => {
+      setSettingsSection("mcp");
+      setSettingsOpen(true);
+    });
+  }, [mcp]);
   const [panelCollectionId, setPanelCollectionId] = useState<string | null>(
     null,
   );
@@ -452,7 +465,12 @@ export function WorkflowApp() {
           }}
         />
 
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <SettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          section={settingsSection}
+          onSectionChange={setSettingsSection}
+        />
 
         <CommandPalette
           open={paletteOpen}

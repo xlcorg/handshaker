@@ -207,6 +207,7 @@ export function CallPanel({
             varCandidates={varCandidates}
             metadataResolver={varsResolverFor(step.collectionId)}
             metadataResolveKey={addressResolveKey}
+            requestId={origin?.requestId ?? null}
           />
         }
         response={

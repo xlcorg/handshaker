@@ -18,6 +18,7 @@ import {
 } from "@/features/http/model";
 import { bleedStyle, selectedRowClass } from "./bleed";
 import { messages } from "@/lib/messages";
+import { useMcpConfigOptional } from "@/features/mcp/McpConfigProvider";
 
 const m = messages.catalog.rowMenu;
 
@@ -69,6 +70,8 @@ export function RequestRow({
   depth = 1,
   cb,
 }: RequestRowProps) {
+  const mcp = useMcpConfigOptional();
+  const mcpAllowed = mcp?.isRequestAllowed(req.id) ?? false;
   const editing = cb.editingId === req.id;
   const active = cb.activeItemId === req.id;
   const focused = cb.focusedId === req.id;
@@ -173,6 +176,16 @@ export function RequestRow({
               <span className="min-w-0 flex-1 truncate text-left">
                 {req.name || req.template.method}
               </span>
+              {mcpAllowed ? (
+                <span
+                  className={cn(
+                    "shrink-0 rounded-sm border border-border px-1 py-px font-mono text-[9px] font-medium leading-none tracking-wide text-muted-foreground",
+                    !mcp?.config?.enabled && "opacity-40",
+                  )}
+                >
+                  {messages.settings.mcp.badge}
+                </span>
+              ) : null}
             </div>
           </SidebarMenuSubButton>
         )}
