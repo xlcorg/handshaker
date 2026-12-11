@@ -174,7 +174,7 @@ async fn read_prefix(
     if !hit_cap && bytes.len() == cap {
         hit_cap = response.chunk().await.map_err(transport_error)?.is_some();
     }
-    let (body, kept) = classify_kept(&bytes);
+    let (body, kept) = classify_kept(&bytes, hit_cap);
     let truncation = hit_cap.then_some(Truncation {
         kept_bytes: kept as u64,
         total_bytes: declared_len,
@@ -464,6 +464,31 @@ mod tests {
                 total_bytes: Some(7)
             })
         );
+    }
+
+    #[tokio::test]
+    async fn keep_prefix_keeps_a_finished_incomplete_utf8_body_binary() {
+        for body in [b"abc\xD0".as_slice(), b"\xD0".as_slice()] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(body, "application/octet-stream"),
+                )
+                .mount(&server)
+                .await;
+
+            let response = transport()
+                .send(
+                    outbound(server.uri()).await,
+                    capped(1024, OnExceed::KeepPrefix),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.body, ResponseBody::Binary, "{body:?}");
+            assert_eq!(response.size_bytes, body.len() as u64, "{body:?}");
+            assert!(response.truncation.is_none(), "{body:?}");
+        }
     }
 
     #[tokio::test]
