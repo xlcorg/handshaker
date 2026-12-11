@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod auth;
 pub mod base64;
 pub mod bundle;

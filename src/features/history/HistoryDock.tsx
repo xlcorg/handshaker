@@ -304,6 +304,14 @@ function Row({
               <KindBadge kind={line.kind} />
             </>
           )}
+          {row.source.kind === "agent" && (
+            <span
+              data-testid="history-agent-badge"
+              className="shrink-0 rounded-full border border-border px-1.5 text-[10px] text-muted-foreground"
+            >
+              {m.row.agent(row.source.client)}
+            </span>
+          )}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           <span className={cn("h-1.5 w-1.5 flex-none rounded-full", ok ? "bg-ok" : "bg-destructive")} aria-hidden />

@@ -74,6 +74,7 @@ pub struct Collection {
 /// A node in the tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Folder(Folder),
     Request(SavedRequest),

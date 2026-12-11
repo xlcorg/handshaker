@@ -44,7 +44,7 @@ indexmap = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util"] }
 async-trait.workspace = true
 uuid = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -93,6 +93,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+handshaker-agent-ipc-win = { path = "../crates/handshaker-agent-ipc-win" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 webview2-com = "0.38"
 windows = { version = "0.61", features = [

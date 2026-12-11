@@ -11,6 +11,7 @@ import { compactFocusRing } from "@/lib/focusRing";
 import { messages } from "@/lib/messages";
 import { Kbd } from "@/components/ui/kbd";
 import { nextSplit } from "@/features/shell/splitDirection";
+import { AgentBadge } from "@/features/shell/AgentBadge";
 
 const btn =
   `h-5 w-6 rounded-sm inline-flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground ${compactFocusRing}`;
@@ -54,6 +55,7 @@ export function Titlebar({
       </div>
 
       <div data-tauri-drag-region className="flex items-center gap-0.5">
+        <AgentBadge />
         <Tooltip content={messages.shell.titlebar.toggleSidebar} side="bottom">
           <button type="button" onClick={() => setPref("sidebar", !prefs.sidebar)} className={btn} aria-label={messages.shell.titlebar.toggleSidebar}>
             <PanelLeft size={13} />

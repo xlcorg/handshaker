@@ -278,6 +278,9 @@ pub struct CallSummary {
     pub id: CallId,
     pub started_at_ms: f64,
     pub elapsed_ms: u64,
+    /// Missing on a legacy `index.json` row. Those rows load as [`RequestSource::User`].
+    #[serde(default)]
+    pub source: RequestSource,
     #[serde(flatten)]
     pub line: SummaryLine,
 }
@@ -334,6 +337,7 @@ impl CallRecord {
             id: self.id,
             started_at_ms: self.started_at_ms,
             elapsed_ms: self.elapsed_ms,
+            source: self.source.clone(),
             line,
         }
     }
@@ -603,6 +607,7 @@ mod tests {
                 id: CallId(Uuid::from_u128(7)),
                 started_at_ms: 1_791_640_800_123.0,
                 elapsed_ms: 12,
+                source: RequestSource::User,
                 line: SummaryLine::Grpc {
                     kind: CallKind::Unary,
                     service: "echo.v1.Echo".into(),
@@ -623,6 +628,7 @@ mod tests {
                 "id": "00000000-0000-0000-0000-000000000007",
                 "started_at_ms": 3.0,
                 "elapsed_ms": 12,
+                "source": { "kind": "user" },
                 "protocol": "grpc",
                 "kind": "unary",
                 "service": "echo.v1.Echo",
@@ -715,6 +721,7 @@ mod tests {
                 id: CallId(Uuid::from_u128(3)),
                 started_at_ms: 4.0,
                 elapsed_ms: 12,
+                source: RequestSource::User,
                 line: SummaryLine::Http {
                     method: HttpMethod::Get,
                     url_template: "{{base}}/users".into(),
@@ -728,6 +735,7 @@ mod tests {
                 "id": "00000000-0000-0000-0000-000000000004",
                 "started_at_ms": 5.0,
                 "elapsed_ms": 12,
+                "source": { "kind": "user" },
                 "protocol": "http",
                 "method": "GET",
                 "url_template": "{{base}}/users",
@@ -835,5 +843,40 @@ mod tests {
             serde_json::json!({ "kind": "agent", "client": "cursor", "session_id": session })
         );
         assert_eq!(serde_json::from_value::<CallRecord>(json).unwrap(), agent);
+    }
+
+    #[test]
+    fn summary_source_defaults_for_a_legacy_index_and_survives_reload() {
+        let legacy = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000007",
+            "started_at_ms": 3.0,
+            "elapsed_ms": 12,
+            "protocol": "grpc",
+            "kind": "unary",
+            "service": "echo.v1.Echo",
+            "method": "Say",
+            "address_template": "{{host}}:50051",
+            "ending": { "type": "status", "code": 0 },
+        });
+        let summary: CallSummary = serde_json::from_value(legacy).unwrap();
+        assert_eq!(summary.source, RequestSource::User);
+
+        let dir = tempfile::tempdir().unwrap();
+        let session = Uuid::from_u128(4);
+        let mut record = unary(7, 10.0, RecordedBody::Inline { json: "{}".into() });
+        record.source = RequestSource::Agent {
+            client: "cursor".into(),
+            session_id: session,
+        };
+        FileHistoryStore::load(dir.path())
+            .unwrap()
+            .append(record.clone())
+            .unwrap();
+        let loaded = FileHistoryStore::load(dir.path()).unwrap();
+        assert_eq!(loaded.list().rows[0].source, record.source);
+        assert_eq!(
+            loaded.get(record.id).unwrap().unwrap().source,
+            record.source
+        );
     }
 }
