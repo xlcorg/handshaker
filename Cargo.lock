@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "handshaker"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "handshaker-mcp"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "handshaker-core",

@@ -1,6 +1,6 @@
 [package]
 name = "handshaker-mcp"
-version = "0.1.0"
+version = "0.4.0"
 # rmcp 3.x is edition 2024 and declares rust-version 1.88. The rest of the
 # workspace stays on 1.80 (resolver = "2" does not reject a newer dependency).
 # CI's rust-toolchain.toml channel is stable, which is newer than 1.88.
