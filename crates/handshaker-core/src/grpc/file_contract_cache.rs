@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::grpc::catalog::ServiceCatalog;
-use crate::grpc::contract_cache::{CachedContract, ContractCache, ContractKey};
+use crate::grpc::contract_cache::{CachedContract, ContractCache, ContractKey, InMemoryContractCache};
 use crate::grpc::descriptor::build_pool_set;
 use crate::persist::{atomic_write_json, read_json, Envelope};
 
@@ -124,6 +124,31 @@ impl FileContractCache {
     }
 }
 
+/// Read contract files that already exist under `dir` into a memory cache.
+///
+/// A missing directory is an empty cache. Nothing is created, quarantined, or
+/// written back: later `put`s on the returned cache stay in memory. The MCP
+/// server uses this so reflection cannot touch the user's `contracts/` tree.
+pub fn read_contract_cache(dir: &Path) -> Result<InMemoryContractCache, CoreError> {
+    let cache = InMemoryContractCache::new();
+    if !dir.exists() {
+        return Ok(cache);
+    }
+    for entry in fs::read_dir(dir)
+        .map_err(|e| CoreError::Persistence(format!("read dir {}: {e}", dir.display())))?
+    {
+        let entry = entry.map_err(|e| CoreError::Persistence(format!("dir entry: {e}")))?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok((key, contract)) = FileContractCache::read_entry(&path) {
+            cache.put(key, contract);
+        }
+    }
+    Ok(cache)
+}
+
 impl ContractCache for FileContractCache {
     fn get(&self, key: &ContractKey) -> Option<CachedContract> {
         self.inner.read().expect("contract cache poisoned").get(key).cloned()
@@ -220,6 +245,30 @@ mod tests {
                 e.as_ref().unwrap().path().extension().and_then(|s| s.to_str()) == Some("json")
             })
             .count()
+    }
+
+    #[test]
+    fn read_contract_cache_misses_silently_and_does_not_create_the_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("contracts");
+        let cache = read_contract_cache(&missing).unwrap();
+        assert!(cache.get(&key("h:1", false)).is_none());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn read_contract_cache_loads_a_file_the_disk_cache_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = key("api.example:443", true);
+        let cache = FileContractCache::load(dir.path().to_path_buf()).unwrap();
+        cache.put(k.clone(), sample_contract());
+        drop(cache);
+
+        let read = read_contract_cache(dir.path()).unwrap();
+        assert!(read.get(&k).is_some());
+        let before = json_count(dir.path());
+        read.put(key("other:1", false), sample_contract());
+        assert_eq!(json_count(dir.path()), before, "memory puts must not create files");
     }
 
     #[test]

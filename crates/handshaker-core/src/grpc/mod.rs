@@ -26,7 +26,7 @@ pub use contract::activate;
 pub use contract_cache::{CachedContract, ContractCache, ContractKey, InMemoryContractCache};
 pub use contract_read::{ContractAnswer, ContractProbe, ContractQuery, ContractRead, MethodBundle};
 pub use error_class::{classify_connect_error, ConnectKind};
-pub use file_contract_cache::FileContractCache;
+pub use file_contract_cache::{read_contract_cache, FileContractCache};
 // `build_pool` is deliberately not re-exported: outside `descriptor` everything goes
 // through `build_pool_set`, which falls back to per-service pools instead of failing.
 pub use descriptor::{build_pool_set, PoolSet};

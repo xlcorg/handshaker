@@ -41,7 +41,12 @@ jobs:
       - name: Test handshaker-core
         # The Tauri crate (`cargo test -p handshaker`) needs the WebKitGTK
         # dev packages. This runner does not install them.
+        # handshaker-mcp is separate: rmcp 3.13 needs rustc 1.88, and this
+        # job's toolchain is stable (newer). The app crate stays on 1.80.
         run: cargo test -p handshaker-core
+
+      - name: Test handshaker-mcp
+        run: cargo test -p handshaker-mcp
 
       - name: Check generated var tables
         # Compares committed *.gen.ts to the Rust sources. Does not run

@@ -1,0 +1,30 @@
+[package]
+name = "handshaker-mcp"
+version = "0.1.0"
+# rmcp 3.x is edition 2024 and declares rust-version 1.88. The rest of the
+# workspace stays on 1.80 (resolver = "2" does not reject a newer dependency).
+# CI's rust-toolchain.toml channel is stable, which is newer than 1.88.
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+authors.workspace = true
+description = "Read-only stdio MCP server for Handshaker collections and environments."
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+handshaker-core = { path = "../handshaker-core" }
+rmcp = { version = "=3.13.0", features = ["client", "transport-io", "transport-child-process"] }
+schemars = "1.2"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+uuid.workspace = true
+
+[dev-dependencies]
+handshaker-core = { path = "../handshaker-core", features = ["test-support"] }
+indexmap = { workspace = true }
+prost-reflect.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true

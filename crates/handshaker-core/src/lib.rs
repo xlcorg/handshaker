@@ -12,6 +12,7 @@ pub mod error;
 pub mod grpc;
 pub mod history;
 pub mod http;
+pub mod mcp;
 pub mod persist;
 pub mod send;
 pub mod stream;
