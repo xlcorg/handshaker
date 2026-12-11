@@ -110,6 +110,8 @@ fn http_response(body: &str) -> HttpResponse {
         body: ResponseBody::Text { text: body.into() },
         size_bytes: body.len() as u64,
         elapsed_ms: 4,
+        truncation: None,
+        tls_used: false,
     }
 }
 
@@ -853,9 +855,12 @@ fn history_record(n: u128, request: Option<Uuid>) -> CallRecord {
                     body: ResponseBody::Text { text: "ok".into() },
                     size_bytes: 2,
                     elapsed_ms: 5,
+                    truncation: None,
+                    tls_used: false,
                 },
             },
         },
+        source: handshaker_core::history::RequestSource::User,
     }
 }
 

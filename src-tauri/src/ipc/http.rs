@@ -93,7 +93,9 @@ impl RequestAuthIpc {
     pub fn from_core(auth: RequestAuth) -> Self {
         match auth {
             RequestAuth::Inherit => Self::Inherit,
-            RequestAuth::Override(config) => Self::Override { config: SavedAuthConfigIpc::from_core(config) },
+            RequestAuth::Override(config) => Self::Override {
+                config: SavedAuthConfigIpc::from_core(config),
+            },
         }
     }
 
@@ -236,6 +238,8 @@ impl HttpResponseIpc {
             body: self.body.into_core(),
             size_bytes: u64::from(self.size_bytes),
             elapsed_ms: u64::from(self.elapsed_ms),
+            truncation: None,
+            tls_used: false,
         }
     }
 }
@@ -272,12 +276,20 @@ mod tests {
     fn file_none_is_inherit_and_file_off_is_an_override() {
         let inherit = RequestAuthIpc::Inherit;
         let core = inherit.clone().into_core();
-        assert_eq!(serde_json::to_value(&core).unwrap(), serde_json::json!({ "kind": "none" }));
+        assert_eq!(
+            serde_json::to_value(&core).unwrap(),
+            serde_json::json!({ "kind": "none" })
+        );
         assert_eq!(RequestAuthIpc::from_core(core), inherit);
 
-        let off = RequestAuthIpc::Override { config: SavedAuthConfigIpc::None };
+        let off = RequestAuthIpc::Override {
+            config: SavedAuthConfigIpc::None,
+        };
         let core = off.clone().into_core();
-        assert_eq!(serde_json::to_value(&core).unwrap(), serde_json::json!({ "kind": "off" }));
+        assert_eq!(
+            serde_json::to_value(&core).unwrap(),
+            serde_json::json!({ "kind": "off" })
+        );
         assert_eq!(RequestAuthIpc::from_core(core), off);
     }
 }

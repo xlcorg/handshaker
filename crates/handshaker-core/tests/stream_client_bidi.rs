@@ -67,7 +67,7 @@ async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<StreamEvent>) -> Str
 }
 
 fn opts(phase_timeout: Duration) -> CallOptions {
-    CallOptions { max_message_bytes: usize::MAX, phase_timeout: Some(phase_timeout) }
+    CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: Some(phase_timeout) }
 }
 
 #[tokio::test]

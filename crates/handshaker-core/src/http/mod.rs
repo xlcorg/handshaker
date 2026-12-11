@@ -77,9 +77,40 @@ pub struct HttpResponse {
     pub headers: Vec<HeaderRow>,
     pub body: ResponseBody,
     /// Body bytes read off the wire. For `TooLarge`, the count at which reading stopped.
+    /// For a kept prefix, the bytes retained after the UTF-8 trim.
     pub size_bytes: u64,
     /// From dispatch to the last body byte. Excludes resolve and token fetch.
     pub elapsed_ms: u64,
+    /// Set when [`OnExceed::KeepPrefix`] retained a prefix of a larger body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<Truncation>,
+    /// `true` when `response.url().scheme()` was `https` for the response that
+    /// was read. Omitted from history JSON when false so older files stay unchanged;
+    /// a missing flag there means the connection method was not recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tls_used: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// How much of an over-cap body was kept. `total_bytes` is `response.content_length()`
+/// and is `None` when the length is chunked or otherwise unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Truncation {
+    pub kept_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+/// What to do once `HttpCallOptions::max_body_bytes` is exceeded while streaming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnExceed {
+    /// Stop and record [`ResponseBody::TooLarge`]. The GUI default.
+    #[default]
+    Reject,
+    /// Keep at most `max_body_bytes`, trimmed to a UTF-8 boundary for text.
+    KeepPrefix,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,4 +142,6 @@ pub enum ResponseBody {
 pub struct HttpCallOptions {
     /// `usize::MAX` = unlimited.
     pub max_body_bytes: usize,
+    /// [`OnExceed::Reject`] for the GUI. [`OnExceed::KeepPrefix`] for an agent call.
+    pub on_exceed: OnExceed,
 }

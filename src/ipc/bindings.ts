@@ -935,6 +935,7 @@ export type CallRecordIpc = {
   origin: CallOriginIpc | null;
   elapsed_ms: number;
   call: RecordedCallIpc;
+  source: RequestSourceIpc;
 };
 export type CallStatusIpc = {
   code: number;
@@ -1169,7 +1170,8 @@ export type IpcError =
   | { type: "GrpcStatus"; code: number; message: string }
   | { type: "NotImplemented"; message: string }
   | { type: "Persistence"; message: string }
-  | { type: "InvalidUrl"; problem: UrlProblemIpc };
+  | { type: "InvalidUrl"; problem: UrlProblemIpc }
+  | { type: "InvalidOverride"; message: string };
 export type ItemIpc =
   | ({ type: "folder" } & FolderIpc)
   | ({ type: "request" } & SavedRequestIpc);
@@ -1298,6 +1300,12 @@ export type RecordedMessageIpc = {
 export type RequestAuthIpc =
   | { kind: "inherit" }
   | { kind: "override"; config: SavedAuthConfigIpc };
+/**
+ * Who started the recorded call. GUI sends are `user`.
+ */
+export type RequestSourceIpc =
+  | { kind: "user" }
+  | { kind: "agent"; client: string; session_id: string };
 /**
  * Over IPC the tag is always present, so no compat repr is needed here.
  */

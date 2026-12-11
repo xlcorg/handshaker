@@ -86,9 +86,10 @@ async fn one_send_refreshes_rejected_token_and_replays_same_request_over_tonic()
             None,
             None,
             CallOptions {
-                max_message_bytes: usize::MAX,
+                max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX,
                 phase_timeout: None,
             },
+            &handshaker_core::send::SendOverrides::default(),
         )
         .await
         .expect("send succeeds after token refresh");

@@ -33,14 +33,34 @@ pub struct CallRecord {
     pub origin: Option<CallOrigin>,
     pub elapsed_ms: u64,
     pub call: RecordedCall,
+    /// Who started the call. Missing on disk means [`RequestSource::User`].
+    pub source: RequestSource,
+}
+
+/// Who started a recorded call. Legacy history files omit the field and load as `User`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RequestSource {
+    #[default]
+    User,
+    Agent {
+        client: String,
+        session_id: Uuid,
+    },
 }
 
 /// The request, exactly as it loads back into the draft, paired with an outcome of the
 /// same protocol.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedCall {
-    Grpc { request: GrpcTemplate, outcome: CallOutcome },
-    Http { request: HttpTemplate, outcome: HttpOutcome },
+    Grpc {
+        request: GrpcTemplate,
+        outcome: CallOutcome,
+    },
+    Http {
+        request: HttpTemplate,
+        outcome: HttpOutcome,
+    },
 }
 
 /// The v1 record layout is kept on disk: `request` and `outcome` sit at the top level.
@@ -54,6 +74,8 @@ struct CallRecordIn {
     request: RequestTemplate,
     elapsed_ms: u64,
     outcome: serde_json::Value,
+    #[serde(default)]
+    source: RequestSource,
 }
 
 #[derive(Serialize)]
@@ -64,6 +86,7 @@ struct CallRecordOut {
     request: RequestTemplate,
     elapsed_ms: u64,
     outcome: OutcomeOut,
+    source: RequestSource,
 }
 
 #[derive(Serialize)]
@@ -93,6 +116,7 @@ impl TryFrom<CallRecordIn> for CallRecord {
             origin: w.origin,
             elapsed_ms: w.elapsed_ms,
             call,
+            source: w.source,
         })
     }
 }
@@ -114,6 +138,7 @@ impl From<CallRecord> for CallRecordOut {
             request,
             elapsed_ms: r.elapsed_ms,
             outcome,
+            source: r.source,
         }
     }
 }
@@ -403,6 +428,7 @@ pub(crate) mod testing {
                 request: request("{\"text\":\"hi\"}"),
                 outcome,
             },
+            source: RequestSource::User,
         }
     }
 
@@ -440,6 +466,8 @@ pub(crate) mod testing {
             body,
             size_bytes: 2,
             elapsed_ms: 9,
+            truncation: None,
+            tls_used: false,
         }
     }
 
@@ -453,6 +481,7 @@ pub(crate) mod testing {
                 request: http_request(),
                 outcome,
             },
+            source: RequestSource::User,
         }
     }
 
@@ -649,6 +678,7 @@ mod tests {
                     "auth": { "kind": "none" },
                 },
                 "elapsed_ms": 12,
+                "source": { "kind": "user" },
                 "outcome": {
                     "type": "response",
                     "response": {
@@ -726,6 +756,44 @@ mod tests {
 
         let record: CallRecord = serde_json::from_str(legacy).unwrap();
 
-        assert_eq!(record, unary(1, 2.0, RecordedBody::Omitted { size_bytes: 9 }));
+        assert_eq!(
+            record,
+            unary(1, 2.0, RecordedBody::Omitted { size_bytes: 9 })
+        );
+        assert_eq!(record.source, RequestSource::User);
+    }
+
+    #[test]
+    fn legacy_history_loads_as_user_and_agent_round_trips() {
+        let legacy = r#"{
+            "id": "00000000-0000-0000-0000-000000000003", "started_at_ms": 4.0, "origin": null,
+            "request": {
+                "protocol": "http", "method": "GET", "url_template": "{{base}}/users",
+                "query": [{ "key": "page", "value": "2", "enabled": true }],
+                "headers": [], "body": { "kind": "none" }, "auth": { "kind": "none" }
+            },
+            "elapsed_ms": 12,
+            "outcome": { "type": "response", "response": {
+                "status": 404, "reason": "Not Found", "headers": [],
+                "body": { "type": "text", "text": "no" }, "size_bytes": 2, "elapsed_ms": 9
+            } }
+        }"#;
+        let loaded: CallRecord = serde_json::from_str(legacy).unwrap();
+        assert_eq!(loaded.source, RequestSource::User);
+
+        let session = Uuid::from_u128(0x9);
+        let agent = CallRecord {
+            source: RequestSource::Agent {
+                client: "cursor".into(),
+                session_id: session,
+            },
+            ..loaded
+        };
+        let json = serde_json::to_value(&agent).unwrap();
+        assert_eq!(
+            json["source"],
+            serde_json::json!({ "kind": "agent", "client": "cursor", "session_id": session })
+        );
+        assert_eq!(serde_json::from_value::<CallRecord>(json).unwrap(), agent);
     }
 }

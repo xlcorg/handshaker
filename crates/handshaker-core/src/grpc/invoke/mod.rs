@@ -30,8 +30,10 @@ pub use status_details::{
 /// positional params. `request_id` is NOT here (cancel key, separate lifecycle).
 #[derive(Debug, Clone, Copy)]
 pub struct CallOptions {
-    /// Max decode/encode message size in bytes (`usize::MAX` = unlimited).
-    pub max_message_bytes: usize,
+    /// Max size of one decoded message (`usize::MAX` = unlimited).
+    pub max_decode_bytes: usize,
+    /// Max size of one encoded message (`usize::MAX` = unlimited).
+    pub max_encode_bytes: usize,
     /// Stream calls only: the "Request deadline" pref as a bound on each of the two
     /// phases of a stream call (Open → connected; half-close → stream start). `None` =
     /// unbounded. Unary ignores it — its deadline is the calling layer's race. No
@@ -255,7 +257,7 @@ mod tests {
     async fn unknown_service_returns_service_not_found() {
         let t = FakeTransport::with_outcome(Err(CoreError::NotImplemented("unreached".into())));
         let conn = fake_connection(t);
-        let err = invoke_unary(&conn, "no.Such", "Send", "{}", HashMap::new(), CallOptions { max_message_bytes: usize::MAX, phase_timeout: None })
+        let err = invoke_unary(&conn, "no.Such", "Send", "{}", HashMap::new(), CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None })
             .await
             .unwrap_err();
         assert!(
@@ -268,7 +270,7 @@ mod tests {
     async fn unknown_method_returns_method_not_found() {
         let t = FakeTransport::with_outcome(Err(CoreError::NotImplemented("unreached".into())));
         let conn = fake_connection(t);
-        let err = invoke_unary(&conn, "test.Echo", "Nope", "{}", HashMap::new(), CallOptions { max_message_bytes: usize::MAX, phase_timeout: None })
+        let err = invoke_unary(&conn, "test.Echo", "Nope", "{}", HashMap::new(), CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None })
             .await
             .unwrap_err();
         assert!(
@@ -291,7 +293,7 @@ mod tests {
             let t = FakeTransport::with_outcome(Err(CoreError::NotImplemented("unreached".into())));
             let recorder = t.clone();
             let conn = fake_connection(t);
-            let err = invoke_unary(&conn, "test.Echo", method, "{}", HashMap::new(), CallOptions { max_message_bytes: usize::MAX, phase_timeout: None })
+            let err = invoke_unary(&conn, "test.Echo", method, "{}", HashMap::new(), CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None })
                 .await
                 .unwrap_err();
             match err {
@@ -310,7 +312,7 @@ mod tests {
     async fn invalid_json_returns_encode_request() {
         let t = FakeTransport::with_outcome(Err(CoreError::NotImplemented("unreached".into())));
         let conn = fake_connection(t);
-        let err = invoke_unary(&conn, "test.Echo", "Send", "not json {", HashMap::new(), CallOptions { max_message_bytes: usize::MAX, phase_timeout: None })
+        let err = invoke_unary(&conn, "test.Echo", "Send", "not json {", HashMap::new(), CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None })
             .await
             .unwrap_err();
         assert!(matches!(err, CoreError::EncodeRequest(_)), "got {err:?}");
@@ -333,7 +335,7 @@ mod tests {
         let mut metadata = HashMap::new();
         metadata.insert("x-request-id".into(), "abc".into());
 
-        let outcome = invoke_unary(&conn, "test.Echo", "Send", r#"{"id":"hi"}"#, metadata, CallOptions { max_message_bytes: usize::MAX, phase_timeout: None })
+        let outcome = invoke_unary(&conn, "test.Echo", "Send", r#"{"id":"hi"}"#, metadata, CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None })
             .await
             .expect("invoke");
         assert_eq!(outcome.status_code, 0);
@@ -372,14 +374,11 @@ mod tests {
         let captured = t.clone();
         let conn = fake_connection(t);
 
-        invoke_unary(&conn, "test.Echo", "Send", r#"{"id":"x"}"#, HashMap::new(), CallOptions { max_message_bytes: 8 * 1024 * 1024, phase_timeout: None })
+        invoke_unary(&conn, "test.Echo", "Send", r#"{"id":"x"}"#, HashMap::new(), CallOptions { max_decode_bytes: 8 * 1024 * 1024, max_encode_bytes: 1024, phase_timeout: None })
             .await
             .expect("invoke");
 
-        assert_eq!(
-            *captured.last_max_bytes.lock().await,
-            Some(8 * 1024 * 1024),
-            "invoke_unary must forward the byte limit to the transport"
-        );
+        assert_eq!(*captured.last_decode_bytes.lock().await, Some(8 * 1024 * 1024));
+        assert_eq!(*captured.last_encode_bytes.lock().await, Some(1024));
     }
 }

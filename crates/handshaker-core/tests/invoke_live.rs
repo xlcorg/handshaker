@@ -61,7 +61,7 @@ async fn live_target_reflects_and_invokes_first_unary_method() {
         &method_name,
         &skeleton,
         HashMap::new(),
-        CallOptions { max_message_bytes: usize::MAX, phase_timeout: None },
+        CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None },
     )
     .await
     {

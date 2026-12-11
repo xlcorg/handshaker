@@ -81,13 +81,19 @@ pub(crate) async fn grpc_send_impl(
     let timeout_ms = opts.timeout_ms;
     // Unary keeps its deadline in this race — no core phase timer.
     let call_opts = CallOptions {
-        max_message_bytes: resolve_max_message_size(opts.max_message_bytes),
+        max_decode_bytes: resolve_max_message_size(opts.max_message_bytes), max_encode_bytes: resolve_max_message_size(opts.max_message_bytes),
         phase_timeout: None,
     };
     let sender = state.sender.clone();
     let work = async move {
         let report = sender
-            .send(&template, collection.as_ref(), active_env.as_ref(), call_opts)
+            .send(
+                &template,
+                collection.as_ref(),
+                active_env.as_ref(),
+                call_opts,
+                &handshaker_core::send::SendOverrides::default(),
+            )
             .await?;
         let outcome: InvokeOutcomeIpc = report.outcome.into();
         Ok(SendReportIpc::from_parts(outcome, report.auth_used, report.tls_used))
@@ -128,7 +134,7 @@ pub(crate) async fn stream_open_impl(
     let (collection, active_env) = ctx_refs(state, &ctx);
 
     let call_opts = CallOptions {
-        max_message_bytes: resolve_max_message_size(opts.max_message_bytes),
+        max_decode_bytes: resolve_max_message_size(opts.max_message_bytes), max_encode_bytes: resolve_max_message_size(opts.max_message_bytes),
         phase_timeout: Some(Duration::from_millis(u64::from(opts.timeout_ms))),
     };
     // The channel rides into the core task through the callback seam. A failed `send`
@@ -1149,8 +1155,9 @@ mod tests {
 
     #[test]
     fn call_options_ipc_maps_zero_bytes_to_unlimited() {
-        let core = CallOptions { max_message_bytes: resolve_max_message_size(0), phase_timeout: None };
-        assert_eq!(core.max_message_bytes, usize::MAX);
+        let core = CallOptions { max_decode_bytes: resolve_max_message_size(0), max_encode_bytes: resolve_max_message_size(0), phase_timeout: None };
+        assert_eq!(core.max_decode_bytes, usize::MAX);
+        assert_eq!(core.max_encode_bytes, usize::MAX);
     }
 
     #[tokio::test]

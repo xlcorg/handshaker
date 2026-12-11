@@ -27,7 +27,7 @@ async fn server_not_found_appears_as_status_code_5() {
         "Send",
         r#"{"id":"x"}"#,
         HashMap::new(),
-        CallOptions { max_message_bytes: usize::MAX, phase_timeout: None },
+        CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None },
     )
     .await
     .expect("invoke (status != OK is Ok, not Err)");

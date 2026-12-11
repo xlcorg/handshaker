@@ -70,6 +70,20 @@ pub(crate) fn classify_response(content_type: Option<&str>, bytes: &[u8]) -> Res
     }
 }
 
+/// Classify a prefix that was cut at `max_body_bytes`. A trailing partial UTF-8
+/// sequence is trimmed; an invalid byte earlier in the buffer stays binary.
+/// Partial JSON is text, not an error.
+pub(crate) fn classify_kept(content_type: Option<&str>, bytes: &[u8]) -> (ResponseBody, usize) {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => (classify_response(content_type, bytes), bytes.len()),
+        Err(err) if err.error_len().is_none() => {
+            let end = err.valid_up_to();
+            (classify_response(content_type, &bytes[..end]), end)
+        }
+        Err(_) => (ResponseBody::Binary, bytes.len()),
+    }
+}
+
 pub(crate) fn reindent_json_lexemes(text: &str) -> Option<String> {
     serde_json::from_str::<IgnoredAny>(text).ok()?;
     let bytes = text.as_bytes();

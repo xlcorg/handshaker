@@ -22,6 +22,7 @@ pub(crate) async fn http_send_impl(
     let (collection, active_env) = ctx_refs(state, &ctx);
     let http_opts = HttpCallOptions {
         max_body_bytes: resolve_max_message_size(opts.max_message_bytes),
+        on_exceed: handshaker_core::http::OnExceed::Reject,
     };
     let sender = state.sender.clone();
     let work = async move {
@@ -31,6 +32,7 @@ pub(crate) async fn http_send_impl(
                 collection.as_ref(),
                 active_env.as_ref(),
                 http_opts,
+                &handshaker_core::send::SendOverrides::default(),
             )
             .await?;
         Ok(HttpSendReportIpc::from_core(report))
@@ -154,6 +156,8 @@ mod tests {
             },
             size_bytes: 17,
             elapsed_ms: u64::from(u32::MAX) + 5,
+            truncation: None,
+            tls_used: false,
         })]);
         let state = state_over(fake.clone());
         state

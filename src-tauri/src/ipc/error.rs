@@ -73,6 +73,7 @@ pub enum IpcError {
     NotImplemented { message: String },
     Persistence { message: String },
     InvalidUrl { problem: UrlProblemIpc },
+    InvalidOverride { message: String },
 }
 
 impl From<CoreError> for IpcError {
@@ -125,6 +126,7 @@ impl From<CoreError> for IpcError {
             CoreError::InvalidUrl { problem } => {
                 IpcError::InvalidUrl { problem: UrlProblemIpc::from_core(problem) }
             }
+            CoreError::InvalidOverride(message) => IpcError::InvalidOverride { message },
         }
     }
 }
@@ -172,9 +174,10 @@ mod tests {
             CoreError::StreamNotFound { request_id: "r".into() },
             CoreError::StreamFieldNotFound { request_id: "r".into(), field_path: "data".into() },
             CoreError::InvalidUrl { problem: UrlProblem::MissingScheme },
+            CoreError::InvalidOverride("kind".into()),
         ];
 
-        assert_eq!(cases.len(), 24, "Update this test when CoreError variants change");
+        assert_eq!(cases.len(), 25, "Update this test when CoreError variants change");
 
         for c in cases {
             // Smoke test: From impl must succeed for every variant. If a future CoreError variant
