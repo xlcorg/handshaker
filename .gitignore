@@ -18,6 +18,9 @@ dist-ssr
 # Tauri build output
 src-tauri/target
 src-tauri/gen
+# Release sidecars staged by .github/workflows/release.yml. externalBin
+# files are named with a target triple and must never be committed.
+src-tauri/binaries/
 
 # Local generated artifacts (image generation, mockups)
 output/
