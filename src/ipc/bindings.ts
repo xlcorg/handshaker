@@ -730,6 +730,44 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  /**
+   * Load MCP config, pruning ids that no longer exist and creating the file when missing.
+   */
+  async mcpConfigGet(): Promise<Result<McpConfigStateIpc, IpcError>> {
+    try {
+      return { status: "ok", data: await TAURI_INVOKE("mcp_config_get") };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  /**
+   * Validate and atomically store MCP config. Returns the normalized config.
+   */
+  async mcpConfigSet(
+    config: McpConfigIpc,
+  ): Promise<Result<McpConfigIpc, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("mcp_config_set", { config }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  /**
+   * Resolve the `handshaker-mcp` binary and the app data directory.
+   */
+  async mcpBinaryPath(): Promise<Result<McpBinaryPathIpc, IpcError>> {
+    try {
+      return { status: "ok", data: await TAURI_INVOKE("mcp_binary_path") };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async bundleExport(
     path: string,
     collectionId: string | null,
@@ -1147,6 +1185,41 @@ export type ItemSnapshotIpc = {
  * Where the collection quick-links render — mirrors [`LinksPlacement`].
  */
 export type LinksPlacementIpc = "strip" | "header";
+/**
+ * Resolved `handshaker-mcp` launch path and the app data directory, for the
+ * `.cursor/mcp.json` snippet. `data_dir_is_default` is true when `--data-dir`
+ * would repeat the server's own default and should be omitted.
+ */
+export type McpBinaryPathIpc = {
+  path: string;
+  data_dir: string;
+  data_dir_is_default: boolean;
+};
+/**
+ * What an MCP client is allowed to see and call. Returned by `mcp_config_get`
+ * (inside [`McpConfigStateIpc`]) and sent to `mcp_config_set`.
+ */
+export type McpConfigIpc = {
+  enabled: boolean;
+  allowed_env_ids: string[];
+  allowed_request_ids: string[];
+  default_timeout_ms: number;
+  max_response_bytes: number;
+  extra_redacted_headers: string[];
+};
+/**
+ * Config plus the environments that exist right now, so a settings checkbox
+ * can use the core id without a second command.
+ */
+export type McpConfigStateIpc = {
+  config: McpConfigIpc;
+  environments: McpEnvironmentIpc[];
+};
+/**
+ * One current environment and the stable id [`handshaker_core::mcp::environment_id`]
+ * derives from its name. The frontend never recomputes that UUID.
+ */
+export type McpEnvironmentIpc = { name: string; id: string };
 export type MessageDirectionIpc = "in" | "out";
 export type MessageNodeIpc = { full_name: string; fields: FieldNodeIpc[] };
 export type MessageSchemaIpc = {

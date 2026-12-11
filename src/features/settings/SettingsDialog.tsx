@@ -1,22 +1,36 @@
 import { useState } from "react";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { AppearancePane } from "./AppearancePane";
 import { NetworkPane } from "./NetworkPane";
 import { KeyboardPane } from "./KeyboardPane";
 import { AboutPane } from "./AboutPane";
 import { ImportExportPane } from "./ImportExportPane";
 import { HistoryPane } from "./HistoryPane";
+import { McpPane } from "./McpPane";
 import { messages } from "@/lib/messages";
 import { cn } from "@/lib/cn";
 
-type Section = "appearance" | "history" | "network" | "keyboard" | "import-export" | "about";
+export type SettingsSection =
+  | "appearance"
+  | "history"
+  | "network"
+  | "mcp"
+  | "keyboard"
+  | "import-export"
+  | "about";
 
 const s = messages.settings;
 
-const SECTIONS: Array<[Section, string]> = [
+const SECTIONS: Array<[SettingsSection, string]> = [
   ["appearance", s.sections.appearance],
   ["history", s.sections.history],
   ["network", s.sections.network],
+  ["mcp", s.sections.mcp],
   ["keyboard", s.sections.keyboard],
   ["import-export", s.sections.importExport],
   ["about", s.sections.about],
@@ -25,13 +39,29 @@ const SECTIONS: Array<[Section, string]> = [
 export interface SettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  section?: SettingsSection;
+  onSectionChange?: (section: SettingsSection) => void;
 }
 
-export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
-  const [section, setSection] = useState<Section>("appearance");
+export function SettingsDialog({
+  open,
+  onOpenChange,
+  section: sectionProp,
+  onSectionChange,
+}: SettingsDialogProps) {
+  const [uncontrolled, setUncontrolled] =
+    useState<SettingsSection>("appearance");
+  const section = sectionProp ?? uncontrolled;
+  const setSection = (next: SettingsSection) => {
+    onSectionChange?.(next);
+    if (sectionProp === undefined) setUncontrolled(next);
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="max-w-3xl p-0 overflow-hidden sm:max-w-3xl">
+      <DialogContent
+        showCloseButton={false}
+        className="max-w-3xl p-0 overflow-hidden sm:max-w-3xl"
+      >
         <div className="border-b border-border px-6 py-4">
           <DialogTitle className="tracking-tight">{s.title}</DialogTitle>
           <DialogDescription className="mt-1.5">{s.subtitle}</DialogDescription>
@@ -58,6 +88,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
             {section === "appearance" && <AppearancePane />}
             {section === "history" && <HistoryPane />}
             {section === "network" && <NetworkPane />}
+            {section === "mcp" && <McpPane />}
             {section === "keyboard" && <KeyboardPane />}
             {section === "import-export" && <ImportExportPane />}
             {section === "about" && <AboutPane />}
@@ -68,10 +99,18 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   );
 }
 
-export function SettingsGroup({ title, children }: { title: string; children: React.ReactNode }) {
+export function SettingsGroup({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="grid gap-2.5">
-      <h3 className="text-xs font-semibold text-foreground/85 tracking-wide">{title}</h3>
+      <h3 className="text-xs font-semibold text-foreground/85 tracking-wide">
+        {title}
+      </h3>
       {children}
     </div>
   );
@@ -90,7 +129,11 @@ export function SettingsRow({
     <div className="flex items-center justify-between gap-4 py-2.5 border-b border-border/60 last:border-0">
       <div className="grid gap-0.5">
         <div className="text-[12.5px] text-foreground">{title}</div>
-        {hint && <div className="text-[11px] text-muted-foreground leading-snug">{hint}</div>}
+        {hint && (
+          <div className="text-[11px] text-muted-foreground leading-snug">
+            {hint}
+          </div>
+        )}
       </div>
       <div className="flex-none">{control}</div>
     </div>

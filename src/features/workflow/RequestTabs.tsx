@@ -4,15 +4,20 @@ import { BodyEditor } from "@/features/invoke/BodyEditor";
 import { UnderlineTabs } from "@/components/ui/underline-tabs";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { SavedAuthConfigIpc, MessageSchemaIpc, ResolutionReportIpc } from "@/ipc/bindings";
+import type {
+  SavedAuthConfigIpc,
+  MessageSchemaIpc,
+  ResolutionReportIpc,
+} from "@/ipc/bindings";
 import type { VarCandidate } from "@/features/vars/candidates";
 import { usePrefs } from "@/lib/use-prefs";
 import { MetadataEditor } from "./MetadataEditor";
 import type { MetadataRow, Step } from "./model";
 import { messages } from "@/lib/messages";
+import { RequestMcpSettings } from "@/features/mcp/RequestMcpSettings";
 import type { ResolveKey } from "./resolveKey";
 
-type Tab = "request" | "metadata" | "auth";
+type Tab = "request" | "metadata" | "auth" | "settings";
 
 export interface RequestTabsProps {
   step: Step;
@@ -31,9 +36,23 @@ export interface RequestTabsProps {
   metadataResolver?: (t: string) => Promise<ResolutionReportIpc>;
   /** Extra resolve inputs for metadata highlighting (active env, env revision). */
   metadataResolveKey?: ResolveKey;
+  /** Saved request id, when this draft is bound to a collection item. */
+  requestId?: string | null;
 }
 
-export function RequestTabs({ step, serviceAuth, onBody, onMetadata, onSubmit, onResetTemplate, schema, varCandidates, metadataResolver, metadataResolveKey }: RequestTabsProps) {
+export function RequestTabs({
+  step,
+  serviceAuth,
+  onBody,
+  onMetadata,
+  onSubmit,
+  onResetTemplate,
+  schema,
+  varCandidates,
+  metadataResolver,
+  metadataResolveKey,
+  requestId = null,
+}: RequestTabsProps) {
   const [tab, setTab] = useState<Tab>("request");
   const [prefs, setPref] = usePrefs();
   return (
@@ -46,6 +65,7 @@ export function RequestTabs({ step, serviceAuth, onBody, onMetadata, onSubmit, o
             { value: "request", label: "Request" },
             { value: "metadata", label: "Metadata" },
             { value: "auth", label: "Auth" },
+            { value: "settings", label: messages.settings.mcp.tab },
           ]}
         />
         {tab === "request" ? (
@@ -57,7 +77,11 @@ export function RequestTabs({ step, serviceAuth, onBody, onMetadata, onSubmit, o
                 onClick={() => setPref("bodyHints", !prefs.bodyHints)}
                 aria-label="Toggle field hints"
                 aria-pressed={prefs.bodyHints}
-                className={prefs.bodyHints ? "text-foreground" : "text-muted-foreground hover:text-foreground"}
+                className={
+                  prefs.bodyHints
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }
               >
                 <Type />
               </Button>
@@ -81,7 +105,13 @@ export function RequestTabs({ step, serviceAuth, onBody, onMetadata, onSubmit, o
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === "request" ? (
-          <BodyEditor value={step.requestJson} onChange={onBody} onSubmit={onSubmit} schema={schema} varCandidates={varCandidates} />
+          <BodyEditor
+            value={step.requestJson}
+            onChange={onBody}
+            onSubmit={onSubmit}
+            schema={schema}
+            varCandidates={varCandidates}
+          />
         ) : null}
         {tab === "metadata" ? (
           <div className="h-full overflow-auto">
@@ -98,6 +128,9 @@ export function RequestTabs({ step, serviceAuth, onBody, onMetadata, onSubmit, o
           <div className="h-full overflow-auto">
             <AuthReadOnly auth={serviceAuth} />
           </div>
+        ) : null}
+        {tab === "settings" ? (
+          <RequestMcpSettings requestId={requestId} />
         ) : null}
       </div>
     </div>
@@ -124,7 +157,9 @@ export function AuthReadOnly({ auth }: { auth: SavedAuthConfigIpc }) {
             <div>token_url: {auth.token_url}</div>
             <div>client_id: {auth.client_id}</div>
             <div>header: {auth.header_name}</div>
-            {auth.scopes.length > 0 ? <div>scopes: {auth.scopes.join(" ")}</div> : null}
+            {auth.scopes.length > 0 ? (
+              <div>scopes: {auth.scopes.join(" ")}</div>
+            ) : null}
           </>
         ) : null}
       </div>

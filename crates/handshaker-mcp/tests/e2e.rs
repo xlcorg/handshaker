@@ -77,6 +77,17 @@ async fn stdio_binary_lists_gets_and_sends_against_local_http() {
     let transport = TokioChildProcess::new(command).expect("spawn handshaker-mcp");
     let mut client = ().serve(transport).await.expect("mcp handshake");
 
+    let info = client.peer_info().expect("server info");
+    let server_info = info.server_info.as_ref().expect("serverInfo");
+    assert_eq!(server_info.name, "handshaker-mcp");
+    assert_eq!(server_info.title.as_deref(), Some("Handshaker MCP"));
+    assert_eq!(server_info.version, env!("CARGO_PKG_VERSION"));
+    assert!(info
+        .instructions
+        .as_deref()
+        .is_some_and(|text| text.contains("list_requests") && text.contains("isError")));
+    assert!(info.capabilities.tools.is_some());
+
     let tools = client.list_tools(None).await.unwrap();
     let names: std::collections::BTreeSet<_> = tools
         .tools

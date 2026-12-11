@@ -86,6 +86,7 @@ export function HttpPanel({ draft, origin, originVars }: HttpPanelProps) {
             varCandidates={variables}
             resolver={resolver}
             resolveKey={key}
+            requestId={origin?.requestId ?? null}
           />
         }
         response={
