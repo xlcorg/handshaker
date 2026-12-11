@@ -851,7 +851,7 @@ mod tests {
     }
 
     fn opts(phase_timeout: Option<Duration>) -> CallOptions {
-        CallOptions { max_message_bytes: usize::MAX, phase_timeout }
+        CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout }
     }
 
     fn pong_bytes(id: &str) -> Bytes {

@@ -935,6 +935,7 @@ export type CallRecordIpc = {
   origin: CallOriginIpc | null;
   elapsed_ms: number;
   call: RecordedCallIpc;
+  source: RequestSourceIpc;
 };
 export type CallStatusIpc = {
   code: number;
@@ -1067,6 +1068,14 @@ export type HttpResponseIpc = {
   body: ResponseBodyIpc;
   size_bytes: number;
   elapsed_ms: number;
+  /**
+   * Absent on a record written before the field existed.
+   */
+  truncation?: TruncationIpc | null;
+  /**
+   * `Some(false)` is HTTP, `Some(true)` is HTTPS, `None` is legacy unknown.
+   */
+  tls_used?: boolean | null;
 };
 /**
  * `auth_used` is the picked config in template form, `{ kind: "none" }` when
@@ -1169,7 +1178,8 @@ export type IpcError =
   | { type: "GrpcStatus"; code: number; message: string }
   | { type: "NotImplemented"; message: string }
   | { type: "Persistence"; message: string }
-  | { type: "InvalidUrl"; problem: UrlProblemIpc };
+  | { type: "InvalidUrl"; problem: UrlProblemIpc }
+  | { type: "InvalidOverride"; message: string };
 export type ItemIpc =
   | ({ type: "folder" } & FolderIpc)
   | ({ type: "request" } & SavedRequestIpc);
@@ -1298,6 +1308,12 @@ export type RecordedMessageIpc = {
 export type RequestAuthIpc =
   | { kind: "inherit" }
   | { kind: "override"; config: SavedAuthConfigIpc };
+/**
+ * Who started the recorded call. GUI sends are `user`.
+ */
+export type RequestSourceIpc =
+  | { kind: "user" }
+  | { kind: "agent"; client: string; session_id: string };
 /**
  * Over IPC the tag is always present, so no compat repr is needed here.
  */
@@ -1454,6 +1470,10 @@ export type SummaryLineIpc =
  * narrow on a kind instead of regex-parsing the message string.
  */
 export type TransportKindIpc = "Refused" | "Tls" | "Dns" | "Other";
+/**
+ * Sizes and times saturate at `u32::MAX`: specta forbids u64 at the IPC boundary.
+ */
+export type TruncationIpc = { kept_bytes: number; total_bytes: number | null };
 export type UiStateIpc = {
   sort_key: string | null;
   active_request: ActiveRequestRefIpc | null;

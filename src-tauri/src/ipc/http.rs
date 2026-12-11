@@ -3,7 +3,7 @@
 use handshaker_core::auth::RequestAuth;
 use handshaker_core::collections::HttpTemplate;
 use handshaker_core::http::{
-    HeaderRow, HttpBody, HttpMethod, HttpResponse, ResponseBody, UrlProblem,
+    HeaderRow, HttpBody, HttpMethod, HttpResponse, ResponseBody, Truncation, UrlProblem,
 };
 use handshaker_core::send::HttpSendReport;
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,9 @@ impl RequestAuthIpc {
     pub fn from_core(auth: RequestAuth) -> Self {
         match auth {
             RequestAuth::Inherit => Self::Inherit,
-            RequestAuth::Override(config) => Self::Override { config: SavedAuthConfigIpc::from_core(config) },
+            RequestAuth::Override(config) => Self::Override {
+                config: SavedAuthConfigIpc::from_core(config),
+            },
         }
     }
 
@@ -198,6 +200,13 @@ impl ResponseBodyIpc {
 }
 
 /// Sizes and times saturate at `u32::MAX`: specta forbids u64 at the IPC boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TruncationIpc {
+    pub kept_bytes: u32,
+    pub total_bytes: Option<u32>,
+}
+
+/// Sizes and times saturate at `u32::MAX`: specta forbids u64 at the IPC boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct HttpResponseIpc {
     pub status: u16,
@@ -206,6 +215,12 @@ pub struct HttpResponseIpc {
     pub body: ResponseBodyIpc,
     pub size_bytes: u32,
     pub elapsed_ms: u32,
+    /// Absent on a record written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<TruncationIpc>,
+    /// `Some(false)` is HTTP, `Some(true)` is HTTPS, `None` is legacy unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_used: Option<bool>,
 }
 
 impl HttpResponseIpc {
@@ -221,6 +236,11 @@ impl HttpResponseIpc {
             body: ResponseBodyIpc::from_core(r.body),
             size_bytes: saturate_u32(r.size_bytes),
             elapsed_ms: saturate_u32(r.elapsed_ms),
+            truncation: r.truncation.map(|t| TruncationIpc {
+                kept_bytes: saturate_u32(t.kept_bytes),
+                total_bytes: t.total_bytes.map(saturate_u32),
+            }),
+            tls_used: r.tls_used,
         }
     }
 
@@ -236,6 +256,11 @@ impl HttpResponseIpc {
             body: self.body.into_core(),
             size_bytes: u64::from(self.size_bytes),
             elapsed_ms: u64::from(self.elapsed_ms),
+            truncation: self.truncation.map(|t| Truncation {
+                kept_bytes: u64::from(t.kept_bytes),
+                total_bytes: t.total_bytes.map(u64::from),
+            }),
+            tls_used: self.tls_used,
         }
     }
 }
@@ -272,13 +297,75 @@ mod tests {
     fn file_none_is_inherit_and_file_off_is_an_override() {
         let inherit = RequestAuthIpc::Inherit;
         let core = inherit.clone().into_core();
-        assert_eq!(serde_json::to_value(&core).unwrap(), serde_json::json!({ "kind": "none" }));
+        assert_eq!(
+            serde_json::to_value(&core).unwrap(),
+            serde_json::json!({ "kind": "none" })
+        );
         assert_eq!(RequestAuthIpc::from_core(core), inherit);
 
-        let off = RequestAuthIpc::Override { config: SavedAuthConfigIpc::None };
+        let off = RequestAuthIpc::Override {
+            config: SavedAuthConfigIpc::None,
+        };
         let core = off.clone().into_core();
-        assert_eq!(serde_json::to_value(&core).unwrap(), serde_json::json!({ "kind": "off" }));
+        assert_eq!(
+            serde_json::to_value(&core).unwrap(),
+            serde_json::json!({ "kind": "off" })
+        );
         assert_eq!(RequestAuthIpc::from_core(core), off);
+    }
+
+    #[test]
+    fn tls_and_truncation_round_trip_through_ipc() {
+        let samples = [
+            (None, None),
+            (Some(false), None),
+            (
+                Some(true),
+                Some(Truncation {
+                    kept_bytes: 4,
+                    total_bytes: Some(9),
+                }),
+            ),
+            (
+                Some(false),
+                Some(Truncation {
+                    kept_bytes: 8,
+                    total_bytes: None,
+                }),
+            ),
+        ];
+        for (tls_used, truncation) in samples {
+            let core = HttpResponse {
+                status: 200,
+                reason: "OK".into(),
+                headers: vec![],
+                body: ResponseBody::Empty,
+                size_bytes: 0,
+                elapsed_ms: 1,
+                truncation,
+                tls_used,
+            };
+            let ipc = HttpResponseIpc::from_core(core.clone());
+            assert_eq!(ipc.tls_used, tls_used);
+            let back = ipc.clone().into_core();
+            assert_eq!(back.tls_used, tls_used);
+            assert_eq!(back.truncation, truncation);
+            let json = serde_json::to_value(&ipc).unwrap();
+            match tls_used {
+                None => assert!(json.get("tls_used").is_none()),
+                Some(flag) => assert_eq!(json["tls_used"], flag),
+            }
+            match truncation {
+                None => assert!(json.get("truncation").is_none()),
+                Some(cut) => {
+                    assert_eq!(json["truncation"]["kept_bytes"], cut.kept_bytes);
+                    assert_eq!(
+                        json["truncation"]["total_bytes"],
+                        serde_json::json!(cut.total_bytes)
+                    );
+                }
+            }
+        }
     }
 }
 

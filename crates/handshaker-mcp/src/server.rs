@@ -331,9 +331,11 @@ impl HandshakerServer {
                             Some(collection),
                             Some(env),
                             CallOptions {
-                                max_message_bytes: usize::MAX,
+                                max_decode_bytes: usize::MAX,
+                                max_encode_bytes: usize::MAX,
                                 phase_timeout: None,
                             },
+                            &handshaker_core::send::SendOverrides::default(),
                         )
                         .await?;
                     Ok(output::grpc_send_report(&report, max_bytes, &extra))
@@ -346,7 +348,9 @@ impl HandshakerServer {
                             Some(env),
                             HttpCallOptions {
                                 max_body_bytes: usize::MAX,
+                                on_exceed: handshaker_core::http::OnExceed::Reject,
                             },
+                            &handshaker_core::send::SendOverrides::default(),
                         )
                         .await?;
                     Ok(output::http_send_report(&report, max_bytes, &extra))

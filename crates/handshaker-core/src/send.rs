@@ -69,6 +69,17 @@ pub struct SendReport {
 pub struct HttpSendReport {
     pub response: HttpResponse,
     pub auth_used: Option<SavedAuthConfig>,
+    /// `true` when the response included in this report was read from `https`.
+    /// A 401 retry uses the second response. A stopped redirect uses the 3xx response.
+    pub tls_used: bool,
+}
+
+/// Literal replacements applied before `{{var}}` resolution. Empty for a GUI send.
+/// `query` is HTTP-only; `send` rejects it.
+#[derive(Debug, Clone, Default)]
+pub struct SendOverrides {
+    pub body: Option<crate::agent_wire::BodyOverride>,
+    pub query: Option<Vec<crate::agent_wire::QueryRow>>,
 }
 
 /// The Send spine behind one seam. Owns its adapters (gRPC transport, HTTP transport,
@@ -90,7 +101,13 @@ impl Sender {
         cache: Arc<dyn ContractCache>,
         builtins: Arc<dyn BuiltinGenerator + Send + Sync>,
     ) -> Self {
-        Self { grpc, http, tokens, cache, builtins }
+        Self {
+            grpc,
+            http,
+            tokens,
+            cache,
+            builtins,
+        }
     }
 
     /// The one production wiring, shared by the desktop app and the MCP server:
@@ -103,7 +120,13 @@ impl Sender {
     ) -> Result<Self, CoreError> {
         let grpc = Arc::new(crate::grpc::TonicTransport::new());
         let http = Arc::new(crate::http::ReqwestTransport::new(app_version)?);
-        Ok(Self::new(grpc, http, tokens, cache, Arc::new(crate::vars::builtins::SystemBuiltins)))
+        Ok(Self::new(
+            grpc,
+            http,
+            tokens,
+            cache,
+            Arc::new(crate::vars::builtins::SystemBuiltins),
+        ))
     }
 
     /// Run the full spine for one request. A resolve failure returns the whole
@@ -115,22 +138,67 @@ impl Sender {
         collection: Option<&Collection>,
         active_env: Option<&Environment>,
         opts: CallOptions,
+        overrides: &SendOverrides,
     ) -> Result<SendReport, CoreError> {
+        if overrides.query.is_some() {
+            return Err(CoreError::InvalidOverride(
+                "query override is only valid for an HTTP request".into(),
+            ));
+        }
+        let literal_body = match &overrides.body {
+            None => None,
+            Some(crate::agent_wire::BodyOverride::Json { text }) => {
+                crate::http::body::require_json_text(text)?;
+                Some(text.clone())
+            }
+            Some(_) => {
+                return Err(CoreError::InvalidOverride(
+                    "gRPC body override must be json".into(),
+                ))
+            }
+        };
         // Unary keeps its deadline in the calling layer's race — no phase timer here.
-        let Prepared { conn, service, method, body_json, metadata, auth, tls_used } =
-            self.prepare(request, collection, active_env, None, MethodKind::Unary).await?;
-        let invoke = |metadata| crate::grpc::invoke_unary(&conn, &service, &method, &body_json, metadata, opts);
+        let Prepared {
+            conn,
+            service,
+            method,
+            body_json,
+            metadata,
+            auth,
+            tls_used,
+        } = self
+            .prepare(
+                request,
+                collection,
+                active_env,
+                None,
+                MethodKind::Unary,
+                literal_body.as_deref(),
+            )
+            .await?;
+        let invoke = |metadata| {
+            crate::grpc::invoke_unary(&conn, &service, &method, &body_json, metadata, opts)
+        };
 
         let first = invoke(metadata.clone()).await?;
         let outcome = self
-            .retry_unauthenticated(&auth, first, |o| o.status_code == GRPC_UNAUTHENTICATED, |fresh| {
-                let mut metadata = metadata;
-                metadata.insert(fresh.header_name, fresh.header_value);
-                invoke(metadata)
-            })
+            .retry_unauthenticated(
+                &auth,
+                first,
+                |o| o.status_code == GRPC_UNAUTHENTICATED,
+                |fresh| {
+                    let mut metadata = metadata;
+                    metadata.insert(fresh.header_name, fresh.header_value);
+                    invoke(metadata)
+                },
+            )
             .await?;
 
-        Ok(SendReport { outcome, auth_used: auth.into_picked(), tls_used })
+        Ok(SendReport {
+            outcome,
+            auth_used: auth.into_picked(),
+            tls_used,
+        })
     }
 
     /// The HTTP spine: `http::request::prepare` → transport → unauthenticated rule. A
@@ -142,6 +210,7 @@ impl Sender {
         collection: Option<&Collection>,
         active_env: Option<&Environment>,
         opts: HttpCallOptions,
+        overrides: &SendOverrides,
     ) -> Result<HttpSendReport, CoreError> {
         let crate::http::request::Prepared { request, auth } = crate::http::request::prepare(
             request,
@@ -149,17 +218,26 @@ impl Sender {
             active_env,
             self.tokens.as_ref(),
             self.builtins.as_ref(),
+            overrides.body.as_ref(),
+            overrides.query.as_deref(),
         )
         .await?;
 
         let first = self.http.send(request.clone(), opts).await?;
         let response = self
-            .retry_unauthenticated(&auth, first, |r| r.status == HTTP_UNAUTHORIZED, |fresh| {
-                self.http.send(request.with_auth(Some(&fresh)), opts)
-            })
+            .retry_unauthenticated(
+                &auth,
+                first,
+                |r| r.status == HTTP_UNAUTHORIZED,
+                |fresh| self.http.send(request.with_auth(Some(&fresh)), opts),
+            )
             .await?;
 
-        Ok(HttpSendReport { response, auth_used: auth.into_picked() })
+        Ok(HttpSendReport {
+            tls_used: response.tls_used.unwrap_or(false),
+            response,
+            auth_used: auth.into_picked(),
+        })
     }
 
     /// **Rule unauthenticated**, the one home for both unary paths. When `rejected(&first)`
@@ -215,10 +293,20 @@ impl Sender {
         opts: CallOptions,
         events: StreamEvents,
     ) -> Result<StreamCall, CoreError> {
-        let p = self.prepare(request, collection, active_env, opts.phase_timeout, kind).await?;
+        let p = self
+            .prepare(
+                request,
+                collection,
+                active_env,
+                opts.phase_timeout,
+                kind,
+                None,
+            )
+            .await?;
 
         // The kind gate (shared lookup with the unary spine), then the shape.
-        let m = crate::grpc::invoke::find_method_of_kind(&p.conn.pools, &p.service, &p.method, kind)?;
+        let m =
+            crate::grpc::invoke::find_method_of_kind(&p.conn.pools, &p.service, &p.method, kind)?;
         let input_desc = m.input();
         let output_desc = m.output();
         // The (now descriptor-agreed) kind decides only what feeds the wire: server-streaming
@@ -232,7 +320,10 @@ impl Sender {
             }
             MethodKind::Client | MethodKind::Bidi => {
                 let (tx, rx) = tokio::sync::mpsc::channel(crate::stream::OUTBOUND_CAPACITY);
-                (Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)), Some(tx))
+                (
+                    Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)),
+                    Some(tx),
+                )
             }
             MethodKind::Unary => {
                 // Agreed with the descriptor, yet the stream path cannot serve it: point
@@ -263,7 +354,11 @@ impl Sender {
             builtins: self.builtins.clone(),
             events,
         };
-        Ok(crate::stream::spawn_stream_call(spec, p.auth.into_picked(), p.tls_used))
+        Ok(crate::stream::spawn_stream_call(
+            spec,
+            p.auth.into_picked(),
+            p.tls_used,
+        ))
     }
 
     /// The shared prefix of both spines: resolve pipeline → builtin expansion → auth
@@ -279,11 +374,19 @@ impl Sender {
         active_env: Option<&Environment>,
         phase_timeout: Option<std::time::Duration>,
         kind: MethodKind,
+        literal_body: Option<&str>,
     ) -> Result<Prepared, CoreError> {
         let two_way = matches!(kind, MethodKind::Client | MethodKind::Bidi);
         let tokens = self.tokens.as_ref();
-        let eff = if two_way {
-            crate::collections::resolve_request_without_body(request, collection, active_env, tokens).await?
+        // A literal body replaces the saved template before resolution, so `{{missing}}`
+        // in that saved body is not part of the diagnosis and `{{...}}` in the literal
+        // is not expanded.
+        let skip_body = two_way || literal_body.is_some();
+        let eff = if skip_body {
+            crate::collections::resolve_request_without_body(
+                request, collection, active_env, tokens,
+            )
+            .await?
         } else {
             crate::collections::resolve_request(request, collection, active_env, tokens).await?
         };
@@ -295,7 +398,9 @@ impl Sender {
         // materialized header can never be expanded. A two-way body is empty here and
         // stays so — no built-in of it is consumed at Open.
         let generator = self.builtins.as_ref();
-        let body_json = if two_way {
+        let body_json = if let Some(text) = literal_body {
+            text.to_string()
+        } else if two_way {
             String::new()
         } else {
             crate::vars::builtins::expand_builtins(&eff.body_json, generator)
@@ -380,7 +485,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::auth::{
-        AuthCredentials, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig, StaticTokenSource,
+        AuthCredentials, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig,
+        StaticTokenSource,
     };
     use crate::grpc::testing::{fixture_cached_contract, FakeTransport};
     use crate::grpc::{ContractKey, InMemoryContractCache};
@@ -419,16 +525,23 @@ pub(crate) mod tests {
     /// Contract cache pre-seeded for the fixture target — `activate` skips reflection.
     pub(crate) fn seeded_cache(tls: bool) -> Arc<InMemoryContractCache> {
         let cache = Arc::new(InMemoryContractCache::new());
-        let key = ContractKey { address: "127.0.0.1:1".into(), tls };
+        let key = ContractKey {
+            address: "127.0.0.1:1".into(),
+            tls,
+        };
         cache.put(key, fixture_cached_contract());
         cache
     }
 
     fn unlimited_opts() -> CallOptions {
-        CallOptions { max_message_bytes: usize::MAX, phase_timeout: None }
+        CallOptions {
+            max_decode_bytes: usize::MAX,
+            max_encode_bytes: usize::MAX,
+            phase_timeout: None,
+        }
     }
 
-    fn ok_outcome() -> UnaryOutcome {
+    pub(crate) fn ok_outcome() -> UnaryOutcome {
         UnaryOutcome {
             status_code: 0,
             status_message: "OK".into(),
@@ -484,7 +597,8 @@ pub(crate) mod tests {
             &self,
             _cfg: &OAuth2ClientCredentialsConfig,
         ) -> Result<AuthCredentials, CoreError> {
-            self.header_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.header_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.header.clone())
         }
         fn invalidate(&self, cfg: &OAuth2ClientCredentialsConfig) {
@@ -550,7 +664,13 @@ pub(crate) mod tests {
         );
 
         let report = sender
-            .send(&request, None, Some(&env_with_sec()), unlimited_opts())
+            .send(
+                &request,
+                None,
+                Some(&env_with_sec()),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .unwrap();
 
@@ -597,7 +717,13 @@ pub(crate) mod tests {
         );
 
         let report = sender
-            .send(&request, None, Some(&env_with_sec()), unlimited_opts())
+            .send(
+                &request,
+                None,
+                Some(&env_with_sec()),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .unwrap();
 
@@ -636,7 +762,13 @@ pub(crate) mod tests {
         );
 
         let err = sender
-            .send(&request, None, Some(&env_with_sec()), unlimited_opts())
+            .send(
+                &request,
+                None,
+                Some(&env_with_sec()),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .unwrap_err();
 
@@ -670,7 +802,11 @@ pub(crate) mod tests {
     pub(crate) fn env_with_sec() -> Environment {
         let mut variables = IndexMap::new();
         variables.insert("sec".to_string(), "s3cr3t".to_string());
-        Environment { name: "dev".into(), variables, color: None }
+        Environment {
+            name: "dev".into(),
+            variables,
+            color: None,
+        }
     }
 
     pub(crate) fn static_tokens(value: &str) -> Arc<StaticTokenSource> {
@@ -724,12 +860,21 @@ pub(crate) mod tests {
         );
 
         let report = sender
-            .send(&request, None, Some(&env), unlimited_opts())
+            .send(
+                &request,
+                None,
+                Some(&env),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .expect("send");
 
         assert_eq!(report.outcome.status_code, 0);
-        assert_eq!(report.outcome.response_json.as_deref(), Some(r#"{"id":"echo"}"#));
+        assert_eq!(
+            report.outcome.response_json.as_deref(),
+            Some(r#"{"id":"echo"}"#)
+        );
         // Template form: the winning config as stored — `{{sec}}` intact, no secrets.
         assert_eq!(report.auth_used, Some(oauth_template()));
         assert!(report.tls_used);
@@ -754,13 +899,28 @@ pub(crate) mod tests {
             );
             let mut request = fixture_request(false);
             request.method = method.into();
-            let err = sender.send(&request, None, None, unlimited_opts()).await.unwrap_err();
+            let err = sender
+                .send(
+                    &request,
+                    None,
+                    None,
+                    unlimited_opts(),
+                    &SendOverrides::default(),
+                )
+                .await
+                .unwrap_err();
             assert!(
                 matches!(&err, CoreError::MethodKindMismatch { service, method: m, expected: MethodKind::Unary, actual: a }
                     if service == "test.Echo" && m == method && *a == actual),
                 "{method}: got {err:?}"
             );
-            assert_eq!(transport.unary_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "{method}");
+            assert_eq!(
+                transport
+                    .unary_calls
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "{method}"
+            );
             assert!(transport.last_path.lock().await.is_none(), "{method}");
         }
     }
@@ -780,7 +940,13 @@ pub(crate) mod tests {
         );
 
         let err = sender
-            .send(&request, None, None, unlimited_opts())
+            .send(
+                &request,
+                None,
+                None,
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .expect_err("unresolved vars must fail the send");
 
@@ -791,9 +957,14 @@ pub(crate) mod tests {
             }
             other => panic!("expected ResolveFailed, got {other:?}"),
         }
-        let channel_calls = transport.channel_calls.load(std::sync::atomic::Ordering::Relaxed);
+        let channel_calls = transport
+            .channel_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(channel_calls, 0, "no channel opened on resolve failure");
-        assert!(transport.last_path.lock().await.is_none(), "no invoke on resolve failure");
+        assert!(
+            transport.last_path.lock().await.is_none(),
+            "no invoke on resolve failure"
+        );
     }
 
     #[tokio::test]
@@ -807,15 +978,31 @@ pub(crate) mod tests {
             Arc::new(NoBuiltins),
         );
         let err = sender
-            .send(&fixture_request(false), None, None, unlimited_opts())
+            .send(
+                &fixture_request(false),
+                None,
+                None,
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
             .await
             .expect_err("empty cache reflects through the one channel");
         assert!(
             matches!(err, CoreError::Reflection(_) | CoreError::Transport(_)),
             "{err:?}"
         );
-        assert_eq!(transport.channel_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(transport.unary_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(
+            transport
+                .channel_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            transport
+                .unary_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
     }
 
     #[tokio::test]
@@ -836,14 +1023,36 @@ pub(crate) mod tests {
             SeqGuids::new(),
         );
 
-        sender.send(&request, None, None, unlimited_opts()).await.expect("send");
+        sender
+            .send(
+                &request,
+                None,
+                None,
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("send");
 
-        let request_sent = transport.last_request.lock().await.clone().expect("request captured");
+        let request_sent = transport
+            .last_request
+            .lock()
+            .await
+            .clone()
+            .expect("request captured");
         let id_field = request_sent.get_field_by_name("id").expect("id field");
         let id = id_field.as_str().expect("string field").to_string();
         let (a, b) = id.split_once('-').expect("two occurrences in body");
-        let metadata_sent = transport.last_metadata.lock().await.clone().expect("metadata captured");
-        let trace = metadata_sent.get("x-trace").expect("metadata value sent").clone();
+        let metadata_sent = transport
+            .last_metadata
+            .lock()
+            .await
+            .clone()
+            .expect("metadata captured");
+        let trace = metadata_sent
+            .get("x-trace")
+            .expect("metadata value sent")
+            .clone();
 
         for v in [a, b, trace.as_str()] {
             assert!(v.starts_with('G'), "expanded, not literal: {v}");
@@ -855,15 +1064,36 @@ pub(crate) mod tests {
         // Freshness is per SEND, not per request: the same request sent again gets
         // new values for every occurrence.
         *transport.outcome.lock().await = Some(Ok(ok_outcome()));
-        sender.send(&request, None, None, unlimited_opts()).await.expect("second send");
-        let second_request = transport.last_request.lock().await.clone().expect("request captured");
+        sender
+            .send(
+                &request,
+                None,
+                None,
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("second send");
+        let second_request = transport
+            .last_request
+            .lock()
+            .await
+            .clone()
+            .expect("request captured");
         let second_id_field = second_request.get_field_by_name("id").expect("id field");
         let second_id = second_id_field.as_str().expect("string field").to_string();
-        let second_metadata =
-            transport.last_metadata.lock().await.clone().expect("metadata captured");
+        let second_metadata = transport
+            .last_metadata
+            .lock()
+            .await
+            .clone()
+            .expect("metadata captured");
         let second_trace = second_metadata.get("x-trace").expect("metadata value sent");
         assert_ne!(second_id, id, "body values are fresh on the next send");
-        assert_ne!(second_trace, &trace, "metadata values are fresh on the next send");
+        assert_ne!(
+            second_trace, &trace,
+            "metadata values are fresh on the next send"
+        );
     }
 
     #[tokio::test]
@@ -886,11 +1116,30 @@ pub(crate) mod tests {
             SeqGuids::new(),
         );
 
-        sender.send(&request, None, Some(&env), unlimited_opts()).await.expect("send");
+        sender
+            .send(
+                &request,
+                None,
+                Some(&env),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("send");
 
-        let metadata_sent = transport.last_metadata.lock().await.clone().expect("metadata captured");
-        let auth_header = metadata_sent.get("authorization").expect("auth header injected");
-        assert_eq!(auth_header, "Bearer {{$guid}}", "header is literal, not expanded");
+        let metadata_sent = transport
+            .last_metadata
+            .lock()
+            .await
+            .clone()
+            .expect("metadata captured");
+        let auth_header = metadata_sent
+            .get("authorization")
+            .expect("auth header injected");
+        assert_eq!(
+            auth_header, "Bearer {{$guid}}",
+            "header is literal, not expanded"
+        );
         let trace = metadata_sent.get("x-trace").expect("user metadata sent");
         assert_eq!(trace, "G0", "user metadata value IS expanded");
     }
@@ -901,7 +1150,8 @@ pub(crate) mod tests {
         request.auth = oauth_template();
         let env = env_with_sec();
         let transport = FakeTransport::with_outcome(Ok(unauthenticated_outcome()));
-        let tokens = RecordingTokens::with_retry_outcome(transport.clone(), unauthenticated_outcome());
+        let tokens =
+            RecordingTokens::with_retry_outcome(transport.clone(), unauthenticated_outcome());
         let sender = Sender::new(
             transport.clone(),
             no_http(),
@@ -910,8 +1160,20 @@ pub(crate) mod tests {
             Arc::new(NoBuiltins),
         );
 
-        let report = sender.send(&request, None, Some(&env), unlimited_opts()).await.expect("send");
-        assert_eq!(report.outcome.status_code, 16, "non-OK status is a value, not an error");
+        let report = sender
+            .send(
+                &request,
+                None,
+                Some(&env),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("send");
+        assert_eq!(
+            report.outcome.status_code, 16,
+            "non-OK status is a value, not an error"
+        );
 
         let invalidated = tokens.invalidated.lock().unwrap().clone();
         let expected_resolved = OAuth2ClientCredentialsConfig {
@@ -923,8 +1185,16 @@ pub(crate) mod tests {
             prefix: "Bearer ".into(),
             environments: vec![],
         };
-        assert_eq!(invalidated, vec![expected_resolved.clone(), expected_resolved]);
-        assert_eq!(transport.unary_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            invalidated,
+            vec![expected_resolved.clone(), expected_resolved]
+        );
+        assert_eq!(
+            transport
+                .unary_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
     }
 
     #[tokio::test]
@@ -942,7 +1212,16 @@ pub(crate) mod tests {
             Arc::new(NoBuiltins),
         );
 
-        sender.send(&request, None, Some(&env), unlimited_opts()).await.expect("send");
+        sender
+            .send(
+                &request,
+                None,
+                Some(&env),
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("send");
 
         assert!(tokens.invalidated.lock().unwrap().is_empty());
     }
@@ -968,7 +1247,16 @@ pub(crate) mod tests {
             Arc::new(NoBuiltins),
         );
 
-        let report = sender.send(&request, None, None, unlimited_opts()).await.expect("send");
+        let report = sender
+            .send(
+                &request,
+                None,
+                None,
+                unlimited_opts(),
+                &SendOverrides::default(),
+            )
+            .await
+            .expect("send");
         std::env::remove_var(var);
 
         assert_eq!(report.outcome.status_code, 16);
@@ -992,10 +1280,20 @@ pub(crate) mod tests {
 
         #[async_trait::async_trait]
         impl TokenSource for RotatingTokens {
-            async fn header_for(&self, _cfg: &OAuth2ClientCredentialsConfig) -> Result<AuthCredentials, CoreError> {
+            async fn header_for(
+                &self,
+                _cfg: &OAuth2ClientCredentialsConfig,
+            ) -> Result<AuthCredentials, CoreError> {
                 self.header_calls.fetch_add(1, Ordering::SeqCst);
-                let token = if self.invalidations.load(Ordering::SeqCst) == 0 { "stale" } else { "fresh" };
-                Ok(AuthCredentials { header_name: "authorization".into(), header_value: format!("Bearer {token}") })
+                let token = if self.invalidations.load(Ordering::SeqCst) == 0 {
+                    "stale"
+                } else {
+                    "fresh"
+                };
+                Ok(AuthCredentials {
+                    header_name: "authorization".into(),
+                    header_value: format!("Bearer {token}"),
+                })
             }
 
             fn invalidate(&self, _cfg: &OAuth2ClientCredentialsConfig) {
@@ -1004,7 +1302,11 @@ pub(crate) mod tests {
         }
 
         fn row(key: &str, value: &str) -> MetadataRow {
-            MetadataRow { key: key.into(), value: value.into(), enabled: true }
+            MetadataRow {
+                key: key.into(),
+                value: value.into(),
+                enabled: true,
+            }
         }
 
         fn order(auth: SavedAuthConfig) -> HttpTemplate {
@@ -1017,7 +1319,9 @@ pub(crate) mod tests {
                 url_template: "https://api.test/orders".into(),
                 query: vec![],
                 headers: vec![],
-                body: HttpBody::Json { text: r#"{"sku":"a"}"#.into() },
+                body: HttpBody::Json {
+                    text: r#"{"sku":"a"}"#.into(),
+                },
                 auth,
             }
         }
@@ -1033,7 +1337,10 @@ pub(crate) mod tests {
         }
 
         fn unlimited() -> HttpCallOptions {
-            HttpCallOptions { max_body_bytes: usize::MAX }
+            HttpCallOptions {
+                max_body_bytes: usize::MAX,
+                on_exceed: crate::http::OnExceed::Reject,
+            }
         }
 
         /// Tauri polls commands on a multi-threaded runtime, so the future must be `Send`.
@@ -1043,10 +1350,14 @@ pub(crate) mod tests {
             let sender = sender(http, Arc::new(RotatingTokens::default()));
             let t = order(SavedAuthConfig::None);
 
-            let report = tokio::spawn(async move { sender.send_http(&t, None, None, unlimited()).await })
-                .await
-                .unwrap()
-                .unwrap();
+            let report = tokio::spawn(async move {
+                sender
+                    .send_http(&t, None, None, unlimited(), &SendOverrides::default())
+                    .await
+            })
+            .await
+            .unwrap()
+            .unwrap();
 
             assert_eq!(report.response.status, 204);
         }
@@ -1059,10 +1370,12 @@ pub(crate) mod tests {
             t.url_template = "{{base}}/orders".into();
             t.query = vec![row("dry", "{{dry}}")];
             t.headers = vec![row("x-trace", "{{trace}}")];
-            t.body = HttpBody::Form { fields: vec![row("sku", "{{sku}}")] };
+            t.body = HttpBody::Form {
+                fields: vec![row("sku", "{{sku}}")],
+            };
 
             let err = sender(http.clone(), tokens.clone())
-                .send_http(&t, None, None, unlimited())
+                .send_http(&t, None, None, unlimited(), &SendOverrides::default())
                 .await
                 .unwrap_err();
 
@@ -1085,7 +1398,13 @@ pub(crate) mod tests {
             t.url_template = "api.test/orders?key={{sec}}".into();
 
             let err = sender(http.clone(), tokens.clone())
-                .send_http(&t, None, Some(&env_with_sec()), unlimited())
+                .send_http(
+                    &t,
+                    None,
+                    Some(&env_with_sec()),
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
                 .await
                 .unwrap_err();
 
@@ -1096,11 +1415,18 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn a_401_with_oauth_resends_once_with_the_fresh_header_and_the_same_body() {
-            let http = FakeHttpTransport::replying([Ok(status_response(401)), Ok(status_response(201))]);
+            let http =
+                FakeHttpTransport::replying([Ok(status_response(401)), Ok(status_response(201))]);
             let tokens = Arc::new(RotatingTokens::default());
 
             let report = sender(http.clone(), tokens.clone())
-                .send_http(&order(oauth_template()), None, Some(&env_with_sec()), unlimited())
+                .send_http(
+                    &order(oauth_template()),
+                    None,
+                    Some(&env_with_sec()),
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
                 .await
                 .unwrap();
 
@@ -1126,7 +1452,13 @@ pub(crate) mod tests {
             let tokens = Arc::new(RotatingTokens::default());
 
             let report = sender(http.clone(), tokens.clone())
-                .send_http(&order(oauth_template()), None, Some(&env_with_sec()), unlimited())
+                .send_http(
+                    &order(oauth_template()),
+                    None,
+                    Some(&env_with_sec()),
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
                 .await
                 .unwrap();
 
@@ -1139,7 +1471,8 @@ pub(crate) mod tests {
         async fn a_401_with_env_var_auth_is_returned_without_a_retry() {
             let var = "HANDSHAKER_TEST_SEND_HTTP_ENVVAR_AUTH";
             std::env::set_var(var, "s3cr3t");
-            let http = FakeHttpTransport::replying([Ok(status_response(401)), Ok(status_response(200))]);
+            let http =
+                FakeHttpTransport::replying([Ok(status_response(401)), Ok(status_response(200))]);
             let tokens = Arc::new(RotatingTokens::default());
             let auth = SavedAuthConfig::EnvVar(crate::auth::EnvVarAuthConfig {
                 env_var: var.into(),
@@ -1148,8 +1481,16 @@ pub(crate) mod tests {
                 environments: vec![],
             });
 
-            let report =
-                sender(http.clone(), tokens.clone()).send_http(&order(auth), None, None, unlimited()).await.unwrap();
+            let report = sender(http.clone(), tokens.clone())
+                .send_http(
+                    &order(auth),
+                    None,
+                    None,
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
+                .await
+                .unwrap();
             std::env::remove_var(var);
 
             assert_eq!(report.response.status, 401);
@@ -1161,11 +1502,18 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn a_403_with_oauth_is_returned_without_a_retry_or_invalidation() {
-            let http = FakeHttpTransport::replying([Ok(status_response(403)), Ok(status_response(200))]);
+            let http =
+                FakeHttpTransport::replying([Ok(status_response(403)), Ok(status_response(200))]);
             let tokens = Arc::new(RotatingTokens::default());
 
             let report = sender(http.clone(), tokens.clone())
-                .send_http(&order(oauth_template()), None, Some(&env_with_sec()), unlimited())
+                .send_http(
+                    &order(oauth_template()),
+                    None,
+                    Some(&env_with_sec()),
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
                 .await
                 .unwrap();
 
@@ -1199,7 +1547,13 @@ pub(crate) mod tests {
             t.query = vec![row("dry", "{{dry}}")];
 
             let report = sender(http.clone(), static_tokens("t"))
-                .send_http(&t, Some(&coll), None, unlimited())
+                .send_http(
+                    &t,
+                    Some(&coll),
+                    None,
+                    unlimited(),
+                    &SendOverrides::default(),
+                )
                 .await
                 .unwrap();
 

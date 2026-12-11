@@ -46,6 +46,7 @@ export function buildRecord(start: CallStart, finish: CallFinish): CallRecordIpc
     id: start.id,
     started_at_ms: start.startedAt,
     origin: originIpc(start.origin),
+    source: { kind: "user" },
     elapsed_ms: u32(finish.type === "unary" ? finish.outcome.elapsed_ms : finish.elapsedMs),
     call: { protocol: "grpc", request: grpcTemplateOf(start.step), outcome: outcomeOf(finish) },
   };
@@ -72,6 +73,7 @@ export function buildHttpRecord(start: HttpCallStart, finish: HttpCallFinish): C
     id: start.id,
     started_at_ms: start.startedAt,
     origin: originIpc(start.origin),
+    source: { kind: "user" },
     elapsed_ms: u32(finish.type === "response" ? finish.response.elapsed_ms : finish.elapsedMs),
     call: { protocol: "http", request: start.draft.template, outcome },
   };

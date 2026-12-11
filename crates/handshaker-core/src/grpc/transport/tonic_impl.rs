@@ -58,8 +58,8 @@ impl GrpcTransport for TonicTransport {
         opts: CallOptions,
     ) -> Result<UnaryOutcome, CoreError> {
         let mut grpc = tonic::client::Grpc::new(channel)
-            .max_decoding_message_size(opts.max_message_bytes)
-            .max_encoding_message_size(opts.max_message_bytes);
+            .max_decoding_message_size(opts.max_decode_bytes)
+            .max_encoding_message_size(opts.max_encode_bytes);
         grpc.ready()
             .await
             .map_err(|e| CoreError::Transport(format!("channel not ready: {}", error_chain(&e))))?;
@@ -109,8 +109,8 @@ impl GrpcTransport for TonicTransport {
         opts: CallOptions,
     ) -> Result<StreamStart, CoreError> {
         let mut grpc = tonic::client::Grpc::new(channel)
-            .max_decoding_message_size(opts.max_message_bytes)
-            .max_encoding_message_size(opts.max_message_bytes);
+            .max_decoding_message_size(opts.max_decode_bytes)
+            .max_encoding_message_size(opts.max_encode_bytes);
         grpc.ready()
             .await
             .map_err(|e| CoreError::Transport(format!("channel not ready: {}", error_chain(&e))))?;
@@ -273,7 +273,7 @@ mod tests {
                 codec,
                 request,
                 HashMap::new(),
-                CallOptions { max_message_bytes: 16 * 1024 * 1024, phase_timeout: None },
+                CallOptions { max_decode_bytes: 16 * 1024 * 1024, max_encode_bytes: 16 * 1024 * 1024, phase_timeout: None },
             )
             .await
             .expect("dead channel returns Ok(UnaryOutcome), not Err");

@@ -31,7 +31,7 @@ async fn trailing_metadata_is_captured() {
         "Send",
         r#"{"id":"trail"}"#,
         HashMap::new(),
-        CallOptions { max_message_bytes: usize::MAX, phase_timeout: None },
+        CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None },
     )
     .await
     .expect("invoke");

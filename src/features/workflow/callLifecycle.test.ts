@@ -467,6 +467,7 @@ describe("call records", () => {
       {
         id: mocks.api.grpcSend.mock.calls[0][2],
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: { collection_id: "c1", request_id: "r1" },
         call: {
           protocol: "grpc",
@@ -478,6 +479,7 @@ describe("call records", () => {
       {
         id: mocks.api.grpcSend.mock.calls[1][2],
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: { collection_id: "c1", request_id: "r1" },
         call: {
           protocol: "grpc",
@@ -500,6 +502,7 @@ describe("call records", () => {
       {
         id: mocks.api.grpcSend.mock.calls[0][2],
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: null,
         call: {
           protocol: "grpc",
@@ -552,6 +555,7 @@ describe("call records", () => {
       {
         id,
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: { collection_id: "c1", request_id: "r1" },
         call: {
           protocol: "grpc",
@@ -617,6 +621,7 @@ describe("call records", () => {
       {
         id: patches[0].streamId,
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: { collection_id: "c1", request_id: "r1" },
         call: {
           protocol: "grpc",
@@ -721,6 +726,7 @@ describe("recordedDispatch http", () => {
       {
         id: rid,
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: { collection_id: "c1", request_id: "r1" },
         elapsed_ms: 21,
         call: { protocol: "http", request: template, outcome: { type: "response", response } },
@@ -745,6 +751,7 @@ describe("recordedDispatch http", () => {
       {
         id: mocks.api.httpSend.mock.calls[0][2],
         started_at_ms: T0,
+        source: { kind: "user" },
         origin: null,
         elapsed_ms: 30,
         call: { protocol: "http", request: template, outcome: { type: "fault", fault: error } },

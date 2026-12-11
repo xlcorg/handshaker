@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/handshaker-core", "crates/handshaker-mcp", "src-tauri"]
+members = [
+  "crates/handshaker-core",
+  "crates/handshaker-mcp",
+  "crates/handshaker-agent-ipc-win",
+  "src-tauri",
+]
 resolver = "2"
 
 [workspace.package]

@@ -23,6 +23,7 @@ export function callRecord({ request, outcome, ...over }: CallRecordOver = {}): 
     id: "call-1",
     started_at_ms: 1_700_000_000_000,
     origin: { collection_id: "c1", request_id: "r1" },
+    source: { kind: "user" },
     elapsed_ms: 12,
     ...over,
     call: {
@@ -68,6 +69,7 @@ export function httpCallRecord({ request, outcome, ...over }: HttpCallRecordOver
     id: "call-h",
     started_at_ms: 1_700_000_000_000,
     origin: { collection_id: "c1", request_id: "h1" },
+    source: { kind: "user" },
     elapsed_ms: 12,
     ...over,
     call: {

@@ -70,6 +70,44 @@ pub(crate) fn classify_response(content_type: Option<&str>, bytes: &[u8]) -> Res
     }
 }
 
+/// Raw classification for a `KeepPrefix` body, truncated or not. Text stays the
+/// raw UTF-8 bytes — valid JSON is not pretty-printed, because that can grow past
+/// the cap. A trailing partial character is trimmed only when `hit_cap` is set,
+/// because the cut may have split a character. A finished body with an incomplete
+/// sequence stays binary. An invalid byte earlier in the buffer stays binary.
+/// Empty stays empty.
+pub(crate) fn classify_kept(bytes: &[u8], hit_cap: bool) -> (ResponseBody, usize) {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (kept_text(text), bytes.len()),
+        Err(err) if hit_cap && err.error_len().is_none() => {
+            let end = err.valid_up_to();
+            let text = std::str::from_utf8(&bytes[..end]).unwrap_or("");
+            (kept_text(text), end)
+        }
+        Err(_) => (ResponseBody::Binary, bytes.len()),
+    }
+}
+
+fn kept_text(text: &str) -> ResponseBody {
+    if text.is_empty() {
+        ResponseBody::Empty
+    } else {
+        ResponseBody::Text {
+            text: text.to_string(),
+        }
+    }
+}
+
+/// `Ok` keeps `text` unchanged. Invalid JSON is `InvalidOverride`, before auth or the network.
+pub(crate) fn require_json_text(text: &str) -> Result<(), crate::error::CoreError> {
+    if serde_json::from_str::<IgnoredAny>(text).is_err() {
+        return Err(crate::error::CoreError::InvalidOverride(
+            "json override is not valid json".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn reindent_json_lexemes(text: &str) -> Option<String> {
     serde_json::from_str::<IgnoredAny>(text).ok()?;
     let bytes = text.as_bytes();
@@ -218,6 +256,26 @@ mod tests {
             classify_response(Some("application/json"), b""),
             ResponseBody::Empty
         );
+    }
+
+    #[test]
+    fn classify_kept_leaves_a_finished_incomplete_sequence_binary() {
+        assert_eq!(classify_kept(b"abc\xD0", false), (ResponseBody::Binary, 4));
+        assert_eq!(classify_kept(b"\xD0", false), (ResponseBody::Binary, 1));
+    }
+
+    #[test]
+    fn classify_kept_trims_a_cut_partial_character() {
+        assert_eq!(
+            classify_kept(b"hello\xC3", true),
+            (
+                ResponseBody::Text {
+                    text: "hello".into()
+                },
+                5
+            )
+        );
+        assert_eq!(classify_kept(b"\xD0", true), (ResponseBody::Empty, 0));
     }
 
     #[test]

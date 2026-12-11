@@ -38,6 +38,7 @@ describe("buildRecord", () => {
       id: "call-2",
       started_at_ms: 5,
       origin: { collection_id: "c1", request_id: "r1" },
+      source: { kind: "user" },
       elapsed_ms: 3,
       call: {
         protocol: "grpc",
@@ -120,6 +121,7 @@ describe("buildHttpRecord", () => {
       id: "call-h",
       started_at_ms: 5,
       origin: { collection_id: "c1", request_id: "h1" },
+      source: { kind: "user" },
       elapsed_ms: 15,
       call: {
         protocol: "http",

@@ -1,4 +1,4 @@
-//! Header redaction and response truncation at the MCP boundary.
+//! Header redaction and response truncation at the agent boundary.
 //!
 //! Annotations on the tools are hints for the client. This module is the check
 //! that actually runs.

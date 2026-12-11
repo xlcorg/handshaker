@@ -33,7 +33,10 @@ pub enum CoreError {
     /// order) plus a cycle chain if one was detected. Unlike `UnresolvedVariable`, this
     /// is the whole diagnosis, not the first failure.
     #[error("resolve failed: unresolved {unresolved:?}, cycle {cycle:?}")]
-    ResolveFailed { unresolved: Vec<String>, cycle: Option<Vec<String>> },
+    ResolveFailed {
+        unresolved: Vec<String>,
+        cycle: Option<Vec<String>>,
+    },
     #[error("transport error: {0}")]
     Transport(String),
     #[error("auth error: {0}")]
@@ -63,7 +66,10 @@ pub enum CoreError {
     /// response type (not a non-repeated `bytes` field reachable through single message
     /// fields) — a stale menu or a contract that changed since Open.
     #[error("stream {request_id}: no bytes field `{field_path}` in the response type")]
-    StreamFieldNotFound { request_id: String, field_path: String },
+    StreamFieldNotFound {
+        request_id: String,
+        field_path: String,
+    },
     /// The **kind gate**: the call path does not match the method's **Method kind** in the
     /// loaded contract, refused before anything reaches the wire. `expected` is the kind
     /// the caller's path implied (the unary spine → `Unary`; `open_stream` → the kind the
@@ -84,6 +90,9 @@ pub enum CoreError {
     /// The resolved HTTP URL cannot be sent. Never echoes the URL (see `UrlProblem`).
     #[error("invalid URL: {problem}")]
     InvalidUrl { problem: UrlProblem },
+    /// A literal body or query override does not match the saved request.
+    #[error("invalid override: {0}")]
+    InvalidOverride(String),
 }
 
 /// Render an error together with its `source()` chain, so the real cause behind an

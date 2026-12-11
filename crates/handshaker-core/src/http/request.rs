@@ -9,6 +9,8 @@ use crate::env::Environment;
 use crate::error::CoreError;
 use crate::vars::builtins::{expand_builtins, BuiltinGenerator};
 
+use crate::agent_wire::{BodyOverride, QueryRow};
+
 use super::body::{encode, implied_content_type, ResolvedBody};
 use super::url::HttpUrl;
 use super::{HttpBody, HttpMethod};
@@ -38,35 +40,65 @@ pub(crate) async fn prepare(
     active_env: Option<&Environment>,
     tokens: &dyn TokenSource,
     builtins: &(dyn BuiltinGenerator + Send + Sync),
+    body_override: Option<&BodyOverride>,
+    query_override: Option<&[QueryRow]>,
 ) -> Result<Prepared, CoreError> {
+    // Kind check before any `{{var}}` is read, so a bad override is not a resolve failure
+    // and a replaced field's `{{missing}}` is not diagnosed.
+    let literal_body = body_override
+        .map(|ov| literal_http_body(&template.body, ov))
+        .transpose()?;
+
     let mut r = Resolution::begin(collection, active_env);
     let url = r.take(&template.url_template);
-    let query = r.pairs(&template.query);
+    let query = if query_override.is_none() {
+        Some(r.pairs(&template.query))
+    } else {
+        None
+    };
     let headers = r.rows(&template.headers);
-    let body = match &template.body {
-        HttpBody::None => BodySlots::None,
-        HttpBody::Json { text } => BodySlots::Json(r.take(text)),
-        HttpBody::Text { text } => BodySlots::Text(r.take(text)),
-        HttpBody::Form { fields } => BodySlots::Form(r.pairs(fields)),
+    let body = if literal_body.is_some() {
+        None
+    } else {
+        Some(match &template.body {
+            HttpBody::None => BodySlots::None,
+            HttpBody::Json { text } => BodySlots::Json(r.take(text)),
+            HttpBody::Text { text } => BodySlots::Text(r.take(text)),
+            HttpBody::Form { fields } => BodySlots::Form(r.pairs(fields)),
+        })
     };
     let pick = r.pick_auth(&template.auth);
     let mut s = r.settle()?;
 
     let mut text = |slot: Slot| expand_builtins(&s.text(slot), builtins);
     let url = HttpUrl::parse(&text(url))?;
-    let query: Vec<(String, String)> = query.into_iter().map(|(k, v)| (text(k), text(v))).collect();
+    let query: Vec<(String, String)> = if let Some(rows) = query_override {
+        rows.iter()
+            .map(|row| (row.key.clone(), row.value.clone()))
+            .collect()
+    } else {
+        query
+            .unwrap()
+            .into_iter()
+            .map(|(k, v)| (text(k), text(v)))
+            .collect()
+    };
     let mut headers: Vec<(String, String)> =
         headers.into_iter().map(|(k, v)| (k, text(v))).collect();
-    let body = match body {
-        BodySlots::None => ResolvedBody::None,
-        BodySlots::Json(t) => ResolvedBody::Json(text(t)),
-        BodySlots::Text(t) => ResolvedBody::Text(text(t)),
-        BodySlots::Form(fields) => ResolvedBody::Form(
-            fields
-                .into_iter()
-                .map(|(k, v)| (text(k), text(v)))
-                .collect(),
-        ),
+    let body = if let Some(body) = literal_body {
+        body
+    } else {
+        match body.unwrap() {
+            BodySlots::None => ResolvedBody::None,
+            BodySlots::Json(t) => ResolvedBody::Json(text(t)),
+            BodySlots::Text(t) => ResolvedBody::Text(text(t)),
+            BodySlots::Form(fields) => ResolvedBody::Form(
+                fields
+                    .into_iter()
+                    .map(|(k, v)| (text(k), text(v)))
+                    .collect(),
+            ),
+        }
     };
 
     if let Some(content_type) = implied_content_type(&body) {
@@ -88,6 +120,32 @@ pub(crate) async fn prepare(
     }
     .with_auth(auth.header());
     Ok(Prepared { request, auth })
+}
+
+/// Literal override bytes. Saved `none` accepts any kind; `kind: none` clears any saved body.
+fn literal_http_body(saved: &HttpBody, ov: &BodyOverride) -> Result<ResolvedBody, CoreError> {
+    let pairs = |fields: &[QueryRow]| {
+        fields
+            .iter()
+            .map(|row| (row.key.clone(), row.value.clone()))
+            .collect()
+    };
+    match (saved, ov) {
+        (_, BodyOverride::None {}) => Ok(ResolvedBody::None),
+        (HttpBody::None | HttpBody::Json { .. }, BodyOverride::Json { text }) => {
+            super::body::require_json_text(text)?;
+            Ok(ResolvedBody::Json(text.clone()))
+        }
+        (HttpBody::None | HttpBody::Text { .. }, BodyOverride::Text { text }) => {
+            Ok(ResolvedBody::Text(text.clone()))
+        }
+        (HttpBody::None | HttpBody::Form { .. }, BodyOverride::Form { fields }) => {
+            Ok(ResolvedBody::Form(pairs(fields)))
+        }
+        _ => Err(CoreError::InvalidOverride(
+            "body override kind does not match the saved body".into(),
+        )),
+    }
 }
 
 /// What an `HttpTransport` sends. Built only by `prepare`.
@@ -119,7 +177,9 @@ impl OutboundHttpRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AuthCredentials, EnvVarAuthConfig, RequestAuth, SavedAuthConfig, StaticTokenSource};
+    use crate::auth::{
+        AuthCredentials, EnvVarAuthConfig, RequestAuth, SavedAuthConfig, StaticTokenSource,
+    };
     use crate::collections::{Collection, CollectionId, MetadataRow};
     use crate::send::tests::{env_with_sec, oauth_template, NoBuiltins, SeqGuids};
 
@@ -167,6 +227,8 @@ mod tests {
             Some(&env_with_sec()),
             &tokens("Bearer {{$guid}}"),
             &*SeqGuids::new(),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -207,7 +269,7 @@ mod tests {
             row("", "{{missing}}"),
         ];
 
-        let p = prepare(&t, None, None, &tokens("t"), &NoBuiltins)
+        let p = prepare(&t, None, None, &tokens("t"), &NoBuiltins, None, None)
             .await
             .unwrap();
 
@@ -222,7 +284,7 @@ mod tests {
         t.headers = vec![row("Content-TYPE", "application/vnd.api+json")];
         t.body = HttpBody::Json { text: "{}".into() };
 
-        let p = prepare(&t, None, None, &tokens("t"), &NoBuiltins)
+        let p = prepare(&t, None, None, &tokens("t"), &NoBuiltins, None, None)
             .await
             .unwrap();
 
@@ -248,6 +310,8 @@ mod tests {
             Some(&env_with_sec()),
             &tokens("Bearer old"),
             &NoBuiltins,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -319,7 +383,17 @@ mod tests {
         let legacy = from_json(Some(serde_json::json!({ "kind": "none" })));
         let missing = from_json(None);
         for template in [&legacy, &missing] {
-            let prepared = prepare(template, Some(&coll), None, &tokens("unused"), &NoBuiltins).await.unwrap();
+            let prepared = prepare(
+                template,
+                Some(&coll),
+                None,
+                &tokens("unused"),
+                &NoBuiltins,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 prepared.request.headers,
                 vec![("authorization".to_string(), "Bearer secret".to_string())]
@@ -341,12 +415,25 @@ mod tests {
             "header_name": "authorization",
             "prefix": "Bearer ",
         })));
-        let prepared = prepare(&template, Some(&coll), None, &tokens("unused"), &NoBuiltins).await.unwrap();
+        let prepared = prepare(
+            &template,
+            Some(&coll),
+            None,
+            &tokens("unused"),
+            &NoBuiltins,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         std::env::remove_var(collection_var);
         std::env::remove_var(request_var);
         assert_eq!(
             prepared.request.headers,
-            vec![("authorization".to_string(), "Bearer request-token".to_string())]
+            vec![(
+                "authorization".to_string(),
+                "Bearer request-token".to_string()
+            )]
         );
     }
 
@@ -357,8 +444,21 @@ mod tests {
         let coll = collection_with(bearer(var));
         let mut template = from_json(Some(serde_json::json!({ "kind": "off" })));
         template.headers = vec![row("authorization", "local")];
-        let prepared = prepare(&template, Some(&coll), None, &tokens("unused"), &NoBuiltins).await.unwrap();
+        let prepared = prepare(
+            &template,
+            Some(&coll),
+            None,
+            &tokens("unused"),
+            &NoBuiltins,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         std::env::remove_var(var);
-        assert_eq!(prepared.request.headers, vec![("authorization".to_string(), "local".to_string())]);
+        assert_eq!(
+            prepared.request.headers,
+            vec![("authorization".to_string(), "local".to_string())]
+        );
     }
 }

@@ -55,3 +55,6 @@ tonic-health.workspace = true
 tower = "0.5"
 tempfile.workspace = true
 wiremock.workspace = true
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = "0.26"

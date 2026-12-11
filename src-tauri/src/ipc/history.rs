@@ -4,7 +4,7 @@ use handshaker_core::error::CoreError;
 use handshaker_core::history::{
     CallEnding, CallFault, CallId, CallKind, CallOrigin, CallOutcome, CallRecord, CallStatus,
     CallSummary, HistoryPage, HttpEnding, HttpOutcome, MessageDirection, RecordedBody,
-    RecordedCall, RecordedMessage, StreamKind, StreamTermination, SummaryLine,
+    RecordedCall, RecordedMessage, RequestSource, StreamKind, StreamTermination, SummaryLine,
 };
 use handshaker_core::stream::MethodKind;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,15 @@ pub struct CallRecordIpc {
     pub origin: Option<CallOriginIpc>,
     pub elapsed_ms: u32,
     pub call: RecordedCallIpc,
+    pub source: RequestSourceIpc,
+}
+
+/// Who started the recorded call. GUI sends are `user`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RequestSourceIpc {
+    User,
+    Agent { client: String, session_id: String },
 }
 
 /// The request paired with an outcome of the same protocol.
@@ -43,6 +52,30 @@ pub enum RecordedCallIpc {
 pub enum HttpOutcomeIpc {
     Response { response: HttpResponseIpc },
     Fault { fault: CallFaultIpc },
+}
+
+impl RequestSourceIpc {
+    fn from_core(source: RequestSource) -> Self {
+        match source {
+            RequestSource::User => Self::User,
+            RequestSource::Agent { client, session_id } => Self::Agent {
+                client,
+                session_id: session_id.to_string(),
+            },
+        }
+    }
+
+    fn into_core(self) -> Result<RequestSource, CoreError> {
+        Ok(match self {
+            Self::User => RequestSource::User,
+            Self::Agent { client, session_id } => RequestSource::Agent {
+                client,
+                session_id: Uuid::parse_str(&session_id).map_err(|e| {
+                    CoreError::InvalidTarget(format!("bad session id `{session_id}`: {e}"))
+                })?,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -205,6 +238,7 @@ impl CallRecordIpc {
             }),
             elapsed_ms: saturate(r.elapsed_ms),
             call: RecordedCallIpc::from_core(r.call),
+            source: RequestSourceIpc::from_core(r.source),
         }
     }
 
@@ -223,6 +257,7 @@ impl CallRecordIpc {
                 .transpose()?,
             elapsed_ms: u64::from(self.elapsed_ms),
             call: self.call.into_core()?,
+            source: self.source.into_core()?,
         })
     }
 }
@@ -566,6 +601,7 @@ pub(crate) mod tests {
                 request_id: ItemId(Uuid::from_u128(3)),
             }),
             elapsed_ms: 40,
+            source: RequestSource::User,
             call: RecordedCall::Grpc {
                 request: GrpcTemplate {
                     address_template: "{{host}}:50051".into(),
@@ -698,6 +734,7 @@ pub(crate) mod tests {
             started_at_ms: 5.0,
             origin: None,
             elapsed_ms: 84,
+            source: RequestSource::User,
             call: RecordedCall::Http {
                 request: HttpTemplate {
                     method: HttpMethod::Post,
@@ -724,6 +761,8 @@ pub(crate) mod tests {
                         body: ResponseBody::TooLarge { limit_bytes: 4 },
                         size_bytes: 4,
                         elapsed_ms: 80,
+                        truncation: None,
+                        tls_used: None,
                     },
                 },
             },

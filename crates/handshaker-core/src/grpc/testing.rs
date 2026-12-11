@@ -136,7 +136,8 @@ pub struct FakeTransport {
     pub last_path: Mutex<Option<String>>,
     pub last_request: Mutex<Option<DynamicMessage>>,
     pub last_metadata: Mutex<Option<HashMap<String, String>>>,
-    pub last_max_bytes: Mutex<Option<usize>>,
+    pub last_decode_bytes: Mutex<Option<usize>>,
+    pub last_encode_bytes: Mutex<Option<usize>>,
     pub channel_calls: AtomicU32,
     /// `unary_dynamic` calls made — 0 proves a refusal happened before the wire.
     pub unary_calls: AtomicU32,
@@ -211,7 +212,8 @@ impl GrpcTransport for FakeTransport {
         *self.last_path.lock().await = Some(method_path);
         *self.last_request.lock().await = Some(request);
         *self.last_metadata.lock().await = Some(metadata);
-        *self.last_max_bytes.lock().await = Some(opts.max_message_bytes);
+        *self.last_decode_bytes.lock().await = Some(opts.max_decode_bytes);
+        *self.last_encode_bytes.lock().await = Some(opts.max_encode_bytes);
         self.outcome.lock().await.take().expect("outcome set")
     }
 
@@ -227,7 +229,8 @@ impl GrpcTransport for FakeTransport {
         self.stream_calls.fetch_add(1, Ordering::Relaxed);
         *self.last_path.lock().await = Some(method_path);
         *self.last_metadata.lock().await = Some(metadata);
-        *self.last_max_bytes.lock().await = Some(opts.max_message_bytes);
+        *self.last_decode_bytes.lock().await = Some(opts.max_decode_bytes);
+        *self.last_encode_bytes.lock().await = Some(opts.max_encode_bytes);
         *self.last_outbound.lock().await = Some(Vec::new());
         let script = self.stream_script.lock().await.take().expect("stream script set");
 
@@ -365,7 +368,7 @@ mod tests {
         let t = FakeTransport::with_outcome(Ok(canned));
         let conn = fake_connection(t);
 
-        let opts = CallOptions { max_message_bytes: usize::MAX, phase_timeout: None };
+        let opts = CallOptions { max_decode_bytes: usize::MAX, max_encode_bytes: usize::MAX, phase_timeout: None };
         let outcome = invoke_unary(&conn, "test.Echo", "Send", r#"{"id":"hi"}"#, HashMap::new(), opts)
             .await
             .expect("invoke");

@@ -16,7 +16,7 @@ use handshaker_core::send::{HttpSendReport, SendReport};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::redact::{redact_header_value, truncate_text, Truncated};
+use handshaker_core::agent::redact::{redact_header_value, truncate_text, Truncated};
 
 fn method_name(method: HttpMethod) -> &'static str {
     match method {

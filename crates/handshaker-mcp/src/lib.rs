@@ -6,7 +6,6 @@
 
 mod output;
 mod paths;
-mod redact;
 mod server;
 mod snapshot;
 
