@@ -9,6 +9,7 @@ pub mod error;
 pub mod history;
 pub mod http;
 pub mod invoke;
+pub mod mcp;
 pub mod schema;
 pub mod stream;
 pub mod target;

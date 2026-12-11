@@ -29,6 +29,7 @@ use commands::grpc::{
 };
 use commands::history::{history_clear, history_get, history_list, history_record};
 use commands::http::http_send;
+use commands::mcp::{mcp_binary_path, mcp_config_get, mcp_config_set};
 use commands::meta::{app_version, startup_recovery_take};
 use commands::bundle::{bundle_export, bundle_import_apply, bundle_import_inspect};
 use commands::ui_state::{app_settings_get, app_settings_set};
@@ -88,6 +89,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             collection_bump_usage,
             app_settings_get,
             app_settings_set,
+            mcp_config_get,
+            mcp_config_set,
+            mcp_binary_path,
             bundle_export,
             bundle_import_inspect,
             bundle_import_apply,

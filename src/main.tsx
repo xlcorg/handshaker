@@ -11,6 +11,7 @@ import "@fontsource/jetbrains-mono/600.css";
 import "@/styles/globals.css";
 import { WorkflowApp } from "@/app/WorkflowApp";
 import { CatalogProvider } from "@/features/catalog/CatalogProvider";
+import { McpConfigProvider } from "@/features/mcp/McpConfigProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 // Side-effect import: kicks off Monaco chunk download in parallel with React
 // boot, so by the time the user picks a method the editor mounts instantly
@@ -23,7 +24,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <TooltipProvider delayDuration={150} skipDelayDuration={400}>
       <CatalogProvider>
-        <WorkflowApp />
+        <McpConfigProvider>
+          <WorkflowApp />
+        </McpConfigProvider>
       </CatalogProvider>
     </TooltipProvider>
   </StrictMode>

@@ -32,6 +32,9 @@ import type {
   OutboundMessageIpc,
   CallRecordIpc,
   HistoryPageIpc,
+  McpBinaryPathIpc,
+  McpConfigIpc,
+  McpConfigStateIpc,
 } from "./bindings";
 
 /**
@@ -461,6 +464,26 @@ export async function appSettingsGet(): Promise<UiStateIpc> {
 export async function appSettingsSet(patch: UiStateIpc): Promise<void> {
   const r = await commands.appSettingsSet(patch);
   if (r.status === "error") throw r.error;
+}
+
+export async function mcpConfigGet(): Promise<McpConfigStateIpc> {
+  const r = await commands.mcpConfigGet();
+  if (r.status === "error") throw r.error;
+  return r.data;
+}
+
+export async function mcpConfigSet(
+  config: McpConfigIpc,
+): Promise<McpConfigIpc> {
+  const r = await commands.mcpConfigSet(config);
+  if (r.status === "error") throw r.error;
+  return r.data;
+}
+
+export async function mcpBinaryPath(): Promise<McpBinaryPathIpc> {
+  const r = await commands.mcpBinaryPath();
+  if (r.status === "error") throw r.error;
+  return r.data;
 }
 
 export async function base64Inspect(input: string): Promise<Base64InspectIpc> {

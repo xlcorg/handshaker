@@ -1,7 +1,7 @@
 //! Tauri-side app state. Fields land per plans #2-#6.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use handshaker_core::auth::oauth2::Oauth2TokenProvider;
@@ -68,6 +68,11 @@ pub struct AppState {
     /// Files quarantined as corrupt during startup `load` (each moved to `<name>.corrupt`).
     /// Drained once by the frontend (`startup_recovery_take`) to show a recovery notice.
     pub recovered: Mutex<Vec<String>>,
+    /// Handshaker data directory. `mcp_config.json` lives here, next to the other stores.
+    pub data_dir: PathBuf,
+    /// Serializes `mcp_config.json` reads and writes. Held only around the file
+    /// operation, never across `.await` — same pattern as [`Self::recovered`].
+    pub mcp_lock: Mutex<()>,
 }
 
 /// The desktop app's `Sender`. Same production wiring the MCP server uses.
@@ -91,6 +96,7 @@ impl Default for AppState {
         let ui_dir = std::env::temp_dir().join(format!("handshaker-ui-state-{}", unique_temp_suffix()));
         let history_dir =
             std::env::temp_dir().join(format!("handshaker-history-{}", unique_temp_suffix()));
+        let data_dir = std::env::temp_dir().join(format!("handshaker-mcp-{}", unique_temp_suffix()));
         let contract_cache: Arc<dyn ContractCache> = Arc::new(InMemoryContractCache::new());
         let oauth2_provider = Arc::new(Oauth2TokenProvider::new());
         let sender = build_sender(&oauth2_provider, &contract_cache).expect("build sender");
@@ -113,6 +119,8 @@ impl Default for AppState {
             contract_read,
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(Vec::new()),
+            data_dir,
+            mcp_lock: Mutex::new(()),
         }
     }
 }
@@ -173,6 +181,8 @@ impl AppState {
             contract_read,
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(recovered),
+            data_dir: data_dir.to_path_buf(),
+            mcp_lock: Mutex::new(()),
         })
     }
 }
