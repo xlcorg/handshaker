@@ -24,9 +24,11 @@ use handshaker_core::mcp::{environment_id, McpConfig};
 use handshaker_core::send::Sender;
 use handshaker_core::vars::builtins::SystemBuiltins;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::ErrorCode;
-use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
+use rmcp::model::{CallToolResponse, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -35,6 +37,37 @@ use crate::output::{self, DescribeMethod, GetRequest, HistoryPage, ListRequests,
 use crate::snapshot::{self, Snapshot};
 
 const HISTORY_LIMIT_MAX: u64 = 50;
+
+const DISABLED: &str = "\
+Handshaker MCP is disabled. Enable MCP in Handshaker (Settings -> MCP -> Enable MCP). \
+Execution is refused.";
+
+/// What an agent should do before it calls anything.
+const INSTRUCTIONS: &str = "\
+Call list_requests first. \
+env and request_id are UUIDs returned by list_requests, not display names. \
+For a gRPC request, call describe_method before send_request. \
+body_override replaces the entire request body. \
+A non-OK gRPC status is a normal tool result: inspect its structured fields, not isError. \
+A refusal means the user has not allowed that request or environment in Handshaker (Settings -> MCP); do not retry it.";
+
+/// A tool failure the model can read, or a fault the process cannot serve.
+enum ToolError {
+    /// `CallToolResult` with `is_error: true`. Refusals and execution errors.
+    Message(String),
+    /// JSON-RPC `-32603`. Corrupt storage or a failure to build the server.
+    Fault(ErrorData),
+}
+
+impl IntoCallToolResult for ToolError {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        match self {
+            // `Result`'s impl sets `is_error` when this returns a tool result.
+            ToolError::Message(message) => message.into_call_tool_result(),
+            ToolError::Fault(error) => Err(error),
+        }
+    }
+}
 
 enum Mode {
     Production,
@@ -96,12 +129,14 @@ struct ListArgs {}
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct IdArgs {
+    /// UUID from list_requests
     request_id: String,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DescribeArgs {
+    /// UUID from list_requests
     request_id: String,
     /// Allowlisted environment id. Used only to resolve `{{var}}` in the address.
     #[serde(default)]
@@ -118,6 +153,7 @@ struct QueryArg {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SendArgs {
+    /// UUID from list_requests
     request_id: String,
     /// Allowlisted environment id from `list_requests`.
     env: String,
@@ -145,13 +181,14 @@ impl HandshakerServer {
     /// Allowed requests and environments. Variable values are not included.
     #[tool(
         name = "list_requests",
+        title = "List allowed requests",
         description = "List saved gRPC and HTTP requests and environments that mcp_config.json allows. Environment values are never returned, only variable key names. A disabled config is an error.",
-        annotations(read_only_hint = true)
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_requests(
         &self,
         Parameters(_args): Parameters<ListArgs>,
-    ) -> Result<Json<ListRequests>, ErrorData> {
+    ) -> Result<Json<ListRequests>, ToolError> {
         let snapshot = self.snapshot()?;
         self.ensure_enabled(&snapshot.config)?;
         Ok(Json(self.list(&snapshot)))
@@ -160,13 +197,14 @@ impl HandshakerServer {
     /// One allowed request template. Sensitive headers are redacted.
     #[tool(
         name = "get_request",
+        title = "Get request",
         description = "Return one allowlisted saved request: protocol, target, method, body template, HTTP query, auth kind, and headers. Sensitive header values are redacted. Auth secrets, variable values, target, and method cannot be overridden here.",
-        annotations(read_only_hint = true)
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_request(
         &self,
         Parameters(args): Parameters<IdArgs>,
-    ) -> Result<Json<GetRequest>, ErrorData> {
+    ) -> Result<Json<GetRequest>, ToolError> {
         let snapshot = self.snapshot()?;
         self.ensure_enabled(&snapshot.config)?;
         let id = parse_uuid(&args.request_id, "request_id")?;
@@ -181,19 +219,20 @@ impl HandshakerServer {
     /// Protobuf schema and skeleton for an allowed gRPC request.
     #[tool(
         name = "describe_method",
+        title = "Describe gRPC method",
         description = "For an allowlisted gRPC request, return the protobuf input schema, output schema, and request skeleton from ContractRead. Optional env is an allowlisted environment id and is used only to resolve the address template.",
-        annotations(read_only_hint = true)
+        annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn describe_method(
         &self,
         Parameters(args): Parameters<DescribeArgs>,
-    ) -> Result<Json<DescribeMethod>, ErrorData> {
+    ) -> Result<Json<DescribeMethod>, ToolError> {
         let snapshot = self.snapshot()?;
         self.ensure_enabled(&snapshot.config)?;
         let id = parse_uuid(&args.request_id, "request_id")?;
         let (collection, request) = self.allowed_request(&snapshot, id)?;
         let RequestTemplate::Grpc(template) = &request.template else {
-            return Err(invalid("describe_method only applies to a gRPC request"));
+            return Err(tool_error("describe_method only applies to a gRPC request"));
         };
         let env = match &args.env {
             Some(env_id) => Some(self.allowed_env(&snapshot, parse_uuid(env_id, "env")?)?),
@@ -218,16 +257,16 @@ impl HandshakerServer {
             ),
         )
         .await
-        .map_err(|_| invalid(format!("deadline exceeded after {timeout_ms} ms")))?
-        .map_err(core_err)?;
+        .map_err(|_| tool_error(format!("deadline exceeded after {timeout_ms} ms")))?
+        .map_err(execution)?;
         let input = answer.bundle.input_schema.ok_or_else(|| {
-            invalid(format!(
+            tool_error(format!(
                 "method {}/{} is not in the contract",
                 template.service, template.method
             ))
         })?;
         let output = answer.bundle.output_schema.ok_or_else(|| {
-            invalid(format!(
+            tool_error(format!(
                 "method {}/{} is not in the contract",
                 template.service, template.method
             ))
@@ -258,13 +297,15 @@ impl HandshakerServer {
     /// Send one allowlisted saved request. Non-OK gRPC statuses are results.
     #[tool(
         name = "send_request",
+        title = "Send request",
         description = "Send one allowlisted saved request in an allowlisted environment via Handshaker's Sender. body_override, HTTP query_override, and timeout_ms may be set. Auth, headers, target, and method always come from the saved template and environment. A non-OK gRPC status is returned as a SendReport, not a transport failure. Sensitive response headers are redacted and large bodies are truncated.",
         annotations(destructive_hint = true, open_world_hint = true)
     )]
     async fn send_request(
         &self,
         Parameters(args): Parameters<SendArgs>,
-    ) -> Result<Json<SendReportOut>, ErrorData> {
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SendReportOut>, ToolError> {
         let snapshot = self.snapshot()?;
         self.ensure_enabled(&snapshot.config)?;
         let request_id = parse_uuid(&args.request_id, "request_id")?;
@@ -312,23 +353,32 @@ impl HandshakerServer {
                 }
             }
         };
-        let report = tokio::time::timeout(Duration::from_millis(timeout_ms), send)
-            .await
-            .map_err(|_| invalid(format!("deadline exceeded after {timeout_ms} ms")))?
-            .map_err(core_err)?;
+        // Dropping `send` aborts the in-flight HTTP or gRPC call. A cancelled
+        // request's response is discarded by the session, so this branch only
+        // matters when the notification races the result.
+        let report = tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => {
+                return Err(tool_error("request cancelled"));
+            }
+            result = tokio::time::timeout(Duration::from_millis(timeout_ms), send) => result,
+        }
+        .map_err(|_| tool_error(format!("deadline exceeded after {timeout_ms} ms")))?
+        .map_err(execution)?;
         Ok(Json(report))
     }
 
     /// Recent history for allowlisted requests, with redacted headers.
     #[tool(
         name = "get_history",
+        title = "Get call history",
         description = "Return recent history records whose saved request is allowlisted. Sensitive headers are redacted and large bodies are truncated. Records for other requests are omitted.",
-        annotations(read_only_hint = true)
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_history(
         &self,
         Parameters(args): Parameters<HistoryArgs>,
-    ) -> Result<Json<HistoryPage>, ErrorData> {
+    ) -> Result<Json<HistoryPage>, ToolError> {
         let snapshot = self.snapshot()?;
         self.ensure_enabled(&snapshot.config)?;
         let limit = history_limit(args.limit)?;
@@ -353,20 +403,27 @@ impl HandshakerServer {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for HandshakerServer {}
+impl ServerHandler for HandshakerServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(
+                Implementation::new("handshaker-mcp", env!("CARGO_PKG_VERSION"))
+                    .with_title("Handshaker MCP"),
+            )
+            .with_instructions(INSTRUCTIONS)
+    }
+}
 
 impl HandshakerServer {
-    fn snapshot(&self) -> Result<Snapshot, ErrorData> {
-        snapshot::load(&self.inner.data_dir, self.inner.bundle.as_deref()).map_err(core_err)
+    fn snapshot(&self) -> Result<Snapshot, ToolError> {
+        snapshot::load(&self.inner.data_dir, self.inner.bundle.as_deref()).map_err(server_fault)
     }
 
-    fn ensure_enabled(&self, config: &McpConfig) -> Result<(), ErrorData> {
+    fn ensure_enabled(&self, config: &McpConfig) -> Result<(), ToolError> {
         if config.enabled {
             Ok(())
         } else {
-            Err(invalid(
-                "Handshaker MCP is disabled. Set enabled to true in mcp_config.json. Execution is refused.",
-            ))
+            Err(tool_error(DISABLED))
         }
     }
 
@@ -414,44 +471,44 @@ impl HandshakerServer {
         &self,
         snapshot: &'a Snapshot,
         id: Uuid,
-    ) -> Result<(&'a Collection, &'a SavedRequest), ErrorData> {
+    ) -> Result<(&'a Collection, &'a SavedRequest), ToolError> {
         if !snapshot.config.allowed_request_ids.contains(&id) {
-            return Err(invalid(format!("request {id} is not allowed")));
+            return Err(tool_error(format!("request {id} is not allowed")));
         }
         locate(&snapshot.collections, id)
-            .ok_or_else(|| invalid(format!("request {id} is not in the loaded collections")))
+            .ok_or_else(|| tool_error(format!("request {id} is not in the loaded collections")))
     }
 
     fn allowed_env<'a>(
         &self,
         snapshot: &'a Snapshot,
         id: Uuid,
-    ) -> Result<&'a Environment, ErrorData> {
+    ) -> Result<&'a Environment, ToolError> {
         if !snapshot.config.allowed_env_ids.contains(&id) {
-            return Err(invalid(format!("environment {id} is not allowed")));
+            return Err(tool_error(format!("environment {id} is not allowed")));
         }
         snapshot
             .environments
             .iter()
             .find(|env| environment_id(&env.name) == id)
             .ok_or_else(|| {
-                invalid(format!(
+                tool_error(format!(
                     "environment {id} is not in the loaded environments"
                 ))
             })
     }
 
-    fn sender(&self) -> Result<Arc<Sender>, ErrorData> {
+    fn sender(&self) -> Result<Arc<Sender>, ToolError> {
         match &self.inner.mode {
             Mode::Production => {
                 let cache = Arc::new(
                     read_contract_cache(&self.inner.data_dir.join("contracts"))
-                        .map_err(core_err)?,
+                        .map_err(server_fault)?,
                 );
                 let tokens: Arc<dyn TokenSource> = Arc::new(Oauth2TokenProvider::new());
                 Sender::production(tokens, cache, env!("CARGO_PKG_VERSION"))
                     .map(Arc::new)
-                    .map_err(core_err)
+                    .map_err(server_fault)
             }
             Mode::Injected { grpc, http, cache } => {
                 let tokens: Arc<dyn TokenSource> = Arc::new(Oauth2TokenProvider::new());
@@ -466,12 +523,12 @@ impl HandshakerServer {
         }
     }
 
-    fn contract_read(&self) -> Result<Arc<ContractRead>, ErrorData> {
+    fn contract_read(&self) -> Result<Arc<ContractRead>, ToolError> {
         match &self.inner.mode {
             Mode::Production => {
                 let cache = Arc::new(
                     read_contract_cache(&self.inner.data_dir.join("contracts"))
-                        .map_err(core_err)?,
+                        .map_err(server_fault)?,
                 );
                 Ok(Arc::new(ContractRead::new(
                     Arc::new(TonicTransport::new()),
@@ -516,11 +573,11 @@ fn apply_overrides(
     template: RequestTemplate,
     body_override: Option<&str>,
     query_override: Option<&[QueryArg]>,
-) -> Result<RequestTemplate, ErrorData> {
+) -> Result<RequestTemplate, ToolError> {
     match template {
         RequestTemplate::Grpc(mut template) => {
             if query_override.is_some() {
-                return Err(invalid("query_override applies to HTTP requests only"));
+                return Err(tool_error("query_override applies to HTTP requests only"));
             }
             if let Some(body) = body_override {
                 template.body_template = body.to_string();
@@ -559,55 +616,45 @@ fn apply_overrides(
     }
 }
 
-fn bounded_timeout(requested: Option<u64>, default_ms: u64) -> Result<u64, ErrorData> {
+fn bounded_timeout(requested: Option<u64>, default_ms: u64) -> Result<u64, ToolError> {
     let cap = default_ms.max(1);
     match requested {
         None => Ok(cap),
-        Some(0) => Err(invalid("timeout_ms must be at least 1")),
-        Some(value) if value > cap => Err(invalid(format!(
+        Some(0) => Err(tool_error("timeout_ms must be at least 1")),
+        Some(value) if value > cap => Err(tool_error(format!(
             "timeout_ms {value} exceeds the configured limit of {cap} ms"
         ))),
         Some(value) => Ok(value),
     }
 }
 
-fn history_limit(requested: Option<u64>) -> Result<usize, ErrorData> {
+fn history_limit(requested: Option<u64>) -> Result<usize, ToolError> {
     match requested {
         None => Ok(HISTORY_LIMIT_MAX as usize),
-        Some(0) => Err(invalid("limit must be at least 1")),
+        Some(0) => Err(tool_error("limit must be at least 1")),
         Some(value) => Ok(value.min(HISTORY_LIMIT_MAX) as usize),
     }
 }
 
-fn parse_uuid(value: &str, field: &str) -> Result<Uuid, ErrorData> {
+fn parse_uuid(value: &str, field: &str) -> Result<Uuid, ToolError> {
     if value.is_empty() {
-        return Err(invalid(format!("{field} is required")));
+        return Err(tool_error(format!("{field} is required")));
     }
-    Uuid::parse_str(value).map_err(|_| invalid(format!("{field} is not a UUID")))
+    Uuid::parse_str(value).map_err(|_| tool_error(format!("{field} is not a UUID")))
 }
 
-fn invalid(message: impl Into<String>) -> ErrorData {
-    ErrorData {
-        code: ErrorCode::INVALID_PARAMS,
-        message: std::borrow::Cow::Owned(message.into()),
-        data: None,
-    }
+fn tool_error(message: impl Into<String>) -> ToolError {
+    ToolError::Message(message.into())
 }
 
-fn core_err(err: CoreError) -> ErrorData {
-    let code = match &err {
-        CoreError::ResolveFailed { .. }
-        | CoreError::InvalidUrl { .. }
-        | CoreError::InvalidTarget(_)
-        | CoreError::MethodKindMismatch { .. }
-        | CoreError::ServiceNotFound { .. }
-        | CoreError::MethodNotFound { .. }
-        | CoreError::EncodeRequest(_) => ErrorCode::INVALID_PARAMS,
-        _ => ErrorCode::INTERNAL_ERROR,
-    };
-    ErrorData {
-        code,
-        message: std::borrow::Cow::Owned(err.to_string()),
-        data: None,
-    }
+/// The model can correct this: unresolved variables, encode failures, a
+/// refused URL, a missed deadline, a connection error.
+fn execution(err: CoreError) -> ToolError {
+    ToolError::Message(err.to_string())
+}
+
+/// The file store cannot be read, or the production client cannot be built.
+/// That is a server fault, not something the next tool call can fix.
+fn server_fault(err: CoreError) -> ToolError {
+    ToolError::Fault(ErrorData::internal_error(err.to_string(), None))
 }

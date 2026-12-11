@@ -1926,6 +1926,7 @@ dependencies = [
 name = "handshaker-mcp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "handshaker-core",
  "indexmap 2.14.0",
  "prost-reflect",

@@ -9,10 +9,12 @@ JSON-RPC on its stdin/stdout. It does not open the Tauri window.
     .cursor/skills/control-app/scripts/drive-mcp.py drive
     .cursor/skills/control-app/scripts/drive-mcp.py cleanup
 
-`doctor` handshakes, checks `tools/list`, and checks that a missing
-`mcp_config.json` refuses `list_requests` without creating the file.
+`doctor` handshakes, checks `serverInfo`, `instructions`, and `tools/list`,
+and checks that a missing `mcp_config.json` refuses `list_requests` with
+`isError: true` without creating the file.
 `drive` runs the allowlist, redaction, truncation, live-reload, history,
-bundle, and (when the echo example is built) reflection scenarios.
+bundle, cancellation, and (when the echo example is built) reflection
+scenarios. Refusals are `isError: true` tool results.
 `cleanup` signals processes recorded in `/tmp/handshaker-verify/mcp-current`
 whose `/proc` cmdline still contains `handshaker-mcp` or `echo_server`.
 
@@ -439,8 +441,18 @@ class RpcClient:
                 self._cv.wait(timeout=remaining)
             return self._inbox.pop(msg_id)
 
-    def notify(self, method: str) -> None:
-        self._send({"jsonrpc": "2.0", "method": method})
+    def notify(self, method: str, params: dict | None = None) -> None:
+        payload: dict = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._send(payload)
+
+    def begin(self, method: str, params: dict) -> int:
+        with self._cv:
+            msg_id = self._next_id
+            self._next_id += 1
+        self._send({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        return msg_id
 
     def initialize(self) -> dict:
         response = self.request(
@@ -571,24 +583,61 @@ def header_map(headers: list[dict]) -> dict[str, str]:
     return found
 
 
-def expect_error(
-    checks: Checks,
-    name: str,
-    fn,
-    needle: str,
-    code: int | None = None,
-) -> None:
+def package_version() -> str:
+    for line in (ROOT / "crates" / "handshaker-mcp" / "Cargo.toml").read_text(
+        encoding="utf-8"
+    ).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("version"):
+            return stripped.split("=", 1)[1].strip().strip('"')
+    fail("handshaker-mcp Cargo.toml has no version")
+
+
+def expect_tool_error(checks: Checks, name: str, fn, needle: str) -> None:
+    """A refusal is a tool result with isError, not a JSON-RPC error object."""
     try:
         value = fn()
     except ToolFailure as err:
-        code_ok = code is None or err.code == code
         checks.add(
             name,
-            needle in str(err) and code_ok,
+            err.code is None and needle in str(err),
             f"message={err} code={err.code}",
         )
         return
-    checks.add(name, False, f"expected {needle!r}, got {dumped(value)}")
+    checks.add(name, False, f"expected isError {needle!r}, got {dumped(value)}")
+
+
+def check_server_info(checks: Checks, initialized: dict) -> None:
+    info = initialized.get("serverInfo") or {}
+    checks.add(
+        "serverInfo identity",
+        info.get("name") == "handshaker-mcp"
+        and info.get("title") == "Handshaker MCP"
+        and info.get("version") == package_version(),
+        dumped(info),
+    )
+    instructions = initialized.get("instructions") or ""
+    checks.add(
+        "instructions",
+        all(
+            part in instructions
+            for part in (
+                "Call list_requests first",
+                "UUIDs returned by list_requests",
+                "describe_method before send_request",
+                "body_override replaces the entire request body",
+                "not isError",
+                "Settings -> MCP",
+                "do not retry",
+            )
+        ),
+        instructions,
+    )
+    checks.add(
+        "tools capability",
+        "tools" in (initialized.get("capabilities") or {}),
+        dumped(initialized.get("capabilities")),
+    )
 
 
 def check_tools(checks: Checks, client: RpcClient, evidence: Path) -> None:
@@ -640,6 +689,40 @@ def check_tools(checks: Checks, client: RpcClient, evidence: Path) -> None:
         annotations.get("openWorldHint") is True,
         dumped(annotations),
     )
+    describe = (by_name.get("describe_method") or {}).get("annotations") or {}
+    checks.add(
+        "describe_method openWorldHint",
+        describe.get("openWorldHint") is True,
+        dumped(describe),
+    )
+    for name in ("list_requests", "get_request", "get_history"):
+        closed = (by_name.get(name) or {}).get("annotations") or {}
+        checks.add(
+            f"{name} openWorldHint closed",
+            closed.get("openWorldHint") is False,
+            dumped(closed),
+        )
+    titles = {
+        "list_requests": "List allowed requests",
+        "get_request": "Get request",
+        "describe_method": "Describe gRPC method",
+        "send_request": "Send request",
+        "get_history": "Get call history",
+    }
+    for name, title in titles.items():
+        checks.add(
+            f"{name} title",
+            (by_name.get(name) or {}).get("title") == title,
+            dumped((by_name.get(name) or {}).get("title")),
+        )
+    for name in ("get_request", "describe_method", "send_request"):
+        properties = ((by_name.get(name) or {}).get("inputSchema") or {}).get("properties") or {}
+        description = (properties.get("request_id") or {}).get("description")
+        checks.add(
+            f"{name} request_id description",
+            description == "UUID from list_requests",
+            dumped(description),
+        )
     checks.add(
         "send_request is not read-only",
         annotations.get("readOnlyHint") is not True,
@@ -789,12 +872,11 @@ def drive_main_session(
         ("send_request", {"request_id": ids["http"], "env": ids["prod_env"]}),
         ("get_history", {}),
     ):
-        expect_error(
+        expect_tool_error(
             checks,
             f"disabled {name}",
             lambda name=name, args=args: client.tool(name, args, timeout=10),
-            "Handshaker MCP is disabled",
-            code=-32602,
+            "Settings -> MCP -> Enable MCP",
         )
 
     write_config(
@@ -887,12 +969,11 @@ def drive_main_session(
 
     def tool_error(check: str, args: dict, needle: str, timeout: float = 10) -> None:
         before = len(read_echo_log(echo_log))
-        expect_error(
+        expect_tool_error(
             checks,
             check,
             lambda: client.tool("send_request", args, timeout=timeout),
             needle,
-            code=-32602,
         )
         checks.add(
             f"{check} does not hit the echo",
@@ -922,8 +1003,8 @@ def drive_main_session(
         )
         checks.add("unknown send field", False, dumped(unknown))
     except ToolFailure as err:
-        # rmcp reports a `deny_unknown_fields` failure as isError text, not a
-        # JSON-RPC error. Handler refusals above stay code -32602.
+        # rmcp reports a `deny_unknown_fields` failure as isError text, and
+        # handler refusals are isError too. Neither is a JSON-RPC error.
         checks.add(
             "unknown send field",
             err.code is None
@@ -975,12 +1056,17 @@ def drive_main_session(
     )
     secrets_check(checks, "get_history redacts secrets", page)
 
-    expect_error(
+    expect_tool_error(
         checks,
         "describe_method rejects HTTP",
         lambda: client.tool("describe_method", {"request_id": ids["http"]}, timeout=10),
         "describe_method only applies to a gRPC request",
-        code=-32602,
+    )
+    expect_tool_error(
+        checks,
+        "bad request id",
+        lambda: client.tool("get_request", {"request_id": "not-a-uuid"}, timeout=10),
+        "not a UUID",
     )
     if grpc_ready:
         described = client.tool(
@@ -1027,7 +1113,7 @@ def drive_main_session(
         checks.add(
             "describe_method closed port errors",
             ("transport error" in str(err) or "deadline exceeded" in str(err))
-            and err.code in (-32602, -32603),
+            and err.code is None,
             f"message={err} code={err.code}",
         )
     try:
@@ -1094,7 +1180,7 @@ def drive_main_session(
         emptied["requests"] == [] and empty_history["records"] == [],
         dumped({"list": emptied, "history": empty_history}),
     )
-    expect_error(
+    expect_tool_error(
         checks,
         "live reload blocks the old request",
         lambda: client.tool(
@@ -1103,7 +1189,6 @@ def drive_main_session(
             timeout=10,
         ),
         "is not allowed",
-        code=-32602,
     )
     write_config(
         data_dir,
@@ -1112,12 +1197,11 @@ def drive_main_session(
         request_ids=[ids["http"]],
         max_bytes=65_536,
     )
-    expect_error(
+    expect_tool_error(
         checks,
         "live reload disables the server",
         lambda: client.tool("list_requests", {}),
-        "Execution is refused",
-        code=-32602,
+        "Settings -> MCP -> Enable MCP",
     )
 
 
@@ -1209,6 +1293,115 @@ def drive_bundle(
     )
 
 
+def drive_cancellation(checks: Checks, binary: Path, run: Path) -> None:
+    """A hung HTTP send must drop its socket when the client cancels it."""
+    data = run / "cancel-data"
+    data.mkdir(parents=True)
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    outcome: dict = {}
+
+    def hold() -> None:
+        try:
+            conn, _addr = listener.accept()
+        except OSError as err:
+            outcome["accept_error"] = str(err)
+            return
+        outcome["accepted"] = time.monotonic()
+        conn.settimeout(0.2)
+        deadline = time.monotonic() + 8
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    chunk = conn.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    outcome["eof"] = True
+                    outcome["closed"] = time.monotonic()
+                    return
+            outcome["eof"] = False
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=hold, name="hang-http", daemon=True)
+    thread.start()
+    prod = environment_id("prod")
+    hang = uid(0xA5)
+    write_json(
+        data / "collections" / f"{uid(0xC4)}.json",
+        envelope(
+            collection(
+                uid(0xC4),
+                "hang",
+                [http_item(hang, "Hang", f"http://127.0.0.1:{port}/hang", "{}")],
+            )
+        ),
+    )
+    write_json(data / "environments.json", envelope([environment("prod", {})]))
+    write_config(
+        data,
+        enabled=True,
+        env_ids=[prod],
+        request_ids=[hang],
+        timeout_ms=15_000,
+        max_bytes=64,
+    )
+    proc, client = spawn_mcp(binary, data, run / "logs" / "mcp-cancel.stderr")
+    remember_pid(run, "mcpPids", proc.pid)
+    try:
+        client.initialize()
+        started = time.monotonic()
+        request_id = client.begin(
+            "tools/call",
+            {
+                "name": "send_request",
+                "arguments": {"request_id": hang, "env": prod},
+            },
+        )
+        while "accepted" not in outcome and time.monotonic() - started < 5:
+            time.sleep(0.05)
+        checks.add(
+            "cancel target accepted the connection",
+            "accepted" in outcome,
+            dumped(outcome),
+        )
+        if "accepted" not in outcome:
+            return
+        client.notify(
+            "notifications/cancelled",
+            {"requestId": request_id, "reason": "drive cancelled"},
+        )
+        cancelled_at = time.monotonic()
+        thread.join(timeout=3)
+        elapsed = (outcome.get("closed") or time.monotonic()) - cancelled_at
+        checks.add(
+            "notifications/cancelled aborts the outbound call",
+            outcome.get("eof") is True and elapsed < 2.5,
+            dumped({**outcome, "elapsed": round(elapsed, 3)}),
+        )
+        try:
+            listed = client.tool("list_requests", {}, timeout=5)
+            checks.add(
+                "process stays up after cancellation",
+                [item["name"] for item in listed["requests"]] == ["Hang"],
+                dumped(listed),
+            )
+        except ToolFailure as err:
+            checks.add("process stays up after cancellation", False, str(err))
+    except ToolFailure as err:
+        checks.add("cancellation session", False, str(err))
+    finally:
+        try:
+            listener.close()
+        except OSError:
+            pass
+        stop_process(proc)
+
+
 def assert_quiet(checks: Checks) -> None:
     mcp_left = leftover("handshaker-mcp")
     echo_left = leftover("target/debug/examples/echo_server")
@@ -1258,13 +1451,13 @@ def command_doctor() -> None:
                 and "tools" in (initialized.get("capabilities") or {}),
                 dumped(initialized),
             )
+            check_server_info(checks, initialized)
             check_tools(checks, client, evidence)
-            expect_error(
+            expect_tool_error(
                 checks,
                 "missing config refuses list_requests",
                 lambda: client.tool("list_requests", {}),
-                "Handshaker MCP is disabled",
-                code=-32602,
+                "Settings -> MCP -> Enable MCP",
             )
             checks.add(
                 "missing config is not created",
@@ -1356,6 +1549,7 @@ def command_drive() -> None:
                 initialized.get("protocolVersion") == PROTOCOL_VERSION,
                 dumped(initialized),
             )
+            check_server_info(checks, initialized)
             drive_main_session(
                 checks,
                 client,
@@ -1383,6 +1577,7 @@ def command_drive() -> None:
             dumped(changed),
         )
         drive_bundle(checks, binary, run)
+        drive_cancellation(checks, binary, run)
         if http is not None:
             http.shutdown()
             http = None
