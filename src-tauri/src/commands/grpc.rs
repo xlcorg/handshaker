@@ -32,6 +32,7 @@ fn target_key(t: &GrpcTarget) -> String {
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn grpc_contract_read(
     app: AppHandle,
     state: State<'_, AppState>,

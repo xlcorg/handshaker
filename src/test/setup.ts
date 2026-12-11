@@ -1,5 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { afterEach, beforeEach, expect } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async () => () => {},
+  once: async () => () => {},
+  emit: async () => {},
+}));
 
 // Node >= 22 defines global `localStorage`/`sessionStorage` getters that
 // return undefined unless node runs with --localstorage-file; under vitest

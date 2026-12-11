@@ -30,6 +30,7 @@ import type {
   StreamEventIpc,
   AssembleResultIpc,
   OutboundMessageIpc,
+  AgentPresenceSnapshot,
   CallRecordIpc,
   HistoryPageIpc,
   McpBinaryPathIpc,
@@ -513,6 +514,10 @@ export async function fileSaveText(
   return r.data;
 }
 
+export async function agentPresenceGet(): Promise<AgentPresenceSnapshot> {
+  return await commands.agentPresenceGet();
+}
+
 export async function historyList(): Promise<HistoryPageIpc> {
   const r = await commands.historyList();
   if (r.status === "error") throw r.error;
@@ -596,6 +601,7 @@ export const ipc = {
   base64Save,
   base64SaveEncoded,
   fileSaveText,
+  agentPresenceGet,
   historyList,
   historyGet,
   historyRecord,

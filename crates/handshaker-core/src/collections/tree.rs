@@ -78,7 +78,7 @@ fn locate(items: &[Item], id: ItemId, current_parent: Option<ItemId>) -> Option<
 }
 
 /// Borrow the container `Vec` that holds direct children of `parent` (or root).
-fn container_mut<'a>(items: &'a mut Vec<Item>, parent: Option<ItemId>) -> Result<&'a mut Vec<Item>, CoreError> {
+fn container_mut(items: &mut Vec<Item>, parent: Option<ItemId>) -> Result<&mut Vec<Item>, CoreError> {
     match parent {
         None => Ok(items),
         Some(pid) => match find_item_mut(items, pid) {

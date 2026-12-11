@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@/ipc/client", () => ({
   envList: vi.fn().mockResolvedValue([]),
   envActiveSet: vi.fn().mockResolvedValue(undefined),
+  agentPresenceGet: vi.fn().mockResolvedValue({ revision: 0, mcp_enabled: false, sessions: [] }),
 }));
 
 // isMacOS is a const evaluated at import; expose it through a getter so each

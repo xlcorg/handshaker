@@ -41,7 +41,7 @@ pub trait EnvironmentStore: Send + Sync {
 
 /// Validate an env name per master spec §5.2.
 pub(crate) fn validate_env_name(name: &str) -> Result<(), CoreError> {
-    if name.len() == 0 {
+    if name.is_empty() {
         return Err(CoreError::InvalidTarget(format!("invalid env name `{name}`")));
     }
     Ok(())

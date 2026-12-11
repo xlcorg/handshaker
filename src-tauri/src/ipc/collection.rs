@@ -221,6 +221,7 @@ pub struct SavedRequestIpc {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)]
 pub enum ItemIpc {
     Folder(FolderIpc),
     Request(SavedRequestIpc),

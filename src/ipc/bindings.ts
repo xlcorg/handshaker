@@ -28,6 +28,9 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async agentPresenceGet(): Promise<AgentPresenceSnapshot> {
+    return await TAURI_INVOKE("agent_presence_get");
+  },
   async grpcContractRead(
     addressTemplate: string,
     tlsOverride: boolean | null,
@@ -863,9 +866,15 @@ export const commands = {
 /** user-defined events **/
 
 export const events = __makeEvents__<{
+  agentPresenceChanged: AgentPresenceChanged;
   contractUpdated: ContractUpdated;
+  historyChanged: HistoryChanged;
+  historyRecordFailed: HistoryRecordFailed;
 }>({
+  agentPresenceChanged: "agent-presence-changed",
   contractUpdated: "contract-updated",
+  historyChanged: "history-changed",
+  historyRecordFailed: "history-record-failed",
 });
 
 /** user-defined constants **/
@@ -873,6 +882,24 @@ export const events = __makeEvents__<{
 /** user-defined types **/
 
 export type ActiveRequestRefIpc = { collection_id: string; item_id: string };
+/**
+ * A session connected, disconnected, crossed between idle and busy, or MCP
+ * config was saved. `snapshot.revision` only increases.
+ */
+export type AgentPresenceChanged = { snapshot: AgentPresenceSnapshot };
+export type AgentPresenceSnapshot = {
+  /**
+   * Monotonic. A slower snapshot must not overwrite a newer event.
+   */
+  revision: number;
+  mcp_enabled: boolean;
+  sessions: AgentSessionSnap[];
+};
+export type AgentSessionSnap = {
+  session_id: string;
+  client: string;
+  in_flight: number;
+};
 export type AppVersion = { version: string };
 /**
  * What `stream_assemble` wrote: the chosen `path`, `written` = inbound messages that
@@ -946,6 +973,7 @@ export type CallSummaryIpc = {
   id: string;
   started_at_ms: number;
   elapsed_ms: number;
+  source: RequestSourceIpc;
   line: SummaryLineIpc;
 };
 export type CollectionIpc = {
@@ -1038,7 +1066,16 @@ export type GrpcTemplateIpc = {
 };
 export type HeaderRowIpc = { name: string; value: string };
 export type HelpLinkIpc = { description: string; url: string };
+/**
+ * History gained a row. The GUI refetches `history_list` and ignores an older revision.
+ */
+export type HistoryChanged = { revision: number };
 export type HistoryPageIpc = { revision: number; rows: CallSummaryIpc[] };
+/**
+ * An agent send finished, but the history file could not store it.
+ * The send result was still returned to the agent.
+ */
+export type HistoryRecordFailed = { message: string };
 export type HttpBodyIpc =
   | { kind: "none" }
   | { kind: "json"; text: string }

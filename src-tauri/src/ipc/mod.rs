@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod auth;
 pub mod base64;
 pub mod bundle;
@@ -20,9 +21,7 @@ pub use auth::AuthCredentialsIpc;
 pub use catalog::ServiceCatalogIpc;
 pub use contract::{ContractQueryIpc, MethodBundleIpc};
 pub use error::IpcError;
-pub use invoke::{
-    CallOptionsIpc, InvokeOutcomeIpc, SendCtxIpc, SendReportIpc,
-};
+pub use invoke::{CallOptionsIpc, InvokeOutcomeIpc, SendCtxIpc, SendReportIpc};
 pub use schema::MessageSchemaIpc;
 pub use stream::{AssembleResultIpc, MethodKindIpc, OutboundMessageIpc, StreamEventIpc};
 pub use target::GrpcTargetIpc;

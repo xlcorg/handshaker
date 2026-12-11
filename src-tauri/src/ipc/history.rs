@@ -166,6 +166,7 @@ pub struct CallSummaryIpc {
     pub id: String,
     pub started_at_ms: f64,
     pub elapsed_ms: u32,
+    pub source: RequestSourceIpc,
     pub line: SummaryLineIpc,
 }
 
@@ -526,6 +527,7 @@ impl CallSummaryIpc {
             id: s.id.0.to_string(),
             started_at_ms: s.started_at_ms,
             elapsed_ms: saturate(s.elapsed_ms),
+            source: RequestSourceIpc::from_core(s.source),
             line: SummaryLineIpc::from_core(s.line),
         }
     }
@@ -830,6 +832,7 @@ pub(crate) mod tests {
                 "id": "00000000-0000-0000-0000-000000000001",
                 "started_at_ms": 1_791_640_800_123.0,
                 "elapsed_ms": 40,
+                "source": { "kind": "user" },
                 "line": {
                     "protocol": "grpc",
                     "kind": "server",

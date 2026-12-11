@@ -30,6 +30,83 @@ pub fn redact_header_value(name: &str, value: &str, extra: &[String]) -> String 
     }
 }
 
+/// Diagnostic text for an agent-facing error. Replaces known secrets, bearer
+/// tokens, URL userinfo, and query strings. The body of an allowed response is
+/// not passed through here.
+pub fn redact_diagnostic(message: &str, secrets: &[String]) -> String {
+    let mut out = message.to_string();
+    for secret in secrets {
+        if secret.len() >= 6 {
+            out = out.replace(secret, REDACTED_VALUE);
+        }
+    }
+    strip_bearer_and_urls(&out)
+}
+
+fn strip_bearer_and_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if starts_with_ignore_ascii(&chars[i..], "bearer")
+            && chars.get(i + 6).is_some_and(|c| c.is_whitespace())
+        {
+            out.push_str("Bearer ");
+            out.push_str(REDACTED_VALUE);
+            i += 7;
+            while i < chars.len() && !chars[i].is_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        if starts_with_ignore_ascii(&chars[i..], "https://")
+            || starts_with_ignore_ascii(&chars[i..], "http://")
+        {
+            let scheme = if starts_with_ignore_ascii(&chars[i..], "https://") {
+                "https://"
+            } else {
+                "http://"
+            };
+            out.push_str(scheme);
+            i += scheme.len();
+            let start = i;
+            while i < chars.len() && !chars[i].is_whitespace() {
+                i += 1;
+            }
+            let url: String = chars[start..i].iter().collect();
+            out.push_str(&strip_url_secrets(&url));
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn strip_url_secrets(rest: &str) -> String {
+    let (creds, after_creds) = match rest.split_once('@') {
+        Some((creds, host)) if !creds.contains('/') => (true, host),
+        _ => (false, rest),
+    };
+    let host = after_creds.split(['?', '#']).next().unwrap_or(after_creds);
+    if creds {
+        format!("{REDACTED_VALUE}@{host}")
+    } else {
+        host.to_string()
+    }
+}
+
+fn starts_with_ignore_ascii(chars: &[char], prefix: &str) -> bool {
+    let prefix: Vec<char> = prefix.chars().collect();
+    if chars.len() < prefix.len() {
+        return false;
+    }
+    chars[..prefix.len()]
+        .iter()
+        .zip(prefix.iter())
+        .all(|(c, p)| c.eq_ignore_ascii_case(p))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Truncated {
     pub text: String,
@@ -97,5 +174,18 @@ mod tests {
         assert!(empty_cap.truncated);
         assert!(empty_cap.text.is_empty());
         assert_eq!(empty_cap.total_bytes, 3);
+    }
+
+    #[test]
+    fn diagnostics_drop_secrets_bearer_tokens_and_url_parts() {
+        let message = "transport failed token=launch-token-value Bearer oauth-secret-value at https://user:pw@svc.test/v1?token=url-secret";
+        let cleaned = redact_diagnostic(message, &["launch-token-value".into()]);
+        assert!(!cleaned.contains("launch-token-value"));
+        assert!(!cleaned.contains("oauth-secret-value"));
+        assert!(!cleaned.contains("url-secret"));
+        assert!(!cleaned.contains("user:pw"));
+        assert!(cleaned.contains("transport failed"));
+        assert!(cleaned.contains("svc.test/v1"));
+        assert!(cleaned.contains(REDACTED_VALUE));
     }
 }

@@ -45,6 +45,15 @@ beforeEach(() => {
 });
 
 describe("HistoryDock rows", () => {
+  it("shows the agent badge and client name on an agent row", async () => {
+    api.historyList.mockResolvedValue({
+      revision: 1,
+      rows: [summary({ id: "a", source: { kind: "agent", client: "cursor", session_id: "s" } })],
+    });
+    renderDock();
+    expect(await screen.findByTestId("history-agent-badge")).toHaveTextContent(messages.history.row.agent("cursor"));
+  });
+
   it("lists core's rows in order with method, status and elapsed", async () => {
     renderDock();
     const rows = await rowButtons();

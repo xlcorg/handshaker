@@ -7,7 +7,14 @@ const mocks = vi.hoisted(() => ({
   historyGet: vi.fn<(id: string) => Promise<CallRecordIpc | null>>(),
   historyClear: vi.fn<() => Promise<HistoryPageIpc>>(),
 }));
+const events = vi.hoisted(() => ({
+  onHistoryChanged: vi.fn<(handler: (event: { revision: number }) => void) => Promise<() => void>>(
+    async () => () => {},
+  ),
+  onHistoryRecordFailed: vi.fn<(handler: () => void) => Promise<() => void>>(async () => () => {}),
+}));
 vi.mock("@/ipc/client", () => ({ ...mocks, ipc: mocks }));
+vi.mock("@/ipc/events", () => events);
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 
 import { toast } from "sonner";
@@ -29,6 +36,49 @@ beforeEach(() => {
 });
 
 describe("historyStore", () => {
+  it("listens before the first list, refetches a newer revision, and ignores an older one", async () => {
+    const order: string[] = [];
+    let onChanged: (event: { revision: number }) => void = () => {};
+    events.onHistoryChanged.mockImplementation(async (handler) => {
+      order.push("listen");
+      onChanged = handler;
+      return () => {};
+    });
+    mocks.historyList.mockImplementation(async () => {
+      order.push("list");
+      return { revision: 1, rows: [older] };
+    });
+    historyStore.subscribe(() => {});
+    await hydrated();
+    expect(order.slice(0, 2)).toEqual(["listen", "list"]);
+
+    mocks.historyList.mockResolvedValue({ revision: 4, rows: [newer] });
+    onChanged({ revision: 4 });
+    await vi.waitFor(() => {
+      const state = historyStore.getState();
+      expect(state.phase === "ready" && state.revision).toBe(4);
+    });
+    const calls = mocks.historyList.mock.calls.length;
+    onChanged({ revision: 2 });
+    await Promise.resolve();
+    expect(mocks.historyList.mock.calls.length).toBe(calls);
+    events.onHistoryChanged.mockImplementation(async () => () => {});
+  });
+
+  it("shows the existing history toast when a record fails to save", async () => {
+    let onFailed: () => void = () => {};
+    events.onHistoryRecordFailed.mockImplementation(async (handler) => {
+      onFailed = handler;
+      return () => {};
+    });
+    mocks.historyList.mockResolvedValue({ revision: 1, rows: [] });
+    historyStore.subscribe(() => {});
+    await hydrated();
+    onFailed();
+    expect(toast.error).toHaveBeenCalledWith(messages.history.toast.recordFailed);
+    events.onHistoryRecordFailed.mockImplementation(async () => () => {});
+  });
+
   it("the first subscriber hydrates once, and rows keep core's order", async () => {
     mocks.historyList.mockResolvedValue({ revision: 1, rows: [newer, older] });
     historyStore.subscribe(() => {});

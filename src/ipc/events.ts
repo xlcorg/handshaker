@@ -1,5 +1,10 @@
 import { events } from "./bindings";
-import type { ContractUpdated } from "./bindings";
+import type {
+  AgentPresenceChanged,
+  ContractUpdated,
+  HistoryChanged,
+  HistoryRecordFailed,
+} from "./bindings";
 
 /**
  * Exported as the IPC event surface for sub-project #3 (contract-change notifications).
@@ -12,4 +17,22 @@ export function onContractUpdated(
   handler: (e: ContractUpdated) => void,
 ): Promise<() => void> {
   return events.contractUpdated.listen((evt) => handler(evt.payload));
+}
+
+export function onAgentPresenceChanged(
+  handler: (e: AgentPresenceChanged) => void,
+): Promise<() => void> {
+  return events.agentPresenceChanged.listen((evt) => handler(evt.payload));
+}
+
+export function onHistoryChanged(
+  handler: (e: HistoryChanged) => void,
+): Promise<() => void> {
+  return events.historyChanged.listen((evt) => handler(evt.payload));
+}
+
+export function onHistoryRecordFailed(
+  handler: (e: HistoryRecordFailed) => void,
+): Promise<() => void> {
+  return events.historyRecordFailed.listen((evt) => handler(evt.payload));
 }
