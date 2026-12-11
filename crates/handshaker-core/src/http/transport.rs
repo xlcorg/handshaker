@@ -108,13 +108,7 @@ impl HttpTransport for ReqwestTransport {
                 read_reject(&mut response, opts.max_body_bytes, content_type.as_deref()).await?
             }
             OnExceed::KeepPrefix => {
-                read_prefix(
-                    &mut response,
-                    opts.max_body_bytes,
-                    content_type.as_deref(),
-                    declared_len,
-                )
-                .await?
+                read_prefix(&mut response, opts.max_body_bytes, declared_len).await?
             }
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -156,12 +150,11 @@ async fn read_reject(
     Ok((classify_response(content_type, &bytes), size, None))
 }
 
-/// Agent path: the retained buffer never grows past `cap`. `total_bytes` is the
-/// declared content length only.
+/// Agent path: the retained buffer never grows past `cap`, and the body is the
+/// raw bytes (no JSON pretty-print). `total_bytes` is the declared content length only.
 async fn read_prefix(
     response: &mut reqwest::Response,
     cap: usize,
-    content_type: Option<&str>,
     declared_len: Option<u64>,
 ) -> Result<(ResponseBody, u64, Option<Truncation>), CoreError> {
     let mut bytes = Vec::new();
@@ -181,19 +174,12 @@ async fn read_prefix(
     if !hit_cap && bytes.len() == cap {
         hit_cap = response.chunk().await.map_err(transport_error)?.is_some();
     }
-    if !hit_cap {
-        let size = bytes.len() as u64;
-        return Ok((classify_response(content_type, &bytes), size, None));
-    }
     let (body, kept) = classify_kept(&bytes);
-    Ok((
-        body,
-        kept as u64,
-        Some(Truncation {
-            kept_bytes: kept as u64,
-            total_bytes: declared_len,
-        }),
-    ))
+    let truncation = hit_cap.then_some(Truncation {
+        kept_bytes: kept as u64,
+        total_bytes: declared_len,
+    });
+    Ok((body, kept as u64, truncation))
 }
 
 /// The full source chain, so `classify_connect_error` sees the inner io or rustls text.
@@ -392,6 +378,59 @@ mod tests {
         };
         assert!(text.len() <= prefix.len(), "{text:?}");
         assert_eq!(text.as_bytes(), prefix);
+    }
+
+    #[tokio::test]
+    async fn keep_prefix_keeps_compact_json_that_fits_inside_the_cap() {
+        let cap = 1024;
+        let body = compact_json(1023);
+        let pretty = crate::http::body::reindent_json_lexemes(&body).unwrap();
+        assert!(body.len() <= cap, "{}", body.len());
+        assert!(pretty.len() > cap, "pretty {} vs cap {cap}", pretty.len());
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "application/json"),
+            )
+            .mount(&server)
+            .await;
+
+        let response = transport()
+            .send(
+                outbound(server.uri()).await,
+                capped(cap, OnExceed::KeepPrefix),
+            )
+            .await
+            .unwrap();
+
+        assert!(response.truncation.is_none());
+        let ResponseBody::Text { text } = response.body else {
+            panic!("raw json, got {:?}", response.body);
+        };
+        assert!(text.len() <= cap, "{}", text.len());
+        assert_eq!(text, body);
+        assert_eq!(response.size_bytes, body.len() as u64);
+    }
+
+    fn compact_json(max_len: usize) -> String {
+        let mut body = String::from("[");
+        let mut n = 0u32;
+        loop {
+            let item = format!(r#"{{"n":{n}}}"#);
+            let extra = if n == 0 { item.len() } else { item.len() + 1 };
+            if body.len() + extra + 1 > max_len {
+                break;
+            }
+            if n > 0 {
+                body.push(',');
+            }
+            body.push_str(&item);
+            n += 1;
+        }
+        body.push(']');
+        assert!(n > 1, "need nested json, got {body}");
+        body
     }
 
     #[tokio::test]

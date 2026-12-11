@@ -70,9 +70,10 @@ pub(crate) fn classify_response(content_type: Option<&str>, bytes: &[u8]) -> Res
     }
 }
 
-/// A prefix cut at `max_body_bytes`. Text stays the raw UTF-8 bytes — valid JSON
-/// is not pretty-printed, because that can grow past the cap. A trailing partial
-/// character is trimmed. An invalid byte earlier in the buffer stays binary.
+/// Raw classification for a `KeepPrefix` body, truncated or not. Text stays the
+/// raw UTF-8 bytes — valid JSON is not pretty-printed, because that can grow past
+/// the cap. A trailing partial character is trimmed. An invalid byte earlier in
+/// the buffer stays binary. Empty stays empty.
 pub(crate) fn classify_kept(bytes: &[u8]) -> (ResponseBody, usize) {
     match std::str::from_utf8(bytes) {
         Ok(text) => (kept_text(text), bytes.len()),

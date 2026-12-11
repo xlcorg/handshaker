@@ -366,7 +366,8 @@ fn well_known_sid(kind: i32) -> Vec<u8> {
 
 #[cfg(test)]
 fn assert_owner_rejects_other_sids(server: AgentPipeServer) {
-    let handle = server.into_inner().as_raw_handle() as HANDLE;
+    let pipe = server.into_inner();
+    let handle = pipe.as_raw_handle() as HANDLE;
     let world = well_known_sid(WinWorldSid);
     let system = well_known_sid(WinLocalSystemSid);
     assert_eq!(owner_matches_sid(handle, world.as_ptr() as PSID), Ok(false));
@@ -376,7 +377,8 @@ fn assert_owner_rejects_other_sids(server: AgentPipeServer) {
 
 #[cfg(test)]
 fn assert_dacl_is_user_only(server: AgentPipeServer) {
-    let handle = server.into_inner().as_raw_handle() as HANDLE;
+    let pipe = server.into_inner();
+    let handle = pipe.as_raw_handle() as HANDLE;
     let world = well_known_sid(WinWorldSid);
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut sd = ptr::null_mut();
