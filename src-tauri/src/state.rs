@@ -15,11 +15,9 @@ use handshaker_core::grpc::{
     ContractCache, ContractRead, FileContractCache, InMemoryContractCache, TonicTransport,
 };
 use handshaker_core::history::FileHistoryStore;
-use handshaker_core::http::ReqwestTransport;
 use handshaker_core::send::Sender;
 use handshaker_core::stream::StreamRegistry;
 use handshaker_core::ui_state::FileUiStateStore;
-use handshaker_core::vars::builtins::SystemBuiltins;
 use tokio::sync::{Notify, RwLock};
 
 /// Per-request cancel registry: `request_id` → `Notify` fired by `grpc_cancel`.
@@ -72,16 +70,13 @@ pub struct AppState {
     pub recovered: Mutex<Vec<String>>,
 }
 
-/// The one production `Sender`: real tonic and reqwest transports + the session token
-/// cache + the session contract cache + system builtins.
+/// The desktop app's `Sender`. Same production wiring the MCP server uses.
 fn build_sender(
     oauth2_provider: &Arc<Oauth2TokenProvider>,
     contract_cache: &Arc<dyn ContractCache>,
 ) -> Result<Arc<Sender>, CoreError> {
-    let grpc = Arc::new(TonicTransport::new());
-    let http = Arc::new(ReqwestTransport::new(env!("CARGO_PKG_VERSION"))?);
     let tokens: Arc<dyn TokenSource> = oauth2_provider.clone();
-    Ok(Arc::new(Sender::new(grpc, http, tokens, contract_cache.clone(), Arc::new(SystemBuiltins))))
+    Ok(Arc::new(Sender::production(tokens, contract_cache.clone(), env!("CARGO_PKG_VERSION"))?))
 }
 
 fn build_contract_read(contract_cache: &Arc<dyn ContractCache>) -> Arc<ContractRead> {

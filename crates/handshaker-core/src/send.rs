@@ -93,6 +93,19 @@ impl Sender {
         Self { grpc, http, tokens, cache, builtins }
     }
 
+    /// The one production wiring, shared by the desktop app and the MCP server:
+    /// tonic and reqwest, the caller's token source and contract cache, and system
+    /// builtins. `app_version` is the User-Agent token (`Handshaker/{app_version}`).
+    pub fn production(
+        tokens: Arc<dyn TokenSource>,
+        cache: Arc<dyn ContractCache>,
+        app_version: &str,
+    ) -> Result<Self, CoreError> {
+        let grpc = Arc::new(crate::grpc::TonicTransport::new());
+        let http = Arc::new(crate::http::ReqwestTransport::new(app_version)?);
+        Ok(Self::new(grpc, http, tokens, cache, Arc::new(crate::vars::builtins::SystemBuiltins)))
+    }
+
     /// Run the full spine for one request. A resolve failure returns the whole
     /// diagnosis before any network or OS-environment side effect; a non-OK gRPC
     /// status is a value in the report (`outcome.status_code != 0`), not an error.
@@ -376,6 +389,18 @@ pub(crate) mod tests {
     /// An HTTP transport for gRPC-only tests: it has no scripted reply.
     pub(crate) fn no_http() -> Arc<FakeHttpTransport> {
         FakeHttpTransport::replying([])
+    }
+
+    #[test]
+    fn production_sender_constructs() {
+        let tokens: Arc<dyn TokenSource> = Arc::new(StaticTokenSource {
+            header: AuthCredentials {
+                header_name: "authorization".into(),
+                header_value: "Bearer t".into(),
+            },
+        });
+        let cache: Arc<dyn ContractCache> = Arc::new(InMemoryContractCache::new());
+        assert!(Sender::production(tokens, cache, "test").is_ok());
     }
 
     /// Fixture request against the `test.Echo / Send` schema of `fixture_pool()`.
