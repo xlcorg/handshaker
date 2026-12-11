@@ -7,7 +7,9 @@ description: >-
   environments, a streaming RPC, settings, the Ctrl+Tab recent switcher,
   call history, an HTTP request and its auth (inherit, an override, or
   explicit none), a saved-method change, the command palette, or OAuth
-  Get token against the running app.
+  Get token against the running app. Also drives the handshaker-mcp stdio
+  server (tools/list, allowlisted send, redaction, live reload) without
+  opening the window.
 ---
 
 # control-app
@@ -200,6 +202,41 @@ It does not delete the run directory. Evidence stays under
 the next launch so the recorded processes are released; anything already
 written under `evidence/` remains.
 
+## MCP server
+
+`handshaker-mcp` is a separate stdio process. It does not open the Tauri
+window, and it does not need WebKitGTK, `tauri-driver`, or `DISPLAY`. The
+feature map is `features/mcp-server.md`.
+
+Build and health-check:
+
+```sh
+.cursor/skills/control-app/scripts/drive-mcp.py doctor
+```
+
+The last line is `ok` when the binary handshakes, `tools/list` returns the
+five tools, and a data directory with no `mcp_config.json` refuses
+`list_requests` without creating that file.
+
+The full drive (local HTTP echo, the `echo_server` example for reflection,
+allowlist, redaction, truncation, live reload, history, and `--bundle`):
+
+```sh
+.cursor/skills/control-app/scripts/drive-mcp.py drive
+```
+
+Evidence stays at the printed `evidence:` path under
+`/tmp/handshaker-verify/mcp-<kind>-<stamp>-<pid>/evidence`. The symlink
+`/tmp/handshaker-verify/mcp-current` points at that run. It is not the
+window harness's `current` link.
+
+```sh
+.cursor/skills/control-app/scripts/drive-mcp.py cleanup
+```
+
+Cleanup signals recorded pids whose `/proc/<pid>/cmdline` still contains
+`handshaker-mcp` or `echo_server`. It leaves the run directory in place.
+
 ## Helpers
 
 | Script | Invocation |
@@ -216,8 +253,11 @@ written under `evidence/` remains.
 | `scripts/drive-http.py` | `.cursor/skills/control-app/scripts/drive-http.py` |
 | `scripts/drive-transfer.py` | `python3 .cursor/skills/control-app/scripts/drive-transfer.py` |
 | `scripts/drive-reimport-merge.py` | `python3 .cursor/skills/control-app/scripts/drive-reimport-merge.py` |
+| `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py doctor` |
+| `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py drive` |
+| `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py cleanup` |
 
-All nine files are executable. `hsdrv.py` is the implementation; the shell
+All ten files are executable. `hsdrv.py` is the implementation; the shell
 scripts call it. `http-echo.py` is the local HTTP echo used by
 `features/http.md` and by `drive-transfer.py`. `drive-http.py` assumes `launch.sh` (with `HS_BEARER` and
 `HS_APIKEY` exported) and `doctor.sh` already succeeded and that the echo is
@@ -225,4 +265,6 @@ already listening. It copies each screenshot into the run's `evidence/`
 directory and to `/opt/cursor/artifacts/`. `drive-transfer.py` does its own
 launch, doctor, and cleanup, and copies the same way.
 `drive-reimport-merge.py` loads that script and does the same for the
-re-import merge in `features/collections.md`.
+re-import merge in `features/collections.md`. `drive-mcp.py` builds
+`handshaker-mcp` and speaks JSON-RPC to it. `doctor`, `drive`, and
+`cleanup` are its subcommands.
