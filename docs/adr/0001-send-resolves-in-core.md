@@ -3,43 +3,53 @@ status: accepted
 date: 2026-07-02
 ---
 
-# Send резолвится в ядре; фронт не знает правил резолва
+# Core owns request resolution for Send
 
-## Контекст
+## Context
 
-Резолв-пайплайн (переменные → TLS → metadata → auth) существовал дважды: полностью
-протестированный `resolve_request` в ядре, который продакшен не вызывал вообще, и
-боевое TS-зеркало в `sendStep`/`pickEffectiveAuth`/`resolveAuthHeader`,
-синхронизируемое с ядром только комментариями «Mirrors core». Зеркало уже дало
-инцидент (16 UNAUTHENTICATED на каждом вызове: живой Send видел только `step.auth`
-и терял auth коллекции) — класс багов «UI решил одно, ядро умеет другое».
+Two implementations resolved variables, TLS, metadata and authentication in
+that order. Core's `resolve_request` had comprehensive tests, but production
+never called it. The frontend used a TypeScript implementation spread across
+`sendStep`, `pickEffectiveAuth` and `resolveAuthHeader`. Only comments saying
+“Mirrors core” tied the two implementations together.
 
-## Решение
+The implementations had already diverged. Send looked only at `step.auth` and
+ignored the collection's authentication settings. Every call failed with
+16 UNAUTHENTICATED.
 
-Резолв-пайплайн живёт **только в ядре**. Фронт шлёт в команду Send сырые шаблоны +
-ctx-ссылки (`collection_id?`, `env_name?`) и не содержит копий правил резолва и
-auth — **даже для отображения**: Auth-таб и снапшот истории спрашивают ядро через
-effective-auth запрос, а не вычисляют сами. Auth в ядре расколот на чистый pick
-(выбор выигрывающего конфига) и async materialization (заголовок; OAuth2 — через
-шов token source), чтобы UI мог спрашивать «кто выиграл» дёшево и синхронно по
-смыслу.
+## Decision
 
-## Рассмотренные альтернативы
+**Only core resolves requests.** The frontend passes raw templates and context
+references (`collection_id?`, `env_name?`) to the Send command. It delegates
+resolution and authentication decisions to core **even for display**. The Auth
+tab and the history snapshot both query core for the effective authentication
+settings.
 
-- **Удалить Rust-копию, оставить TS боевым** — дёшево и честно по принципу
-  «тестируй то, что исполняется», но правило auth-цепочки остаётся в TS, а
-  env-гейт всё равно зеркалится для UI-индикации: два языка, один инвариант.
-- **Половинчато: vars+EnvVar в ядро, OAuth2 на фронте** — пайплайн распилен по
-  виду auth; понимание Send хуже, чем до рефакторинга.
-- **Резолв на фронте «для отзывчивости»** (в т.ч. локальная копия pick для
-  Auth-таба) — это воскрешение зеркала; отзывчивость решается ревизией по смене
-  env, а не второй реализацией правила.
+Core splits authentication into two steps. A pure function selects the
+applicable configuration. An asynchronous step builds the header, using the
+token source for OAuth2. The UI can ask which configuration applies without
+fetching a token or waiting for any other network operation.
 
-## Последствия
+## Alternatives considered
 
-- Показ эффективного auth — async-хук с IPC-вызовом (перечитывается по
-  `envRevision`/смене origin); это осознанная цена инварианта «одно правило —
-  один дом».
-- Секреты (`client_secret`, токены) не гуляют через фронт в разрешённом виде.
-- 10 тестов `resolve.rs` охраняют боевой путь; TS-тесты зеркала удалены вместе с ним.
-- Кто предлагает «маленький локальный резолв в UI» — сначала сюда.
+- **Remove the Rust implementation and keep TypeScript.** This would cost
+  little and let us test the code that runs in production. TypeScript would
+  still own the authentication precedence rules, and both languages would
+  still need to check which settings apply to the active environment so the
+  UI could indicate the result.
+- **Move variables and EnvVar to core and keep OAuth2 in the frontend.**
+  Splitting resolution by authentication type would make Send harder to
+  follow than before the refactor.
+- **Resolve locally for a more responsive UI.** Even a local copy of the
+  selection logic for the Auth tab would reintroduce the duplication.
+  Tracking environment revisions lets the UI refresh when the inputs change.
+
+## Consequences
+
+- An asynchronous hook queries the effective authentication settings over IPC
+  whenever `envRevision` or the request origin changes. We accept this IPC
+  cost to keep each rule in one place.
+- Resolved secrets such as `client_secret` and tokens stay out of the frontend.
+- The ten tests in `resolve.rs` now cover the production path. We removed the
+  TypeScript tests along with the duplicate implementation.
+- Revisit this decision before adding any local resolution logic to the UI.

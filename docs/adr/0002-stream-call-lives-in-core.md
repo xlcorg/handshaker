@@ -3,72 +3,89 @@ status: accepted
 date: 2026-09-26
 ---
 
-# Stream call живёт в ядре; IPC — адаптер; один канал на вызов
+# Core owns streaming calls and IPC uses one channel per call
 
-## Контекст
+## Context
 
-Стриминговые методы (server / client / bidi) добавляют к Send долгоживущий объект:
-вызов открыт, пока сервер не завершит его или пользователь не отменит; у него есть
-управление (Send message, Half-close, Cancel) и Stream store — все inbound и outbound
-messages в сыром виде, без лимита (решение тикета 08). Где-то этот объект должен жить,
-а фронт должен получать сообщения по мере прихода.
+Server-streaming, client-streaming and bidirectional RPCs add a long-lived
+object to Send. A call stays open until the server finishes or the user
+cancels it. It supports Send message, Half-close and Cancel. Its stream store
+keeps all raw inbound and outbound messages without a size limit, as decided
+in [ticket 08](../archive/2026-10-04-streaming-rpcs/issues/08-inbound-buffer-and-metadata-model.md).
+The frontend needs to receive messages as they arrive.
 
-Три вопроса решались вместе:
+We considered three questions together.
 
-1. **Кто владеет открытым вызовом** — ядро или Tauri-слой (`AppState`)?
-2. **Как события доходят до фронта** — глобальные Tauri events, per-call
-   `tauri::ipc::Channel`, или команда, висящая до конца стрима?
-3. **Что возвращает команда открытия** — результат всего вызова или факт открытия?
+1. **Who owns an open call?** Should it live in core or in Tauri's `AppState`?
+2. **How should events reach the frontend?** Should we use global Tauri events,
+   a per-call `tauri::ipc::Channel` or a command that stays pending until the
+   stream ends?
+3. **What should the open command return?** Should it report the outcome of
+   the entire call or just whether the call opened?
 
-Прецедент — ADR-0001: resolve-пайплайн живёт только в ядре, IPC — адаптер.
+[ADR-0001](0001-send-resolves-in-core.md) established the precedent. Core owns
+the entire resolution pipeline and IPC acts as an adapter.
 
-## Решение
+## Decision
 
-- **Вызов живёт в ядре.** `Sender::open_stream` разделяет с unary-Send ветку
-  resolve → builtins → auth → activate и возвращает `StreamCall` — handle в духе
-  actor-паттерна (tokio): управление через каналы, тело вызова — отдельная задача,
-  порождённая внутри `open_stream`. Реестр `StreamRegistry` (`request_id` →
-  `StreamCall`) вместе со Stream store — тоже ядро. `AppState` держит `Arc` на реестр;
-  команды `stream_*` — тонкие адаптеры.
-- **Дедлайн — в ядре.** Две фазы (Open → connected, Half-close → stream start)
-  привязаны к событиям, которые видит только ядро; IPC-гонка для стрима — только cancel.
-- **Один `Channel<StreamEventIpc>` на вызов**, tagged union
-  `Opened / Headers / Message / End / Fault`. Канал уезжает в задачу ядра через callback
-  той же формы, что `Channel::new`.
-- **Команда открытия резолвится при `Opened`** («return-at-Opened»): `Ok` = вызов
-  открыт, дальше всё в канале; `Err` — только до открытия. Терминал — событие `End`
-  (серверный статус) или `Fault` (клиентская терминация после открытия). Cancel идёт
-  через реестр (`grpc_cancel` смотрит unary-реестр, затем стримовый) и событием не
-  является.
+- **Core owns the call.** `Sender::open_stream` shares the unary Send path for
+  resolution, built-in expansion, authentication and activation. It returns a
+  `StreamCall` handle. The handle sends control messages over channels to a
+  Tokio task that `open_stream` spawns to run the call. Core also owns the
+  stream store and the `StreamRegistry` that maps each `request_id` to a
+  `StreamCall`. `AppState` holds an `Arc` to the registry. The `stream_*`
+  commands are thin adapters.
+- **Core enforces phase deadlines.** The first phase runs from Open until
+  the connection is established. The second runs from Half-close until the
+  stream starts. Only core observes the events that delimit these phases.
+  The IPC layer races the operation against cancellation alone.
+- **Each call has one `Channel<StreamEventIpc>`.** Events form a tagged union
+  with variants `Opened / Headers / Message / End / Fault`. A callback with the
+  same signature as the one accepted by `Channel::new` carries the channel
+  into the core task.
+- **The open command resolves at `Opened` (“return-at-Opened”).** `Ok` means
+  the call is open. Only failures before opening return `Err`. All subsequent
+  events travel over the channel. The terminal event is `End` for a server
+  status or `Fault` for client-side termination after opening. Cancel is a
+  control operation. The `grpc_cancel` command checks the unary registry
+  first, then the stream registry. It emits no Cancel event.
 
-## Рассмотренные альтернативы
+## Alternatives considered
 
-- **Реестр стримов в `AppState`, в ядре — только `open_stream`.** Разрезает одну
-  сущность по слоям: store (нужны дескрипторы и декод — ядро) и его владелец (IPC).
-  Правило времени жизни store — доменное (тикет 08), а не деталь транспорта. Это тот
-  же класс «UI/адаптер решил одно, ядро умеет другое», ради которого писался ADR-0001.
-- **Глобальные Tauri events.** Документация Tauri: events не для порядка и пропускной
-  способности; имя события глобально → фильтрация по `request_id`, гонки `unlisten`.
-  Channel даёт порядок и авто-снятие регистрации per-invoke.
-- **Pending-until-end** (команда висит до End/Cancel; рекомендация исследования 05).
-  Рекомендация исходила из отсутствия реестра задач: без него отмена возможна только
-  через drop future команды. С реестром в ядре drop future ничего не рвёт на проводе,
-  а возврат команды лишь дублирует канал. Осталась одна дорога для «что случилось»
-  (канал) и одна для «удалось ли открыть» (возврат).
-- **Две команды `server_streaming_dynamic` / `streaming_dynamic` в транспорте.**
-  На проводе одно и то же (`server_streaming` = `once` над `streaming`); вид метода
-  решает лишь, чем кормится outbound — забота ядра, не транспорта.
+- **Keep the stream registry in `AppState` and only `open_stream` in core.**
+  This would separate the store, which needs core's descriptors and decoding
+  logic, from its owner in IPC. Ticket 08 makes the store's lifetime a domain
+  rule. Placing ownership in the adapter risks the same divergence that
+  motivated ADR-0001.
+- **Use global Tauri events.** Tauri's documentation advises against events
+  for ordered, high-throughput delivery. Global event names require filtering
+  by `request_id` and introduce races around `unlisten`. A channel preserves
+  order and unregisters automatically for each invocation.
+- **Keep the command pending until End or Cancel.** The recommendation in
+  [research ticket 05](../archive/2026-10-04-streaming-rpcs/issues/05-tauri-progressive-ipc-facts.md)
+  assumed there was no task registry, so dropping the command future was the
+  only way to cancel. With the registry in core, dropping that future leaves
+  the network call running. Returning the outcome from the command would
+  duplicate the channel. The command reports whether the call opened. The
+  channel reports what happened afterwards.
+- **Expose separate `server_streaming_dynamic` and `streaming_dynamic`
+  transport operations.** Both use the same wire protocol. Core can implement
+  `server_streaming` by feeding a single message through `once` into
+  `streaming`. The method kind determines how core supplies outbound messages.
 
-## Последствия
+## Consequences
 
-- Инвариант «Send spine в ядре ровно один раз» распространяется на стрим буквально:
-  ветка `open_stream` и unary `send` делят resolve → builtins → auth → activate.
-- Unary сохраняет IPC-side timeout; у стрима дедлайн в ядре. Асимметрия осознанная;
-  унификация unary-как-стрим — вне scope.
-- Отмена стрима не через `Notify`/drop future, а через handle — `grpc_cancel`
-  становится общей точкой над двумя реестрами.
-- Фронт держит только мета и превью; тела, сборка файла и сохранение — команды над
-  Stream store. Освобождение store — обязанность фронта (`stream_release`), правило
-  одно: пока на `request_id` ссылается хотя бы один шаг.
-- Кто предлагает «маленький реестр стримов в `AppState`» или «вернуть результат
-  стрима из команды» — сначала сюда.
+- Streaming and unary calls share a single Send pipeline in core.
+  Both `open_stream` and unary `send` use the same resolution, built-in
+  expansion, authentication and activation steps.
+- Unary timeouts stay in IPC. Core enforces streaming deadlines. The
+  difference is deliberate. Modeling unary calls as streams is out of scope.
+- Stream cancellation goes through the handle. The shared `grpc_cancel`
+  command routes cancellation to the appropriate registry without relying on
+  `Notify` or dropping a future to stop a stream.
+- The frontend keeps only metadata and previews. Commands on the stream
+  store retrieve message bodies, assemble files and save data. The frontend
+  must retain the store while any step references its `request_id` and call
+  `stream_release` when the last reference goes away.
+- Revisit this decision before adding a stream registry to `AppState` or
+  returning the final stream result from the open command.

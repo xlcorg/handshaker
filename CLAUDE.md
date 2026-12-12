@@ -73,7 +73,7 @@ per-context `CONTEXT.md`):
   (path-scoped to `src/**/*.{ts,tsx}`).
 - `archiving-completed-work.md` — move a finished `.scratch/<feature>/` into
   `docs/archive/` and refresh the "Active work" pointer.
-- `specs-plans-language.md` — specs/tickets are English regardless of chat language.
+- `specs-plans-language.md` — all project documentation and PR descriptions use English.
 - `squashing-feature-branches.md` — squash `claude/*` into cohesive history before ff.
 
 ## Compact instructions
