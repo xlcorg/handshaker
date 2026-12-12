@@ -1,5 +1,5 @@
 import { newId } from "@/lib/ids";
-import type { InvokeOutcomeIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { InvokeOutcomeIpc, LiteralFieldsIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
 import type { HttpStep } from "@/features/http/model";
 import type { ClientFault } from "./netDiagnostics";
 
@@ -15,6 +15,8 @@ export interface MetadataRow {
 
 export interface Step {
   protocol: "grpc";
+  /** Unedited literal body restored from history. */
+  literals?: LiteralFieldsIpc;
   id: string;
   address: string; // resolved or {{var}} template
   /** Per-request TLS override. `null` = inherit the origin collection's `default_tls`

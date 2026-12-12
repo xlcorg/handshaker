@@ -10,13 +10,6 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-/// Inclusive timeout clamp: 1s … 300s.
-pub const TIMEOUT_MIN_MS: u64 = 1_000;
-pub const TIMEOUT_MAX_MS: u64 = 300_000;
-/// Inclusive body clamp: 1 KiB … 4 MiB.
-pub const RESPONSE_MIN_BYTES: usize = 1_024;
-pub const RESPONSE_MAX_BYTES: usize = 4_194_304;
-
 /// What an MCP client is allowed to see and call. Returned by `mcp_config_get`
 /// (inside [`McpConfigStateIpc`]) and sent to `mcp_config_set`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -84,30 +77,15 @@ impl McpConfigIpc {
 /// Drop ids that are not in the current environment / saved-request sets, dedupe
 /// header names, and clamp the numeric ceilings.
 pub fn normalize_mcp_config(
-    config: McpConfig,
+    mut config: McpConfig,
     env_ids: &BTreeSet<Uuid>,
     request_ids: &BTreeSet<Uuid>,
 ) -> McpConfig {
-    McpConfig {
-        enabled: config.enabled,
-        allowed_env_ids: config
-            .allowed_env_ids
-            .intersection(env_ids)
-            .copied()
-            .collect(),
-        allowed_request_ids: config
-            .allowed_request_ids
-            .intersection(request_ids)
-            .copied()
-            .collect(),
-        default_timeout_ms: config
-            .default_timeout_ms
-            .clamp(TIMEOUT_MIN_MS, TIMEOUT_MAX_MS),
-        max_response_bytes: config
-            .max_response_bytes
-            .clamp(RESPONSE_MIN_BYTES, RESPONSE_MAX_BYTES),
-        extra_redacted_headers: dedupe_headers(config.extra_redacted_headers),
-    }
+    config.allowed_env_ids.retain(|id| env_ids.contains(id));
+    config
+        .allowed_request_ids
+        .retain(|id| request_ids.contains(id));
+    config.normalized()
 }
 
 fn uuids_to_strings(ids: &BTreeSet<Uuid>) -> Vec<String> {
@@ -118,21 +96,4 @@ fn parse_uuids(ids: &[String]) -> BTreeSet<Uuid> {
     ids.iter()
         .filter_map(|id| Uuid::parse_str(id.trim()).ok())
         .collect()
-}
-
-/// Trim, drop blanks, and collapse ASCII-case-insensitive duplicates. The first
-/// spelling wins — the MCP server compares header names the same way.
-fn dedupe_headers(headers: Vec<String>) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for header in headers {
-        let trimmed = header.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if seen.insert(trimmed.to_ascii_lowercase()) {
-            out.push(trimmed.to_string());
-        }
-    }
-    out
 }

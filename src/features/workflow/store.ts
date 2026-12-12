@@ -87,7 +87,11 @@ export const workflowStore = {
     if (draft?.id !== id || draft.protocol !== "grpc") return;
     const dirty =
       state.draftDirty || (state.draftOrigin === null && isContentPatch(patch));
-    state = { ...state, draft: { ...draft, ...patch }, draftDirty: dirty };
+    const next = { ...draft, ...patch };
+    if (next.requestJson !== draft.requestJson || next.method !== draft.method || next.service !== draft.service) {
+      delete next.literals;
+    }
+    state = { ...state, draft: next, draftDirty: dirty };
     emit();
   },
   /** Every template edit is content, so an unbound draft turns dirty. */
@@ -95,7 +99,14 @@ export const workflowStore = {
     const draft = state.draft;
     if (draft?.id !== id || draft.protocol !== "http") return;
     const dirty = state.draftDirty || state.draftOrigin === null;
-    state = { ...state, draft: { ...draft, template: { ...draft.template, ...patch } }, draftDirty: dirty };
+    const next = { ...draft, template: { ...draft.template, ...patch } };
+    if (draft.literals) {
+      const body = draft.literals.body && next.template.body === draft.template.body;
+      const query = draft.literals.query && next.template.query === draft.template.query;
+      if (body || query) next.literals = { body, query };
+      else delete next.literals;
+    }
+    state = { ...state, draft: next, draftDirty: dirty };
     emit();
   },
   setHttpRun(id: string, run: HttpRun) {

@@ -1,10 +1,12 @@
 pub mod file_store;
+mod replay;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::agent_wire::AppliedOverrides;
 use crate::collections::{CollectionId, GrpcTemplate, HttpTemplate, ItemId, RequestTemplate};
 use crate::http::{HttpMethod, HttpResponse};
 
@@ -33,6 +35,9 @@ pub struct CallRecord {
     pub origin: Option<CallOrigin>,
     pub elapsed_ms: u64,
     pub call: RecordedCall,
+    /// These parts of the recorded request were supplied literally. A rerun
+    /// skips variable and builtin expansion for them, even after a restart.
+    pub literals: Option<AppliedOverrides>,
     /// Who started the call. Missing on disk means [`RequestSource::User`].
     pub source: RequestSource,
 }
@@ -74,6 +79,7 @@ struct CallRecordIn {
     request: RequestTemplate,
     elapsed_ms: u64,
     outcome: serde_json::Value,
+    literals: Option<AppliedOverrides>,
     #[serde(default)]
     source: RequestSource,
 }
@@ -86,6 +92,8 @@ struct CallRecordOut {
     request: RequestTemplate,
     elapsed_ms: u64,
     outcome: OutcomeOut,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    literals: Option<AppliedOverrides>,
     source: RequestSource,
 }
 
@@ -116,6 +124,7 @@ impl TryFrom<CallRecordIn> for CallRecord {
             origin: w.origin,
             elapsed_ms: w.elapsed_ms,
             call,
+            literals: w.literals,
             source: w.source,
         })
     }
@@ -138,6 +147,7 @@ impl From<CallRecord> for CallRecordOut {
             request,
             elapsed_ms: r.elapsed_ms,
             outcome,
+            literals: r.literals,
             source: r.source,
         }
     }
@@ -428,6 +438,7 @@ pub(crate) mod testing {
             started_at_ms,
             origin: None,
             elapsed_ms: 12,
+            literals: None,
             call: RecordedCall::Grpc {
                 request: request("{\"text\":\"hi\"}"),
                 outcome,
@@ -481,6 +492,7 @@ pub(crate) mod testing {
             started_at_ms,
             origin: None,
             elapsed_ms: 12,
+            literals: None,
             call: RecordedCall::Http {
                 request: http_request(),
                 outcome,

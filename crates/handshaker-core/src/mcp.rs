@@ -64,6 +64,24 @@ pub struct McpConfig {
     pub extra_redacted_headers: Vec<String>,
 }
 
+impl McpConfig {
+    /// Settings and agent calls use the same bounds and header spelling. Only
+    /// settings prunes old IDs: an authorized but deleted object reports NotFound.
+    pub fn normalized(mut self) -> Self {
+        self.default_timeout_ms = self.default_timeout_ms.clamp(1_000, 300_000);
+        self.max_response_bytes = self.max_response_bytes.clamp(1_024, 4_194_304);
+        let mut seen = BTreeSet::new();
+        self.extra_redacted_headers = self
+            .extra_redacted_headers
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_ascii_lowercase()))
+            .map(str::to_owned)
+            .collect();
+        self
+    }
+}
+
 impl Default for McpConfig {
     fn default() -> Self {
         Self {

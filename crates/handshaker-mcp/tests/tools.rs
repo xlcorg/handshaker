@@ -829,6 +829,7 @@ async fn history_is_filtered_and_reloaded_with_the_config() {
 fn history_record(n: u128, request: Option<Uuid>) -> CallRecord {
     CallRecord {
         id: CallId(id(n)),
+        literals: None,
         started_at_ms: n as f64,
         origin: request.map(|request_id| CallOrigin {
             collection_id: handshaker_core::collections::CollectionId(id(COLLECTION)),

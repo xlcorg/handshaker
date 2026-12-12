@@ -145,6 +145,20 @@ describe("openHistoryCall through the discard guard", () => {
 });
 
 describe("openHistoryCall rerun", () => {
+  it("preserves literal gRPC JSON during replay and releases it on the next body edit", async () => {
+    const literals = { body: true, query: false };
+    const body_template = '{"text":"{{$guid}} {{name}}"}';
+    mocks.api.historyGet.mockResolvedValue(callRecord({ literals, request: { body_template } }));
+    mocks.api.grpcSend.mockResolvedValue(report);
+    await openHistoryCall("call-1", "rerun", deps());
+    await vi.waitFor(() => expect(mocks.api.historyRecord).toHaveBeenCalledTimes(1));
+    expect(mocks.api.grpcSend.mock.calls[0][0]).toMatchObject({ body_template });
+    expect(mocks.api.grpcSend.mock.calls[0][3]).toMatchObject({ literals });
+    expect(mocks.api.historyRecord.mock.calls[0][0].literals).toEqual(literals);
+    workflowStore.updateGrpcDraft(draft().id, { requestJson: '{"text":"{{edited}}"}' });
+    expect(draft().literals).toBeUndefined();
+  });
+
   it("sends the opened draft exactly once, and the result lands on it", async () => {
     mocks.api.grpcSend.mockResolvedValue(report);
     await openHistoryCall("call-1", "rerun", deps());
@@ -205,5 +219,21 @@ describe("openHistoryCall of an HTTP record", () => {
       protocol: "http", request: httpRequest, outcome: { type: "response", response },
     });
     expect(mocks.bumpUsage).toHaveBeenCalledWith("c1", "h1", expect.any(Number));
+  });
+
+  it("replays cleared query and literal body, then resumes expansion only for edited fields", async () => {
+    const literals = { body: true, query: true };
+    const body = { kind: "text" as const, text: "{{name}}" };
+    mocks.api.historyGet.mockResolvedValue(httpCallRecord({ literals, request: { body, query: [] } }));
+    mocks.api.httpSend.mockResolvedValue({ response, auth_used: { kind: "none" } });
+    await openHistoryCall("call-h", "rerun", deps());
+    await vi.waitFor(() => expect(mocks.api.historyRecord).toHaveBeenCalledTimes(1));
+    expect(mocks.api.httpSend.mock.calls[0][0]).toMatchObject({ body, query: [] });
+    expect(mocks.api.httpSend.mock.calls[0][3]).toMatchObject({ literals });
+    expect(mocks.api.historyRecord.mock.calls[0][0].literals).toEqual(literals);
+    workflowStore.editHttpTemplate(draft().id, { query: httpRequest.query });
+    expect(draft().literals).toEqual({ body: true, query: false });
+    workflowStore.editHttpTemplate(draft().id, { body: httpRequest.body });
+    expect(draft().literals).toBeUndefined();
   });
 });

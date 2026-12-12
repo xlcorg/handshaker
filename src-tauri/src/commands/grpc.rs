@@ -77,6 +77,9 @@ pub(crate) async fn grpc_send_impl(
     opts: CallOptionsIpc,
 ) -> Result<SendReportIpc, IpcError> {
     let template = request.into_core();
+    let overrides = opts.literals
+        .map(|fields| handshaker_core::agent_wire::AppliedOverrides::from(fields).replay_grpc(&template))
+        .unwrap_or_default();
     let (collection, active_env) = ctx_refs(state, &ctx);
 
     let timeout_ms = opts.timeout_ms;
@@ -93,7 +96,7 @@ pub(crate) async fn grpc_send_impl(
                 collection.as_ref(),
                 active_env.as_ref(),
                 call_opts,
-                &handshaker_core::send::SendOverrides::default(),
+                &overrides,
             )
             .await?;
         let outcome: InvokeOutcomeIpc = report.outcome.into();
@@ -462,7 +465,7 @@ mod tests {
     }
 
     fn quick_opts() -> CallOptionsIpc {
-        CallOptionsIpc { timeout_ms: 1000, max_message_bytes: 0 }
+        CallOptionsIpc { timeout_ms: 1000, max_message_bytes: 0, literals: None }
     }
 
     #[tokio::test]
@@ -690,6 +693,22 @@ mod tests {
 
     fn no_ctx() -> SendCtxIpc {
         SendCtxIpc { collection_id: None, env_name: None }
+    }
+
+    #[tokio::test]
+    async fn history_rerun_sends_literal_grpc_fields_through_the_gui_command() {
+        let transport = FakeTransport::with_outcome(Err(handshaker_core::CoreError::Transport("offline".into())));
+        let state = state_over(transport.clone());
+        let mut request = stream_draft();
+        request.method = "Send".into();
+        request.body_template = r#"{"id":"{{missing}} {{$guid}}"}"#.into();
+        let mut opts = quick_opts();
+        opts.literals = Some(crate::ipc::invoke::LiteralFieldsIpc { body: true, query: false });
+        let result = grpc_send_impl(&state, request, no_ctx(), "replay".into(), opts).await;
+        assert!(matches!(result, Err(IpcError::Transport { .. })));
+        let captured = transport.last_request.lock().await;
+        let id = captured.as_ref().unwrap().get_field_by_name("id").unwrap();
+        assert_eq!(id.as_ref(), &prost_reflect::Value::String("{{missing}} {{$guid}}".into()));
     }
 
     /// A real `Channel` (no webview) whose serialized bodies land on an mpsc receiver.

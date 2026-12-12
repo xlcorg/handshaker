@@ -148,11 +148,11 @@ fn shrink_body(reply: &mut Reply) -> bool {
         end -= 1;
     }
     let shortened = text[..end].to_string();
+    // Unknown totals stay unknown even after multiple frame-size cuts.
     let total = body
         .get("total_bytes")
-        .and_then(|v| v.as_u64())
-        .or_else(|| body.get("bytes").and_then(|v| v.as_u64()))
-        .unwrap_or(text.len() as u64);
+        .or_else(|| body.get("bytes"))
+        .and_then(|v| v.as_u64());
     *body = serde_json::json!({
         "state": "truncated",
         "text": shortened,

@@ -2,6 +2,7 @@ import type {
   HttpMethodIpc,
   HttpResponseIpc,
   HttpTemplateIpc,
+  LiteralFieldsIpc,
   ResponseBodyIpc,
   SavedAuthConfigIpc,
 } from "@/ipc/bindings";
@@ -20,6 +21,8 @@ export type HttpRun =
 /** An HTTP draft. Save, autosave, Send and the call record read `template` as is. */
 export interface HttpStep {
   protocol: "http";
+  /** Unedited literal body/query restored from history. */
+  literals?: LiteralFieldsIpc;
   id: string;
   /** The `{{var}}` resolve context. null = unbound draft. */
   collectionId: string | null;

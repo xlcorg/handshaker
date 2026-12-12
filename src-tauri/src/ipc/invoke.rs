@@ -16,6 +16,27 @@ use std::collections::HashMap;
 pub struct CallOptionsIpc {
     pub timeout_ms: u32,
     pub max_message_bytes: u32,
+    #[specta(optional)]
+    pub literals: Option<LiteralFieldsIpc>,
+}
+
+/// Fields from a history entry that must skip template expansion on rerun.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+pub struct LiteralFieldsIpc {
+    pub body: bool,
+    pub query: bool,
+}
+
+impl From<handshaker_core::agent_wire::AppliedOverrides> for LiteralFieldsIpc {
+    fn from(fields: handshaker_core::agent_wire::AppliedOverrides) -> Self {
+        Self { body: fields.body, query: fields.query }
+    }
+}
+
+impl From<LiteralFieldsIpc> for handshaker_core::agent_wire::AppliedOverrides {
+    fn from(fields: LiteralFieldsIpc) -> Self {
+        Self { body: fields.body, query: fields.query }
+    }
 }
 
 /// Send-time context (which collection, which active environment) — the pieces

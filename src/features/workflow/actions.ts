@@ -5,6 +5,7 @@ import type {
   VarsResolveCtxIpc,
   SendCtxIpc,
   CallOptionsIpc,
+  LiteralFieldsIpc,
   SendReportIpc,
   HttpSendReportIpc,
 } from "@/ipc/bindings";
@@ -171,6 +172,7 @@ export type SendResult =
 /** The step fields a Send (unary or streaming) reads. `Step` satisfies it; tests
  *  and history snapshots may pass a plain object. */
 export interface SendableStep {
+  literals?: LiteralFieldsIpc;
   address: string;
   tls: boolean | null;
   service: string;
@@ -215,7 +217,7 @@ export async function sendStep(
       grpcTemplateOf(step),
       sendCtxOf(step, ctx.envName),
       requestId,
-      callOptionsOf(opts),
+      { ...callOptionsOf(opts), literals: step.literals },
     );
     return { kind: "ok", report };
   } catch (e) {
@@ -241,7 +243,7 @@ export async function sendHttp(
       draft.template,
       sendCtxOf(draft, envName),
       requestId,
-      callOptionsOf(),
+      { ...callOptionsOf(), literals: draft.literals },
     );
     return { kind: "ok", report };
   } catch (e) {
