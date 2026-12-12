@@ -57,7 +57,7 @@ fn walk(desc: &MessageDescriptor, prefix: &str, on_path: &mut Vec<String>, out: 
             Kind::Bytes => out.push(path),
             Kind::Message(inner) => {
                 let name = inner.full_name().to_string();
-                if on_path.iter().any(|n| *n == name) {
+                if on_path.contains(&name) {
                     continue; // the type is already an ancestor on this path
                 }
                 on_path.push(name);

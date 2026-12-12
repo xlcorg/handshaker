@@ -103,6 +103,7 @@ export function httpSummary({
     id: "call-h",
     started_at_ms: 1_700_000_000_000,
     elapsed_ms: 12,
+    source: { kind: "user" },
     ...over,
     line: { protocol: "http", method, url_template, ending },
   };
@@ -120,6 +121,7 @@ export function summary({
     id: "call-1",
     started_at_ms: 1_700_000_000_000,
     elapsed_ms: 12,
+    source: { kind: "user" },
     ...over,
     line: { protocol: "grpc", kind, service, method, address_template, ending },
   };

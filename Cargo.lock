@@ -1898,6 +1898,7 @@ dependencies = [
  "bytes",
  "chrono",
  "gtk",
+ "handshaker-agent-ipc-win",
  "handshaker-core",
  "image",
  "indexmap 2.14.0",

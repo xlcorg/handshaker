@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { ipc } from "@/ipc/client";
+import { onHistoryChanged, onHistoryRecordFailed } from "@/ipc/events";
 import type { CallRecordIpc, CallSummaryIpc, HistoryPageIpc } from "@/ipc/bindings";
 import { messages } from "@/lib/messages";
 
@@ -14,6 +15,7 @@ const LOADING: HistoryState = { phase: "loading" };
 
 let state: HistoryState = LOADING;
 let hydrating = false;
+let stopEvents: (() => void) | null = null;
 const records = new Map<string, CallRecordIpc>();
 const listeners = new Set<() => void>();
 
@@ -29,7 +31,7 @@ function apply(page: HistoryPageIpc) {
   emit();
 }
 
-async function hydrate() {
+async function refresh() {
   try {
     apply(await ipc.historyList());
   } catch {
@@ -37,6 +39,25 @@ async function hydrate() {
     state = { phase: "failed" };
     emit();
   }
+}
+
+async function hydrate() {
+  try {
+    const stopChanged = await onHistoryChanged((event) => {
+      if (state.phase === "ready" && event.revision < state.revision) return;
+      void refresh();
+    });
+    const stopFailed = await onHistoryRecordFailed(() => {
+      toast.error(messages.history.toast.recordFailed);
+    });
+    stopEvents = () => {
+      stopChanged();
+      stopFailed();
+    };
+  } catch {
+    stopEvents = null;
+  }
+  await refresh();
 }
 
 export const historyStore = {
@@ -83,6 +104,8 @@ export const historyStore = {
     }
   },
   reset() {
+    stopEvents?.();
+    stopEvents = null;
     state = LOADING;
     hydrating = false;
     records.clear();

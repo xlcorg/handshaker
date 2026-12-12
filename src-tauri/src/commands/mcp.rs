@@ -177,7 +177,9 @@ pub async fn mcp_config_set(
     state: State<'_, AppState>,
     config: McpConfigIpc,
 ) -> Result<McpConfigIpc, IpcError> {
-    state.mcp_config_set_impl(config).map_err(IpcError::from)
+    let saved = state.mcp_config_set_impl(config).map_err(IpcError::from)?;
+    state.agent.emit_presence();
+    Ok(saved)
 }
 
 /// Resolve the `handshaker-mcp` binary and the app data directory.

@@ -126,6 +126,7 @@ where
 /// `true` when a `notify_one` is stored on `notify` (consumes it). A `Notified` future
 /// polled once with a no-op waker completes only on a stored permit; otherwise it is
 /// dropped again without waiting.
+#[allow(clippy::incompatible_msrv)]
 fn has_permit(notify: &Notify) -> bool {
     let mut fut = std::pin::pin!(notify.notified());
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

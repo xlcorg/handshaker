@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::agent_ipc::AgentHub;
+
 use handshaker_core::auth::oauth2::Oauth2TokenProvider;
 use handshaker_core::auth::TokenSource;
 use handshaker_core::collections::{CollectionStore, FileCollectionStore, InMemoryCollectionStore};
@@ -72,7 +74,9 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Serializes `mcp_config.json` reads and writes. Held only around the file
     /// operation, never across `.await` — same pattern as [`Self::recovered`].
-    pub mcp_lock: Mutex<()>,
+    pub mcp_lock: Arc<Mutex<()>>,
+    /// Agent IPC sessions for this process. The listener starts from `setup`.
+    pub agent: Arc<AgentHub>,
 }
 
 /// The desktop app's `Sender`. Same production wiring the MCP server uses.
@@ -120,7 +124,8 @@ impl Default for AppState {
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(Vec::new()),
             data_dir,
-            mcp_lock: Mutex::new(()),
+            mcp_lock: Arc::new(Mutex::new(())),
+            agent: AgentHub::new(),
         }
     }
 }
@@ -182,7 +187,8 @@ impl AppState {
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(recovered),
             data_dir: data_dir.to_path_buf(),
-            mcp_lock: Mutex::new(()),
+            mcp_lock: Arc::new(Mutex::new(())),
+            agent: AgentHub::new(),
         })
     }
 }

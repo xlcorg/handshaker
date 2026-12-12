@@ -1,5 +1,6 @@
 //! Handshaker Tauri shell library.
 
+pub mod agent_ipc;
 pub mod commands;
 pub mod ipc;
 #[cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ mod boot_trace;
 mod splash_metrics;
 mod state;
 
+use commands::agent::{agent_presence_get, install as install_agent_ipc};
 use commands::auth::{auth_effective, auth_invalidate, auth_oauth2_preview, auth_resolve};
 use commands::base64::{base64_inspect, base64_save, base64_save_encoded};
 use commands::dialog::file_save_text;
@@ -22,7 +24,7 @@ use commands::collection::{
     collection_set_node_auth, collection_set_variables, collection_upsert,
 };
 use commands::env::{env_active_get, env_active_set, env_delete, env_list, env_reorder, env_upsert};
-use commands::events::ContractUpdated;
+use commands::events::{AgentPresenceChanged, ContractUpdated, HistoryChanged, HistoryRecordFailed};
 use commands::grpc::{
     grpc_cancel, grpc_contract_read, grpc_send, stream_assemble, stream_half_close, stream_message,
     stream_open, stream_release, stream_save_messages, stream_send,
@@ -46,6 +48,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             app_version,
             startup_recovery_take,
+            agent_presence_get,
             grpc_contract_read,
             grpc_send,
             grpc_cancel,
@@ -100,7 +103,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             history_record,
             history_clear,
         ])
-        .events(collect_events![ContractUpdated])
+        .events(collect_events![
+            ContractUpdated,
+            AgentPresenceChanged,
+            HistoryChanged,
+            HistoryRecordFailed,
+        ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -125,6 +133,7 @@ pub fn run() {
         specta_builder
             .export(
                 Typescript::default()
+                    .bigint(specta_typescript::BigIntExportBehavior::Number)
                     .formatter(specta_typescript::formatter::prettier)
                     .header(
                         "// @ts-nocheck\n\
@@ -160,6 +169,7 @@ pub fn run() {
                 .expect("initialize AppState from data dir");
             boot_trace::mark("state_loaded");
             app.manage(state);
+            install_agent_ipc(app.handle());
 
             // macOS: vertically center the native traffic lights in our 36px (h-9)
             // titlebar. decorum repositions the buttons and — unlike the static

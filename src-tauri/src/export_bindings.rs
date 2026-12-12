@@ -40,6 +40,7 @@ fn main() {
     specta_builder()
         .export(
             Typescript::default()
+                .bigint(specta_typescript::BigIntExportBehavior::Number)
                 .formatter(specta_typescript::formatter::prettier)
                 .header(
                     "// @ts-nocheck\n\

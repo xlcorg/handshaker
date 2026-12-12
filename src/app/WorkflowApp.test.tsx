@@ -150,6 +150,7 @@ vi.mock("@/ipc/client", () => ({
   envList: vi.fn().mockResolvedValue([]),
   envActiveSet: vi.fn().mockResolvedValue(undefined),
   envActiveGet: vi.fn().mockResolvedValue(null),
+  agentPresenceGet: vi.fn().mockResolvedValue({ revision: 0, mcp_enabled: false, sessions: [] }),
   // AppVersionBadge calls ipc.appVersion(); keep it distinct from the 9.9.9 update toast
   // so findByText(/9.9.9/) stays unambiguous.
   ipc: {

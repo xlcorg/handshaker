@@ -545,6 +545,12 @@ export const messages = {
         split === "horizontal"
           ? "Switch to left / right layout"
           : "Switch to top / bottom layout",
+      agent: {
+        connected: "Agent connected",
+        running: "Agent is running a request",
+        disabled: "Agent connected, MCP off",
+        finishing: "MCP off, request finishing",
+      },
     },
   },
   envs: {
@@ -749,6 +755,7 @@ export const messages = {
       openLabel: (method: string, time: string) =>
         `Open ${method} from ${time}`,
       rerunLabel: (method: string) => `Re-run ${method}`,
+      agent: (client: string) => `Agent · ${client}`,
     },
     status: { cancelled: "Cancelled" },
     detail: {
