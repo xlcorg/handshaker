@@ -16,8 +16,11 @@ export function useAutosaveDraft(
 ): void {
   const draft = useDraft();
   const origin = useDraftOrigin();
-  const boundKey = origin ? `${origin.collectionId}/${origin.requestId}` : null;
-  const contentIdentity = draft?.protocol === "http" ? draft.template : draft;
+  // History can open a fresh draft for the same saved request with different
+  // body/query values. Treat that as a bind, even when the origin is unchanged.
+  const boundKey = origin && draft ? `${origin.collectionId}/${origin.requestId}/${draft.id}` : null;
+  const http = draft?.protocol === "http" ? draft.template : null;
+  const grpc = draft?.protocol === "grpc" ? draft : null;
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const skipRef = useRef<string | null>(null);
@@ -38,5 +41,8 @@ export function useAutosaveDraft(
       void autosaveDraft(updateItemContent, origin, current);
     }, delayMs);
     return () => clearTimeout(t);
-  }, [contentIdentity, origin, boundKey, delayMs, updateItemContent]);
+  }, [
+    boundKey, origin, delayMs, updateItemContent, http,
+    grpc?.address, grpc?.tls, grpc?.service, grpc?.method, grpc?.auth, grpc?.requestJson, grpc?.metadata,
+  ]);
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use handshaker_core::agent::endpoint::{agent_endpoint, token_path};
 use handshaker_core::agent_wire::{
-    Call, CallRequest, ClientFrame, ClientInfo, Hello, SendParams, ServerFrame,
+    BodyOverride, Call, CallRequest, ClientFrame, ClientInfo, Hello, SendParams, ServerFrame,
 };
 use handshaker_core::auth::{
     AuthCredentials, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig,
@@ -25,7 +25,7 @@ use handshaker_core::grpc::testing::{fixture_cached_contract, FakeTransport};
 use handshaker_core::grpc::{
     ContractCache, ContractKey, ContractRead, InMemoryContractCache, UnaryOutcome,
 };
-use handshaker_core::history::FileHistoryStore;
+use handshaker_core::history::{CallOutcome, FileHistoryStore, HttpOutcome, RecordedCall};
 use handshaker_core::http::testing::status_response;
 use handshaker_core::http::{
     HeaderRow, HttpBody, HttpCallOptions, HttpMethod, HttpResponse, HttpTransport, OnExceed,
@@ -37,7 +37,10 @@ use handshaker_core::vars::builtins::SystemBuiltins;
 use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
-use tokio::net::UnixStream;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::NamedPipeClient as ClientStream;
+#[cfg(unix)]
+use tokio::net::UnixStream as ClientStream;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -249,6 +252,7 @@ fn write_config(
 }
 
 struct Lab {
+    _dir: tempfile::TempDir,
     deps: SharedDeps,
     ids: Ids,
     http: Arc<ScriptedHttp>,
@@ -274,7 +278,7 @@ fn lab(replies: Vec<Result<HttpResponse, CoreError>>, seed_contract: bool) -> La
         true,
         &[request, grpc_id, missing],
         &[env],
-        &["x-request-token"],
+        &[" X-Request-Token  "],
     );
     let http = ScriptedHttp::new(replies);
     let grpc = Arc::new(FakeTransport::default());
@@ -310,10 +314,8 @@ fn lab(replies: Vec<Result<HttpResponse, CoreError>>, seed_contract: bool) -> La
         envs,
         history,
     };
-    // Keep the temp dir alive by leaking it into the path's parent... the caller must hold `dir`.
-    // Stash it on the Lab via deps.data_dir's directory, and leak the TempDir into a static? No.
-    std::mem::forget(dir);
     Lab {
+        _dir: dir,
         deps,
         ids: Ids {
             request,
@@ -336,7 +338,11 @@ async fn start(deps: SharedDeps, idle: Duration, max_frame: usize) -> Running {
     hub.set_max_frame(max_frame);
     let task = tokio::spawn(serve(hub, deps));
     let token = wait_token(&token_path(&data_dir)).await;
-    let socket = agent_endpoint(&data_dir).socket_path;
+    let endpoint = agent_endpoint(&data_dir);
+    #[cfg(unix)]
+    let socket = endpoint.socket_path;
+    #[cfg(windows)]
+    let socket = endpoint.pipe_name.into();
     Running {
         sink,
         token,
@@ -372,17 +378,23 @@ async fn wait_count(flag: &AtomicUsize, n: usize) {
 
 struct Client {
     framer: Framer,
-    read: tokio::net::unix::OwnedReadHalf,
-    write: tokio::net::unix::OwnedWriteHalf,
+    read: tokio::io::ReadHalf<ClientStream>,
+    write: tokio::io::WriteHalf<ClientStream>,
 }
 
 impl Client {
     async fn connect(path: &std::path::Path) -> Self {
         let mut last = None;
         for _ in 0..50 {
-            match UnixStream::connect(path).await {
+            #[cfg(unix)]
+            let result = ClientStream::connect(path).await;
+            #[cfg(windows)]
+            let result = handshaker_agent_ipc_win::connect_verified(path)
+                .await
+                .map(|pipe| pipe.into_inner());
+            match result {
                 Ok(stream) => {
-                    let (read, write) = stream.into_split();
+                    let (read, write) = tokio::io::split(stream);
                     return Self {
                         framer: Framer::new(),
                         read,
@@ -659,8 +671,8 @@ fn hold_lab(hold: Arc<HoldHttp>, enabled: bool) -> Lab {
         envs,
         history: Arc::new(FileHistoryStore::load(&dir.path().join("history")).unwrap()),
     };
-    std::mem::forget(dir);
     Lab {
+        _dir: dir,
         deps,
         ids: Ids {
             request,
@@ -1000,6 +1012,36 @@ async fn busy_limits_and_eof_cancels_the_rest() {
 }
 
 #[tokio::test]
+async fn a_burst_larger_than_the_reply_queue_returns_busy_for_each_excess_call() {
+    let hold = Arc::new(HoldHttp {
+        entered: Arc::new(AtomicUsize::new(0)),
+        release: Arc::new(Notify::new()),
+        dropped: Arc::new(AtomicUsize::new(0)),
+        response: text_response("late", vec![]),
+    });
+    let held = hold_lab(hold.clone(), true);
+    let running = start(held.deps, Duration::from_secs(45), 8 * 1024 * 1024).await;
+    let mut client = Client::connect(&running.socket).await;
+    client.hello(&running.token, "test").await;
+    let mut burst = Vec::new();
+    for id in 1..=15 {
+        let frame = ClientFrame::Call(Call {
+            id,
+            call: send_http(held.ids.request, held.ids.env),
+        });
+        write_frame(&mut burst, &frame).await.unwrap();
+    }
+    client.write.write_all(&burst).await.unwrap();
+    for id in 5..=15 {
+        assert_eq!(code_of(&client.reply(id).await), "Busy");
+    }
+    wait_count(&hold.entered, 4).await;
+    assert_eq!(hold.entered.load(Ordering::SeqCst), 4);
+    client.send(&ClientFrame::Bye {}).await;
+    wait_count(&hold.dropped, 4).await;
+}
+
+#[tokio::test]
 async fn silence_timeout_drops_the_session() {
     let built = lab(vec![], false);
     let running = start(built.deps, Duration::from_millis(300), 8 * 1024 * 1024).await;
@@ -1013,6 +1055,261 @@ async fn silence_timeout_drops_the_session() {
     ));
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(client.recv_within(Duration::from_secs(1)).await.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn parallel_binds_claim_one_owner_and_recover_a_stale_socket() {
+    use super::{bind_socket, Bind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sock");
+    drop(tokio::net::UnixListener::bind(&path).unwrap());
+    let (a, b) = tokio::join!(bind_socket(&path), bind_socket(&path));
+    let (listener, owner) = match (a.unwrap(), b.unwrap()) {
+        (Bind::Serving(listener, owner), Bind::AlreadyServed)
+        | (Bind::AlreadyServed, Bind::Serving(listener, owner)) => (listener, owner),
+        _ => panic!("expected exactly one owner"),
+    };
+    let _client = ClientStream::connect(&path).await.unwrap();
+    drop(listener);
+    // The owner retains exclusivity even when the socket appears stale.
+    assert!(matches!(
+        bind_socket(&path).await.unwrap(),
+        Bind::AlreadyServed
+    ));
+    drop(owner);
+    assert!(matches!(
+        bind_socket(&path).await.unwrap(),
+        Bind::Serving(..)
+    ));
+}
+
+#[tokio::test]
+async fn blocked_reply_does_not_prevent_cancel_or_idle_expiry() {
+    use tokio::io::AsyncReadExt;
+    let hold = Arc::new(HoldHttp {
+        entered: Arc::new(AtomicUsize::new(0)),
+        release: Arc::new(Notify::new()),
+        dropped: Arc::new(AtomicUsize::new(0)),
+        response: text_response(&"x".repeat(4096), vec![]),
+    });
+    let held = hold_lab(hold.clone(), true);
+    let hub = AgentHub::new();
+    hub.set_idle(Duration::from_millis(500));
+    let (mut client, server) = tokio::io::duplex(512);
+    let session = tokio::spawn(super::run_session(
+        server,
+        hub.clone(),
+        held.deps,
+        "token".into(),
+    ));
+    let hello = ClientFrame::Hello(Hello {
+        protocol: 1,
+        token: "token".into(),
+        client: ClientInfo {
+            name: "test".into(),
+            version: None,
+        },
+        mcp_pid: 1,
+        mcp_version: "test".into(),
+    });
+    write_frame(&mut client, &hello).await.unwrap();
+    let welcome: ServerFrame = Framer::new()
+        .next_frame(&mut client, 8192)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(welcome, ServerFrame::Welcome(_)));
+    let call = |id| {
+        ClientFrame::Call(Call {
+            id,
+            call: send_http(held.ids.request, held.ids.env),
+        })
+    };
+    write_frame(&mut client, &call(1)).await.unwrap();
+    wait_count(&hold.entered, 1).await;
+    hold.release.notify_one();
+    // Consume a single byte to establish that the 4 KiB reply is in progress.
+    assert_eq!(client.read_u8().await.unwrap(), b'{');
+    write_frame(&mut client, &call(2)).await.unwrap();
+    wait_count(&hold.entered, 2).await;
+    write_frame(&mut client, &ClientFrame::Cancel { id: 2 })
+        .await
+        .unwrap();
+    wait_count(&hold.dropped, 1).await;
+    assert_eq!(hub.presence().sessions.len(), 1);
+    write_frame(&mut client, &call(3)).await.unwrap();
+    wait_count(&hold.entered, 3).await;
+    tokio::time::timeout(Duration::from_secs(2), session)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_count(&hold.dropped, 2).await;
+    assert!(hub.presence().sessions.is_empty());
+}
+
+#[tokio::test]
+async fn history_preserves_overrides_and_faults_across_reload() {
+    let built = lab(
+        vec![
+            Ok(text_response("done", vec![])),
+            Err(CoreError::Auth(
+                "invalid_client: provider echoed a-raw-client-secret".into(),
+            )),
+        ],
+        true,
+    );
+    let grpc_id = Uuid::from_u128(0x12);
+    let http_id = built.ids.request;
+    let mut saved = saved_http(http_id);
+    let RequestTemplate::Http(http) = &mut saved.template else {
+        unreachable!()
+    };
+    http.query.push(handshaker_core::collections::MetadataRow {
+        key: "old".into(),
+        value: "{{missing}}".into(),
+        enabled: true,
+    });
+    http.body = HttpBody::Json {
+        text: "{{missing}}".into(),
+    };
+    built
+        .deps
+        .collections
+        .upsert(collection(
+            Uuid::from_u128(0x21),
+            vec![saved, saved_grpc(grpc_id)],
+        ))
+        .unwrap();
+    *built.grpc.outcome.lock().await = Some(Err(CoreError::Transport("connection refused".into())));
+    let history_dir = built.deps.data_dir.join("history");
+    let running = start(built.deps, Duration::from_secs(45), 8 * 1024 * 1024).await;
+    let mut client = Client::connect(&running.socket).await;
+    client.hello(&running.token, "test").await;
+    let body = BodyOverride::Json {
+        text: r#"{"id":"{{missing}} {{$guid}}"}"#.into(),
+    };
+    let send = |request_id| {
+        CallRequest::SendRequest(SendParams {
+            request_id,
+            env: built.ids.env,
+            body_override: Some(body.clone()),
+            query_override: (request_id == http_id).then(Vec::new),
+            timeout_ms: None,
+        })
+    };
+    client.call(1, send(http_id)).await;
+    assert_eq!(code_of(&client.reply(1).await), "ok");
+    client.call(2, send(http_id)).await;
+    let auth = client.reply(2).await;
+    assert_eq!(code_of(&auth), "Execution");
+    assert!(!auth.to_string().contains("a-raw-client-secret"));
+    client.call(3, send(grpc_id)).await;
+    assert_eq!(code_of(&client.reply(3).await), "Execution");
+
+    let history = FileHistoryStore::load(&history_dir).unwrap();
+    let rows = history.list().rows;
+    assert_eq!(rows.len(), 3);
+    let mut seen = (false, false, false);
+    for row in rows {
+        let record = history.get(row.id).unwrap().unwrap();
+        let literals = record.literals.unwrap();
+        match record.call {
+            RecordedCall::Http { request, outcome } => {
+                assert!(request.query.is_empty());
+                let replay = literals.replay_http(&request);
+                assert_eq!(replay.body.as_ref(), Some(&body));
+                assert_eq!(replay.query, Some(vec![]));
+                match outcome {
+                    HttpOutcome::Response { .. } => seen.0 = true,
+                    HttpOutcome::Fault { fault } => {
+                        assert_eq!(fault.kind, "auth");
+                        assert!(!fault.message.contains("a-raw-client-secret"));
+                        seen.1 = true;
+                    }
+                }
+            }
+            RecordedCall::Grpc { request, outcome } => {
+                assert_eq!(literals.replay_grpc(&request).body.as_ref(), Some(&body));
+                assert!(matches!(outcome, CallOutcome::UnaryFault { .. }));
+                seen.2 = true;
+            }
+        }
+    }
+    assert_eq!(seen, (true, true, true));
+}
+
+#[tokio::test]
+async fn timeout_records_a_fault_without_waiting_for_the_service() {
+    let held = hold_lab(
+        Arc::new(HoldHttp {
+            entered: Arc::new(AtomicUsize::new(0)),
+            release: Arc::new(Notify::new()),
+            dropped: Arc::new(AtomicUsize::new(0)),
+            response: text_response("late", vec![]),
+        }),
+        true,
+    );
+    let history = held.deps.history.clone();
+    let running = start(held.deps, Duration::from_secs(45), 8 * 1024 * 1024).await;
+    let mut client = Client::connect(&running.socket).await;
+    client.hello(&running.token, "test").await;
+    let mut call = send_http(held.ids.request, held.ids.env);
+    if let CallRequest::SendRequest(params) = &mut call {
+        params.timeout_ms = Some(10);
+    }
+    client.call(1, call).await;
+    assert_eq!(code_of(&client.reply(1).await), "DeadlineExceeded");
+    let record = history.get(history.list().rows[0].id).unwrap().unwrap();
+    assert!(matches!(record.call, RecordedCall::Http {
+        outcome: HttpOutcome::Fault { fault }, ..
+    } if fault.kind == "timeout"));
+}
+
+#[tokio::test]
+async fn oversized_replies_preserve_full_sizes_only_if_known() {
+    use handshaker_core::http::Truncation;
+    let cut = |body, total_bytes| HttpResponse {
+        body,
+        size_bytes: 4096,
+        truncation: Some(Truncation {
+            kept_bytes: 4096,
+            total_bytes,
+        }),
+        ..status_response(200)
+    };
+    let built = lab(
+        vec![
+            Ok(cut(ResponseBody::Binary, Some(10_000))),
+            Ok(cut(ResponseBody::Binary, None)),
+            Ok(cut(
+                ResponseBody::Text {
+                    text: "x".repeat(4096),
+                },
+                None,
+            )),
+        ],
+        false,
+    );
+    let running = start(built.deps, Duration::from_secs(45), 1200).await;
+    let mut client = Client::connect(&running.socket).await;
+    client.hello(&running.token, "test").await;
+    for id in 1..=3 {
+        client
+            .call(id, send_http(built.ids.request, built.ids.env))
+            .await;
+        let reply = client.reply(id).await;
+        let body = &reply["outcome"]["reply"]["body"];
+        match id {
+            1 => assert_eq!(body["bytes"], 10_000),
+            2 => assert_eq!(body.get("bytes"), Some(&Value::Null)),
+            _ => {
+                assert_eq!(body["state"], "truncated");
+                assert!(body["shown_bytes"].as_u64().unwrap() < 4096);
+                assert_eq!(body.get("total_bytes"), Some(&Value::Null));
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1055,7 +1352,8 @@ async fn history_records_the_agent_and_a_failed_append_still_returns_the_report(
     });
     let held = hold_lab(hold, true);
     let hist = held.deps.data_dir.join("history");
-    std::fs::create_dir_all(&hist).unwrap();
+    // A regular file in place of the directory reliably blocks append on every OS.
+    std::fs::write(&hist, b"blocked").unwrap();
     let ids = Ids {
         request: held.ids.request,
         env: held.ids.env,
@@ -1064,11 +1362,6 @@ async fn history_records_the_agent_and_a_failed_append_still_returns_the_report(
     let running = start(held.deps, Duration::from_secs(45), 8 * 1024 * 1024).await;
     let mut client = Client::connect(&running.socket).await;
     client.hello(&running.token, "cursor").await;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
     client.call(1, send_http(ids.request, ids.env)).await;
     wait_count(&entered, 1).await;
     release.notify_waiters();
@@ -1082,11 +1375,6 @@ async fn history_records_the_agent_and_a_failed_append_still_returns_the_report(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!running.sink.failed.lock().unwrap().is_empty());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o755));
-    }
 }
 
 #[tokio::test]

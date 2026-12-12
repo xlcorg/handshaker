@@ -942,7 +942,11 @@ export type CallFaultIpc = { kind: string; message: string };
  * Per-call invoke options, as they cross the wire. `request_id` is NOT here — it's a
  * separate `grpc_send` param (cancel key, distinct lifecycle from call options).
  */
-export type CallOptionsIpc = { timeout_ms: number; max_message_bytes: number };
+export type CallOptionsIpc = {
+  timeout_ms: number;
+  max_message_bytes: number;
+  literals?: LiteralFieldsIpc | null;
+};
 export type CallOriginIpc = { collection_id: string; request_id: string };
 export type CallOutcomeIpc =
   | { type: "unary"; status: CallStatusIpc; response: RecordedBodyIpc }
@@ -962,6 +966,7 @@ export type CallRecordIpc = {
   origin: CallOriginIpc | null;
   elapsed_ms: number;
   call: RecordedCallIpc;
+  literals?: LiteralFieldsIpc | null;
   source: RequestSourceIpc;
 };
 export type CallStatusIpc = {
@@ -1232,6 +1237,10 @@ export type ItemSnapshotIpc = {
  * Where the collection quick-links render — mirrors [`LinksPlacement`].
  */
 export type LinksPlacementIpc = "strip" | "header";
+/**
+ * Fields from a history entry that must skip template expansion on rerun.
+ */
+export type LiteralFieldsIpc = { body: boolean; query: boolean };
 /**
  * Resolved `handshaker-mcp` launch path and the app data directory, for the
  * `.cursor/mcp.json` snippet. `data_dir_is_default` is true when `--data-dir`

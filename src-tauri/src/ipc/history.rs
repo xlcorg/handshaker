@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::ipc::collection::{parse_collection_id, parse_item_id, GrpcTemplateIpc};
 use crate::ipc::http::{HttpMethodIpc, HttpResponseIpc, HttpTemplateIpc};
+use crate::ipc::invoke::LiteralFieldsIpc;
 use crate::ipc::stream::MethodKindIpc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -22,6 +23,9 @@ pub struct CallRecordIpc {
     pub origin: Option<CallOriginIpc>,
     pub elapsed_ms: u32,
     pub call: RecordedCallIpc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub literals: Option<LiteralFieldsIpc>,
     pub source: RequestSourceIpc,
 }
 
@@ -239,6 +243,7 @@ impl CallRecordIpc {
             }),
             elapsed_ms: saturate(r.elapsed_ms),
             call: RecordedCallIpc::from_core(r.call),
+            literals: r.literals.map(Into::into),
             source: RequestSourceIpc::from_core(r.source),
         }
     }
@@ -258,6 +263,7 @@ impl CallRecordIpc {
                 .transpose()?,
             elapsed_ms: u64::from(self.elapsed_ms),
             call: self.call.into_core()?,
+            literals: self.literals.map(Into::into),
             source: self.source.into_core()?,
         })
     }
@@ -603,6 +609,7 @@ pub(crate) mod tests {
                 request_id: ItemId(Uuid::from_u128(3)),
             }),
             elapsed_ms: 40,
+            literals: None,
             source: RequestSource::User,
             call: RecordedCall::Grpc {
                 request: GrpcTemplate {
@@ -736,6 +743,7 @@ pub(crate) mod tests {
             started_at_ms: 5.0,
             origin: None,
             elapsed_ms: 84,
+            literals: None,
             source: RequestSource::User,
             call: RecordedCall::Http {
                 request: HttpTemplate {

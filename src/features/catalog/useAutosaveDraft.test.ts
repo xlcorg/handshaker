@@ -50,6 +50,30 @@ describe("useAutosaveDraft", () => {
     expect(autosaveDraft).not.toHaveBeenCalled();
   });
 
+  it("keeps a gRPC replay out of the saved template when only the run changes", () => {
+    renderHook(() => useAutosaveDraft(updateItemContent, 500));
+    const replay = { ...step(), requestJson: '{"literal":"{{name}}"}' };
+    act(() => workflowStore.setDraft(replay, { collectionId: "c1", requestId: "r1" }));
+    act(() => workflowStore.updateGrpcDraft(replay.id, { status: "sending", requestId: "run" }));
+    act(() => workflowStore.updateGrpcDraft(replay.id, { status: "ok", requestId: null }));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(autosaveDraft).not.toHaveBeenCalled();
+  });
+
+  it("opening history for the same HTTP origin does not save the replay over the original", () => {
+    renderHook(() => useAutosaveDraft(updateItemContent, 500));
+    const origin = { collectionId: "c1", requestId: "h1" };
+    const saved = newHttpStep();
+    const replay = newHttpStep({ template: { ...saved.template, body: { kind: "text", text: "{{name}}" } } });
+    act(() => workflowStore.setDraft(saved, origin));
+    act(() => workflowStore.setDraft(replay, { ...origin }));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(autosaveDraft).not.toHaveBeenCalled();
+    act(() => workflowStore.editHttpTemplate(replay.id, { url_template: "https://example.test/edited" }));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(autosaveDraft).toHaveBeenCalledTimes(1);
+  });
+
   it("debounced-autosaves an origin-bound draft after a content edit", () => {
     renderHook(() => useAutosaveDraft(updateItemContent, 500));
     act(() => {

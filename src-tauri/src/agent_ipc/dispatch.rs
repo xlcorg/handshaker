@@ -20,7 +20,7 @@ use handshaker_core::grpc::{
     MessageSchema, ServiceCatalog,
 };
 use handshaker_core::history::{
-    CallId, CallOrigin, CallOutcome, CallRecord, CallStatus, HttpOutcome, RecordedBody,
+    CallFault, CallId, CallOrigin, CallOutcome, CallRecord, CallStatus, HttpOutcome, RecordedBody,
     RecordedCall, RequestSource,
 };
 use handshaker_core::http::{HttpResponse, OnExceed, ResponseBody};
@@ -71,14 +71,15 @@ pub fn mcp_enabled(deps: &SharedDeps) -> bool {
 }
 
 fn bound(cfg: McpConfig) -> LimitsSnap {
-    let default_timeout_ms = cfg.default_timeout_ms.clamp(1_000, 300_000);
+    let cfg = cfg.normalized();
+    let default_timeout_ms = cfg.default_timeout_ms;
     LimitsSnap {
         enabled: cfg.enabled,
         allowed_envs: cfg.allowed_env_ids,
         allowed_requests: cfg.allowed_request_ids,
         default_timeout_ms,
         max_timeout_ms: default_timeout_ms,
-        max_response_bytes: cfg.max_response_bytes.clamp(1_024, 4_194_304),
+        max_response_bytes: cfg.max_response_bytes,
         extra_headers: cfg.extra_redacted_headers,
     }
 }
@@ -86,13 +87,15 @@ fn bound(cfg: McpConfig) -> LimitsSnap {
 pub struct CallFail {
     pub code: WireErrorCode,
     pub message: String,
+    fault_kind: &'static str,
 }
 
 impl CallFail {
-    fn new(code: WireErrorCode, message: impl Into<String>) -> Self {
+    pub fn new(code: WireErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
+            fault_kind: "other",
         }
     }
 }
@@ -108,28 +111,6 @@ pub struct CallCtx<'a> {
 }
 
 /// Validate `timeout_ms` before any slot is reserved. `None` uses the default.
-/// Store and allowlist checks that do not need the network. Failures do not take a slot.
-pub fn precheck(deps: &SharedDeps, snap: &LimitsSnap, call: &CallRequest) -> Result<(), CallFail> {
-    match call {
-        CallRequest::ListRequests {} => Ok(()),
-        CallRequest::GetRequest { request_id } => {
-            access_request(deps, snap, *request_id).map(|_| ())
-        }
-        CallRequest::DescribeMethod { request_id, env } => {
-            access_request(deps, snap, *request_id)?;
-            if let Some(id) = env {
-                access_env(deps, snap, *id)?;
-            }
-            Ok(())
-        }
-        CallRequest::SendRequest(params) => {
-            access_request(deps, snap, params.request_id)?;
-            access_env(deps, snap, params.env)?;
-            Ok(())
-        }
-    }
-}
-
 pub fn send_timeout(snap: &LimitsSnap, timeout_ms: Option<u64>) -> Result<u64, CallFail> {
     match timeout_ms {
         None => Ok(snap.default_timeout_ms),
@@ -148,8 +129,10 @@ pub async fn execute(ctx: CallCtx<'_>, call: CallRequest) -> Result<Value, CallF
     match call {
         CallRequest::ListRequests {} => Ok(list_requests(&ctx)),
         CallRequest::GetRequest { request_id } => get_request(&ctx, request_id),
-        CallRequest::DescribeMethod { request_id, env } => describe(&ctx, request_id, env).await,
-        CallRequest::SendRequest(params) => send(&ctx, params, ctx.timeout_ms).await,
+        CallRequest::DescribeMethod { request_id, env } => {
+            with_deadline(&ctx, describe(&ctx, request_id, env)).await
+        }
+        CallRequest::SendRequest(params) => send(&ctx, params).await,
     }
 }
 
@@ -306,13 +289,98 @@ async fn describe(
     }))
 }
 
-async fn send(ctx: &CallCtx<'_>, params: SendParams, timeout_ms: u64) -> Result<Value, CallFail> {
+async fn with_deadline<T>(
+    ctx: &CallCtx<'_>,
+    work: impl std::future::Future<Output = Result<T, CallFail>>,
+) -> Result<T, CallFail> {
+    tokio::time::timeout(std::time::Duration::from_millis(ctx.timeout_ms), work)
+        .await
+        .map_err(|_| {
+            map_core(
+                CoreError::DeadlineExceeded {
+                    timeout_ms: ctx.timeout_ms,
+                },
+                ctx,
+            )
+        })?
+}
+
+async fn send(ctx: &CallCtx<'_>, params: SendParams) -> Result<Value, CallFail> {
     let (collection, request) = require_request(ctx, params.request_id)?;
     let env = require_env(ctx, params.env)?;
     let started_at = now_ms();
     let started = Instant::now();
     let secrets = secrets_of(ctx, &request.template, &collection);
-    let value = match &request.template {
+    let origin = Some(origin(&collection, &request));
+    let overrides = overrides_of(&params);
+    let result = with_deadline(
+        ctx,
+        send_once(
+            ctx,
+            &params,
+            &request.template,
+            &collection,
+            &env,
+            &overrides,
+            started,
+        ),
+    )
+    .await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let (reply, call) = match result {
+        Ok((wire, call)) => (Ok(wire), call),
+        // Rejected arguments aren't send attempts. Cancelling drops this
+        // future, matching GUI unary sends that never record a cancellation.
+        Err(err)
+            if matches!(
+                err.code,
+                WireErrorCode::InvalidArgument | WireErrorCode::InvalidOverride
+            ) =>
+        {
+            return Err(err)
+        }
+        Err(err) => {
+            let fault = CallFault {
+                kind: err.fault_kind.into(),
+                message: err.message.clone(),
+            };
+            let call = match request.template {
+                RequestTemplate::Grpc(request) => RecordedCall::Grpc {
+                    request,
+                    outcome: CallOutcome::UnaryFault { fault },
+                },
+                RequestTemplate::Http(request) => RecordedCall::Http {
+                    request,
+                    outcome: HttpOutcome::Fault { fault },
+                },
+            };
+            (Err(err), call)
+        }
+    };
+    let record = CallRecord {
+        id: CallId(Uuid::new_v4()),
+        started_at_ms: started_at,
+        origin,
+        elapsed_ms,
+        call,
+        literals: None,
+        source: agent_source(ctx),
+    }
+    .with_overrides(overrides);
+    record_send(ctx, &secrets, record);
+    reply
+}
+
+async fn send_once(
+    ctx: &CallCtx<'_>,
+    params: &SendParams,
+    template: &RequestTemplate,
+    collection: &Collection,
+    env: &Environment,
+    overrides: &SendOverrides,
+    started: Instant,
+) -> Result<(Value, RecordedCall), CallFail> {
+    match template {
         RequestTemplate::Grpc(template) => {
             let answer = ctx
                 .deps
@@ -322,8 +390,8 @@ async fn send(ctx: &CallCtx<'_>, params: SendParams, timeout_ms: u64) -> Result<
                         address_template: template.address_template.clone(),
                         tls_override: template.tls_override,
                     },
-                    Some(&collection),
-                    Some(&env),
+                    Some(collection),
+                    Some(env),
                     ContractQuery {
                         service: template.service.clone(),
                         method: template.method.clone(),
@@ -350,52 +418,43 @@ async fn send(ctx: &CallCtx<'_>, params: SendParams, timeout_ms: u64) -> Result<
                 .sender
                 .send(
                     template,
-                    Some(&collection),
-                    Some(&env),
+                    Some(collection),
+                    Some(env),
                     CallOptions {
                         max_decode_bytes: GRPC_MAX_DECODE,
                         max_encode_bytes: usize::MAX,
                         phase_timeout: None,
                     },
-                    &overrides_of(&params),
+                    overrides,
                 )
                 .await
                 .map_err(|err| map_core(err, ctx))?;
             let elapsed = started.elapsed().as_millis() as u64;
             let wire = grpc_report(
-                &report, &params, template, &env, elapsed, timeout_ms, ctx.snap,
+                &report,
+                params,
+                template,
+                env,
+                elapsed,
+                ctx.timeout_ms,
+                ctx.snap,
             );
-            record_send(
-                ctx,
-                &secrets,
-                CallRecord {
-                    id: CallId(Uuid::new_v4()),
-                    started_at_ms: started_at,
-                    origin: Some(origin(&collection, &request)),
-                    elapsed_ms: elapsed,
-                    call: RecordedCall::Grpc {
-                        request: template.clone(),
-                        outcome: CallOutcome::Unary {
-                            status: CallStatus {
-                                code: report.outcome.status_code,
-                                message: report.outcome.status_message.clone(),
-                                trailers: report
-                                    .outcome
-                                    .trailing_metadata
-                                    .iter()
-                                    .map(|(k, v)| (k.clone(), v.clone()))
-                                    .collect(),
-                            },
-                            response: match &report.outcome.response_json {
-                                Some(json) => RecordedBody::Inline { json: json.clone() },
-                                None => RecordedBody::Absent,
-                            },
-                        },
+            let outcome = report.outcome;
+            let call = RecordedCall::Grpc {
+                request: template.clone(),
+                outcome: CallOutcome::Unary {
+                    status: CallStatus {
+                        code: outcome.status_code,
+                        message: outcome.status_message,
+                        trailers: outcome.trailing_metadata.into_iter().collect(),
                     },
-                    source: agent_source(ctx),
+                    response: match outcome.response_json {
+                        Some(json) => RecordedBody::Inline { json },
+                        None => RecordedBody::Absent,
+                    },
                 },
-            );
-            wire
+            };
+            Ok((wire, call))
         }
         RequestTemplate::Http(template) => {
             let report = ctx
@@ -403,41 +462,35 @@ async fn send(ctx: &CallCtx<'_>, params: SendParams, timeout_ms: u64) -> Result<
                 .sender
                 .send_http(
                     template,
-                    Some(&collection),
-                    Some(&env),
+                    Some(collection),
+                    Some(env),
                     HttpCallOptions {
                         max_body_bytes: ctx.snap.max_response_bytes,
                         on_exceed: OnExceed::KeepPrefix,
                     },
-                    &overrides_of(&params),
+                    overrides,
                 )
                 .await
                 .map_err(|err| map_core(err, ctx))?;
             let elapsed = started.elapsed().as_millis() as u64;
             let wire = http_report(
-                &report, &params, template, &env, elapsed, timeout_ms, ctx.snap,
+                &report,
+                params,
+                template,
+                env,
+                elapsed,
+                ctx.timeout_ms,
+                ctx.snap,
             );
-            record_send(
-                ctx,
-                &secrets,
-                CallRecord {
-                    id: CallId(Uuid::new_v4()),
-                    started_at_ms: started_at,
-                    origin: Some(origin(&collection, &request)),
-                    elapsed_ms: elapsed,
-                    call: RecordedCall::Http {
-                        request: template.clone(),
-                        outcome: HttpOutcome::Response {
-                            response: report.response.clone(),
-                        },
-                    },
-                    source: agent_source(ctx),
+            let call = RecordedCall::Http {
+                request: template.clone(),
+                outcome: HttpOutcome::Response {
+                    response: report.response,
                 },
-            );
-            wire
+            };
+            Ok((wire, call))
         }
-    };
-    Ok(value)
+    }
 }
 
 fn record_send(ctx: &CallCtx<'_>, secrets: &[String], record: CallRecord) {
@@ -585,22 +638,15 @@ fn query_keys(
 }
 
 fn http_body_out(response: &HttpResponse, max_bytes: usize) -> BodyOut {
-    if matches!(response.body, ResponseBody::TooLarge { .. }) {
-        return BodyOut::NotRead {
-            reason: NotReadReason::ReadCap,
-            read_bytes: Some(response.size_bytes),
-        };
-    }
     match &response.body {
         ResponseBody::Empty => BodyOut::Empty {},
         ResponseBody::Binary => BodyOut::Binary {
-            bytes: Some(response.size_bytes),
+            bytes: match response.truncation {
+                Some(cut) => cut.total_bytes,
+                None => Some(response.size_bytes),
+            },
         },
-        ResponseBody::Omitted => BodyOut::NotRead {
-            reason: NotReadReason::ReadCap,
-            read_bytes: Some(response.size_bytes),
-        },
-        ResponseBody::TooLarge { .. } => BodyOut::NotRead {
+        ResponseBody::Omitted | ResponseBody::TooLarge { .. } => BodyOut::NotRead {
             reason: NotReadReason::ReadCap,
             read_bytes: Some(response.size_bytes),
         },
@@ -635,36 +681,24 @@ fn truncate_cap(text: &str, max_bytes: usize) -> BodyOut {
 }
 
 fn require_request(ctx: &CallCtx<'_>, id: Uuid) -> Result<(Collection, SavedRequest), CallFail> {
-    access_request(ctx.deps, ctx.snap, id)
-}
-
-fn require_env(ctx: &CallCtx<'_>, id: Uuid) -> Result<Environment, CallFail> {
-    access_env(ctx.deps, ctx.snap, id)
-}
-
-fn access_request(
-    deps: &SharedDeps,
-    snap: &LimitsSnap,
-    id: Uuid,
-) -> Result<(Collection, SavedRequest), CallFail> {
-    if !snap.allowed_requests.contains(&id) {
+    if !ctx.snap.allowed_requests.contains(&id) {
         return Err(CallFail::new(
             WireErrorCode::NotAllowed,
             "Request is not allowed",
         ));
     }
-    find_request(deps, id)
+    find_request(ctx.deps, id)
         .ok_or_else(|| CallFail::new(WireErrorCode::NotFound, "Request was not found"))
 }
 
-fn access_env(deps: &SharedDeps, snap: &LimitsSnap, id: Uuid) -> Result<Environment, CallFail> {
-    if !snap.allowed_envs.contains(&id) {
+fn require_env(ctx: &CallCtx<'_>, id: Uuid) -> Result<Environment, CallFail> {
+    if !ctx.snap.allowed_envs.contains(&id) {
         return Err(CallFail::new(
             WireErrorCode::NotAllowed,
             "Environment is not allowed",
         ));
     }
-    find_env(deps, id)
+    find_env(ctx.deps, id)
         .ok_or_else(|| CallFail::new(WireErrorCode::NotFound, "Environment was not found"))
 }
 
@@ -863,15 +897,35 @@ fn push_secret(secrets: &mut Vec<String>, auth: Option<&SavedAuthConfig>) {
 
 fn map_core(err: CoreError, ctx: &CallCtx<'_>) -> CallFail {
     let secrets = vec![ctx.token.to_string()];
+    use handshaker_core::grpc::{classify_connect_error, ConnectKind};
+    let fault_kind = match &err {
+        CoreError::DeadlineExceeded { .. } => "timeout",
+        CoreError::Auth(_) => "auth",
+        CoreError::EncodeRequest(_) => "encode",
+        CoreError::DecodeResponse(_) => "decode",
+        CoreError::Transport(message) => match classify_connect_error(message) {
+            ConnectKind::Refused => "refused",
+            ConnectKind::Tls => "tls",
+            ConnectKind::Dns => "dns",
+            ConnectKind::Other => "other",
+        },
+        _ => "other",
+    };
     let (code, message) = match err {
         CoreError::DeadlineExceeded { .. } => {
             (WireErrorCode::DeadlineExceeded, "Deadline exceeded".into())
         }
         CoreError::InvalidOverride(message) => (WireErrorCode::InvalidOverride, message),
+        // The identity provider's error_description may echo resolved credentials.
+        CoreError::Auth(_) => (WireErrorCode::Execution, "Authentication failed".into()),
         CoreError::Persistence(message) => (WireErrorCode::Storage, message),
         other => (WireErrorCode::Execution, other.to_string()),
     };
-    CallFail::new(code, redact_diagnostic(&message, &secrets))
+    CallFail {
+        code,
+        message: redact_diagnostic(&message, &secrets),
+        fault_kind,
+    }
 }
 
 fn now_ms() -> f64 {

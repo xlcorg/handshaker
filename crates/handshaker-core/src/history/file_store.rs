@@ -41,7 +41,7 @@ impl FileHistoryStore {
     /// the first append.
     pub fn load(dir: &Path) -> Result<Self, CoreError> {
         let clearing = clearing_path(dir)?;
-        let _ = fs::remove_dir_all(&clearing);
+        let _ = remove_detached_log(&clearing);
         let index_path = dir.join(INDEX);
         let index: Vec<CallSummary> = read_json(&index_path).unwrap_or_default();
         let bodies = scan_bodies(dir)?;
@@ -122,9 +122,9 @@ impl FileHistoryStore {
 
     pub fn clear(&self) -> Result<HistoryPage, CoreError> {
         let mut log = self.log.write().expect("history poisoned");
-        let _ = fs::remove_dir_all(&self.clearing);
+        remove_detached_log(&self.clearing)?;
         if detach_log(&self.dir, &self.clearing)? {
-            let _ = fs::remove_dir_all(&self.clearing);
+            let _ = remove_detached_log(&self.clearing);
         }
         if !log.rows.is_empty() {
             *log = HistoryPage {
@@ -134,6 +134,18 @@ impl FileHistoryStore {
         }
         Ok(log.clone())
     }
+}
+
+// Only a detached directory belongs to the store. A rename on Windows can
+// replace an unrelated file at the destination, so reject it before renaming.
+fn remove_detached_log(clearing: &Path) -> Result<(), CoreError> {
+    let result = match clearing.symlink_metadata() {
+        Ok(entry) if entry.is_dir() => fs::remove_dir_all(clearing),
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    };
+    result.map_err(|err| CoreError::Persistence(format!("clear history {}: {err}", clearing.display())))
 }
 
 fn detach_log(dir: &Path, clearing: &Path) -> Result<bool, CoreError> {
@@ -872,17 +884,20 @@ mod tests {
         let history = parent.path().join("history");
         let store = FileHistoryStore::load(&history).unwrap();
         store.append(ok(1, 1.0)).unwrap();
-        fs::write(parent.path().join("history.clearing"), b"not a directory").unwrap();
+        let blocker = parent.path().join("history.clearing");
+        fs::write(&blocker, b"not a directory").unwrap();
 
         let err = store.clear().unwrap_err();
 
         assert!(matches!(err, CoreError::Persistence(m) if m.contains("clear history")));
         assert_eq!(store.list().revision, 2);
         assert!(body_path(&history, id(1)).exists());
+        assert_eq!(fs::read(&blocker).unwrap(), b"not a directory");
         assert_eq!(
             ids(&FileHistoryStore::load(&history).unwrap().list()),
             vec![1]
         );
+        assert_eq!(fs::read(&blocker).unwrap(), b"not a directory");
     }
 
     #[test]

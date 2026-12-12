@@ -19,6 +19,12 @@ pub(crate) async fn http_send_impl(
     opts: CallOptionsIpc,
 ) -> Result<HttpSendReportIpc, IpcError> {
     let template = request.into_core();
+    let overrides = opts
+        .literals
+        .map(|fields| {
+            handshaker_core::agent_wire::AppliedOverrides::from(fields).replay_http(&template)
+        })
+        .unwrap_or_default();
     let (collection, active_env) = ctx_refs(state, &ctx);
     let http_opts = HttpCallOptions {
         max_body_bytes: resolve_max_message_size(opts.max_message_bytes),
@@ -32,7 +38,7 @@ pub(crate) async fn http_send_impl(
                 collection.as_ref(),
                 active_env.as_ref(),
                 http_opts,
-                &handshaker_core::send::SendOverrides::default(),
+                &overrides,
             )
             .await?;
         Ok(HttpSendReportIpc::from_core(report))
@@ -120,6 +126,7 @@ mod tests {
         CallOptionsIpc {
             timeout_ms,
             max_message_bytes: 0,
+            literals: None,
         }
     }
 
@@ -208,6 +215,33 @@ mod tests {
         assert_eq!(sent[0].header("content-type"), Some("application/json"));
         assert_eq!(sent[0].body.as_deref(), Some(&b"{\"sku\":\"A1\"}"[..]));
         assert!(state.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn history_rerun_keeps_literal_form_and_ordered_query_in_the_gui_command() {
+        let fake =
+            FakeHttpTransport::replying([Ok(handshaker_core::http::testing::status_response(200))]);
+        let state = state_over(fake.clone());
+        let mut request = wire_template("https://api.test/orders");
+        let rows: Vec<crate::ipc::collection::MetadataRowIpc> = serde_json::from_value(json!([
+            { "key": "{{key}}", "value": "{{$guid}}", "enabled": true },
+            { "key": "{{key}}", "value": "2", "enabled": true }
+        ]))
+        .unwrap();
+        request.query = rows.clone();
+        request.body = crate::ipc::http::HttpBodyIpc::Form { fields: rows };
+        let mut options = opts(1000);
+        options.literals = Some(crate::ipc::invoke::LiteralFieldsIpc {
+            body: true,
+            query: true,
+        });
+        http_send_impl(&state, request, no_ctx(), "replay".into(), options)
+            .await
+            .unwrap();
+        let sent = fake.sent();
+        let pairs = "%7B%7Bkey%7D%7D=%7B%7B%24guid%7D%7D&%7B%7Bkey%7D%7D=2";
+        assert_eq!(sent[0].url, format!("https://api.test/orders?{pairs}"));
+        assert_eq!(sent[0].body.as_deref(), Some(pairs.as_bytes()));
     }
 
     #[tokio::test]

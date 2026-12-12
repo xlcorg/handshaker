@@ -87,7 +87,11 @@ export type OpenPlan =
   | { kind: "unbound"; draft: Draft; originMissing: boolean };
 
 export function planHistoryOpen(record: CallRecordIpc, tree: readonly CollectionIpc[]): OpenPlan {
-  const draftIn = (collectionId: string | null) => draftFromTemplate(recordedTemplateOf(record.call), collectionId);
+  const draftIn = (collectionId: string | null) => {
+    const draft = draftFromTemplate(recordedTemplateOf(record.call), collectionId);
+    if (record.literals) draft.literals = record.literals;
+    return draft;
+  };
   const o = record.origin;
   if (!o) return { kind: "unbound", draft: draftIn(null), originMissing: false };
   const saved = findSavedRequest(tree, o.collection_id, o.request_id);

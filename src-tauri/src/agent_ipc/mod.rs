@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use handshaker_core::agent::endpoint::{self, token_path};
-use handshaker_core::agent_wire::{ClientFrame, ServerFrame, Welcome};
+use handshaker_core::agent_wire::{ClientFrame, ServerFrame, Welcome, WireErrorCode};
 use handshaker_core::collections::CollectionStore;
 use handshaker_core::env::EnvironmentStore;
 use handshaker_core::grpc::ContractRead;
@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
-use dispatch::{execute, load_limits, precheck, send_timeout, CallCtx, CallFail};
+use dispatch::{execute, load_limits, send_timeout, CallCtx, CallFail};
 use frame::{err_reply, fit_reply, rejected, write_frame, Framer, MAX_FRAME_BYTES};
 
 const PROTOCOL: u32 = 1;
@@ -316,8 +316,8 @@ pub async fn serve(hub: Arc<AgentHub>, deps: SharedDeps) -> ServeStatus {
 #[cfg(unix)]
 async fn serve_unix(hub: Arc<AgentHub>, deps: SharedDeps) -> ServeStatus {
     let endpoint = endpoint::agent_endpoint(&deps.data_dir);
-    let listener = match bind_socket(&endpoint.socket_path).await {
-        Ok(Bind::Serving(listener)) => listener,
+    let (listener, _owner) = match bind_socket(&endpoint.socket_path).await {
+        Ok(Bind::Serving(listener, owner)) => (listener, owner),
         Ok(Bind::AlreadyServed) => {
             eprintln!(
                 "handshaker agent ipc: {} is already served, leaving the running instance",
@@ -361,30 +361,49 @@ async fn serve_unix(hub: Arc<AgentHub>, deps: SharedDeps) -> ServeStatus {
 
 #[cfg(unix)]
 enum Bind {
-    Serving(tokio::net::UnixListener),
+    Serving(tokio::net::UnixListener, std::fs::File),
     AlreadyServed,
 }
 
 #[cfg(unix)]
 async fn bind_socket(path: &Path) -> std::io::Result<Bind> {
-    if path.exists() && socket_is_live(path).await {
-        return Ok(Bind::AlreadyServed);
-    }
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
+    use rustix::fs::{flock, FlockOperation};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
         set_mode(dir, 0o700)?;
     }
+    // Keep a stable lock inode for the lifetime of the listener, including
+    // stale socket cleanup and token publication. A crash releases the lock.
+    let owner = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    match flock(&owner, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(Bind::AlreadyServed),
+        Err(err) => return Err(err.into()),
+    }
+    // A listener from an older app may not participate in locking. Only
+    // remove a socket when connect explicitly reports no listener.
+    match tokio::net::UnixStream::connect(path).await {
+        Ok(_) => return Ok(Bind::AlreadyServed),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+            if !path.symlink_metadata()?.file_type().is_socket() {
+                return Err(err);
+            }
+            std::fs::remove_file(path)?;
+        }
+        Err(err) => return Err(err),
+    }
     let listener = tokio::net::UnixListener::bind(path)?;
     set_mode(path, 0o600)?;
-    Ok(Bind::Serving(listener))
-}
-
-#[cfg(unix)]
-async fn socket_is_live(path: &Path) -> bool {
-    tokio::net::UnixStream::connect(path).await.is_ok()
+    Ok(Bind::Serving(listener, owner))
 }
 
 #[cfg(unix)]
@@ -433,10 +452,11 @@ async fn serve_windows(hub: Arc<AgentHub>, deps: SharedDeps) -> ServeStatus {
                 }
             },
         };
-        let connected = current.into_inner().connect().await;
+        let stream = current.into_inner();
+        let connected = stream.connect().await;
         pending = handshaker_agent_ipc_win::create_pipe_server(&name, false).ok();
         match connected {
-            Ok(stream) => {
+            Ok(()) => {
                 let hub = hub.clone();
                 let deps = deps.clone();
                 let token = token.clone();
@@ -502,11 +522,13 @@ where
     let max_frame = hub.inner.max_frame.load(Ordering::Relaxed);
     let idle = Duration::from_millis(hub.inner.idle_ms.load(Ordering::Relaxed));
     let mut framer = Framer::new();
-    let hello = match framer
-        .next_frame::<_, ClientFrame>(&mut read, max_frame)
-        .await
+    let hello = match tokio::time::timeout(
+        idle,
+        framer.next_frame::<_, ClientFrame>(&mut read, max_frame),
+    )
+    .await
     {
-        Ok(Some(ClientFrame::Hello(hello))) => hello,
+        Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
         _ => return,
     };
     if hello.protocol != PROTOCOL {
@@ -557,37 +579,43 @@ where
         return;
     }
     hub.open_session(session_id, hello.client.name.clone());
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerFrame>();
-    let sleep = tokio::time::sleep(idle);
-    tokio::pin!(sleep);
-    loop {
-        tokio::select! {
-            biased;
-            incoming = framer.next_frame::<_, ClientFrame>(&mut read, max_frame) => {
-                sleep.as_mut().reset(tokio::time::Instant::now() + idle);
-                match incoming {
-                    Ok(Some(frame)) => {
-                        if !handle_frame(frame, &hub, &deps, session_id, &hello.client.name, &token, &tx).await {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => break,
-                }
+    // Reserve room for each accepted call's single reply. A peer that stops
+    // draining replies cannot accumulate unbounded frames by continuing to write.
+    let (tx, mut rx) = mpsc::channel::<ServerFrame>(2 * SESSION_LIMIT);
+    // Poll these independently. A peer can stop reading mid-reply while still
+    // sending cancel, and the idle timer must be able to end a blocked write.
+    let incoming = async {
+        while let Ok(Ok(Some(frame))) =
+            tokio::time::timeout(idle, framer.next_frame(&mut read, max_frame)).await
+        {
+            let dispatch = handle_frame(
+                frame,
+                &hub,
+                &deps,
+                session_id,
+                &hello.client.name,
+                &token,
+                &tx,
+            );
+            if !matches!(tokio::time::timeout(idle, dispatch).await, Ok(true)) {
+                break;
             }
-            outgoing = rx.recv() => {
-                match outgoing {
-                    Some(frame) => {
-                        if write_frame(&mut write, &fit_reply(frame, max_frame)).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                }
-            }
-            _ = &mut sleep => break,
         }
+    };
+    let outgoing = async {
+        while let Some(frame) = rx.recv().await {
+            if write_frame(&mut write, &fit_reply(frame, max_frame))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = incoming => {}
+        _ = outgoing => {}
     }
-    drop(tx);
     hub.close_session(session_id);
 }
 
@@ -598,77 +626,62 @@ async fn handle_frame(
     session: Uuid,
     client: &str,
     token: &str,
-    tx: &mpsc::UnboundedSender<ServerFrame>,
+    tx: &mpsc::Sender<ServerFrame>,
 ) -> bool {
-    match frame {
-        ClientFrame::Ping {} => tx.send(ServerFrame::Pong {}).is_ok(),
-        ClientFrame::Bye {} => false,
-        ClientFrame::Hello(_) => false,
+    let call = match frame {
+        ClientFrame::Ping {} => return tx.send(ServerFrame::Pong {}).await.is_ok(),
+        ClientFrame::Bye {} | ClientFrame::Hello(_) => return false,
         ClientFrame::Cancel { id } => {
             hub.cancel(session, id);
-            true
+            return true;
         }
-        ClientFrame::Call(call) => handle_call(call, hub, deps, session, client, token, tx).await,
-    }
-}
-
-async fn handle_call(
-    call: handshaker_core::agent_wire::Call,
-    hub: &Arc<AgentHub>,
-    deps: &SharedDeps,
-    session: Uuid,
-    client: &str,
-    token: &str,
-    tx: &mpsc::UnboundedSender<ServerFrame>,
-) -> bool {
+        ClientFrame::Call(call) => call,
+    };
     let id = call.id;
-    match hub.claim(session, id) {
-        Claim::Fresh => {}
-        Claim::Duplicate | Claim::Closed => return false,
+    if !matches!(hub.claim(session, id), Claim::Fresh) {
+        return false;
     }
+    // Let the writer drain a burst of frames before accepting more calls.
+    // The session deadline still applies. Cancel and bye need no reply slot.
+    let Ok(reply) = tx.clone().reserve_owned().await else {
+        return false;
+    };
     let snap = match load_limits(deps) {
         Ok(snap) => snap,
         Err(()) => {
-            return tx
-                .send(err_reply(
-                    id,
-                    handshaker_core::agent_wire::WireErrorCode::ConfigCorrupt,
-                    "MCP config is unreadable",
-                ))
-                .is_ok();
+            reply.send(err_reply(
+                id,
+                WireErrorCode::ConfigCorrupt,
+                "MCP config is unreadable",
+            ));
+            return true;
         }
     };
     if !snap.enabled {
-        return tx
-            .send(err_reply(
-                id,
-                handshaker_core::agent_wire::WireErrorCode::Disabled,
-                "MCP is off",
-            ))
-            .is_ok();
+        reply.send(err_reply(id, WireErrorCode::Disabled, "MCP is off"));
+        return true;
     }
     let timeout_ms = match &call.call {
         handshaker_core::agent_wire::CallRequest::SendRequest(params) => {
             match send_timeout(&snap, params.timeout_ms) {
                 Ok(ms) => ms,
-                Err(fail) => return tx.send(err_reply(id, fail.code, fail.message)).is_ok(),
+                Err(fail) => {
+                    reply.send(err_reply(id, fail.code, fail.message));
+                    return true;
+                }
             }
         }
         _ => snap.default_timeout_ms,
     };
-    if let Err(fail) = precheck(deps, &snap, &call.call) {
-        return tx.send(err_reply(id, fail.code, fail.message)).is_ok();
-    }
     let notify = match hub.reserve(session, id) {
         Reserve::Ready(notify) => notify,
         Reserve::Busy => {
-            return tx
-                .send(err_reply(
-                    id,
-                    handshaker_core::agent_wire::WireErrorCode::Busy,
-                    "Too many calls in flight",
-                ))
-                .is_ok();
+            reply.send(err_reply(
+                id,
+                WireErrorCode::Busy,
+                "Too many calls in flight",
+            ));
+            return true;
         }
         Reserve::Closed => return false,
     };
@@ -676,14 +689,13 @@ async fn handle_call(
     let deps = deps.clone();
     let client = client.to_string();
     let token = token.to_string();
-    let tx = tx.clone();
     let request = call.call;
     tokio::spawn(async move {
         let mut guard = ReplyGuard {
             hub: hub.clone(),
             session,
             id,
-            tx,
+            reply: Some(reply),
             frame: None,
         };
         let work = execute(
@@ -700,14 +712,7 @@ async fn handle_call(
         );
         let result = tokio::select! {
             biased;
-            _ = notify.notified() => Err(CallFail {
-                code: handshaker_core::agent_wire::WireErrorCode::Cancelled,
-                message: "Cancelled".into(),
-            }),
-            _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => Err(CallFail {
-                code: handshaker_core::agent_wire::WireErrorCode::DeadlineExceeded,
-                message: "Deadline exceeded".into(),
-            }),
+            _ = notify.notified() => Err(CallFail::new(WireErrorCode::Cancelled, "Cancelled")),
             value = work => value,
         };
         guard.frame = Some(match result {
@@ -722,7 +727,7 @@ struct ReplyGuard {
     hub: Arc<AgentHub>,
     session: Uuid,
     id: u64,
-    tx: mpsc::UnboundedSender<ServerFrame>,
+    reply: Option<mpsc::OwnedPermit<ServerFrame>>,
     frame: Option<ServerFrame>,
 }
 
@@ -736,7 +741,7 @@ impl Drop for ReplyGuard {
                     "Cancelled",
                 )
             });
-            let _ = self.tx.send(frame);
+            self.reply.take().expect("reserved reply").send(frame);
         }
     }
 }

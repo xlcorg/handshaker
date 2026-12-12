@@ -53,6 +53,9 @@ tauri-plugin-clipboard-manager = "2.3.2"
 # `stream-<stamp>.<ext>`) — the same local stamp the frontend uses for unary saves.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
 webkit2gtk = { version = "2", features = ["v2_40"] }
