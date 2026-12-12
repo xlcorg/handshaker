@@ -1,22 +1,24 @@
 # MCP interface for managing Handshaker collections
 
-Design for review · December 13, 2026 · [Argument schema](agent-catalog.schema.json) · [Agent IPC v1](agent-ipc-v1.md) · [Presence and future audit](agent-presence.md)
+Design for review · December 13, 2026 · [Design review and evidence](agent-mcp-review.md) · [Argument schema](agent-catalog.schema.json) · [Agent IPC v1](agent-ipc-v1.md) · [Presence and future audit](agent-presence.md)
 
 A user can ask an agent to build a collection from Swagger, reorganize existing methods by domain, or prepare a change that can be undone. The unit of work is a complete change to the saved catalog. The user can immediately open the result and press Send. The agent has no need to call the service, drive the GUI or import a file to create the collection.
 
-This is a proposed interface. It does not register new tools in the running app. PR3 supplies the connection and four v1 tools. PR4 introduces the six catalog tools below. The last four contracts define how version history and file transfer fit in as their implementations become available. Publish only supported tools.
+This is a proposed interface. It does not register new tools in the running app. PR3 supplies the connection and four v1 tools. PR4 proposes the eight catalog tools below. The last four contracts define how version history and file transfer fit in as their implementations become available. Publish only supported tools.
 
 ## Tool inventory
 
-The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments` part of MCP `tools/call`. Each named definition describes one tool's input. Resolve its local references when constructing `inputSchema`. Protocol metadata belongs outside that object. A question mark below means optional.
+The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments` part of MCP `tools/call`. Each named definition describes one tool's input. The wrapper is a test fixture. Publish an object input schema per tool with only its reachable local definitions. Preserve recursive references. Strip protocol metadata and normalize omitted `arguments` to `{}` before validating. Run `node scripts/preview-agent-catalog.mjs` for the proposed catalog part of `tools/list`. A question mark below means optional.
 
 | Catalog tool | Arguments | Result |
 | --- | --- | --- |
 | `list_collections` | `cursor?` | Profile capabilities and visible collections with ID, name, revision, counts, pinned state and effective capabilities. Includes empty collections. |
+| `search_catalog` | `query, collection_id?, kind?, protocol?, cursor?` | Search visible collection, folder and request names, safe HTTP paths and gRPC method names. Return IDs, breadcrumbs and revisions. |
 | `get_collection` | `collection_id, view?, item_id?, cursor?` | Ordered tree or subtree, stable IDs, collection revision and effective permissions. Defaults to `outline`. |
 | `create_collection` | `collection` | Creates one complete tree, including an empty one. Returns the collection ID, revision and counts. |
 | `edit_collection` | `collection_id, expected_revision, operations[]` | Applies one ordered batch to one tree. Returns the new revision, generated IDs by reference, counts and the previous version ID. |
-| `move_items` | `source, destination, item_ids[], parent, position?` | Transfers subtrees between two collections while preserving IDs. Both endpoints provide `collection_id` and `expected_revision`. Returns both new revisions and a shared version ID. |
+| `move_items_between_collections` | `source, destination, item_ids[], parent, position?` | Transfers subtrees between two collections while preserving IDs. Both endpoints provide `collection_id` and `expected_revision`. Returns both new revisions and a shared version ID. |
+| `delete_collection_entries` | `collection_id, expected_revision, entries[]` | Remove explicit items, variables or links in one revision. Requires deletion rights. Returns affected counts and the previous version ID. |
 | `delete_collection` | `collection_id, expected_revision` | Requires explicit deletion rights. Returns the deletion revision and recovery version ID. |
 
 | Version and transfer tool | Arguments | Result |
@@ -26,27 +28,31 @@ The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments
 | `export_collection` | `collection_id, expected_revision` | Creates a portable, filtered artifact. Returns `artifact_id, digest, format, counts, omitted_fields`. |
 | `import_collection` | `artifact_id, digest, name?` | Imports the validated artifact as a new collection with fresh IDs. Returns its ID, revision, counts and fields the user must fill. |
 
-**Common write arguments.** All writes, including export, require a fresh `operation_id` UUID chosen by the caller. They accept `dry_run` (default false). The tables omit these two common fields. The three read tools use opaque cursors. Page cursors are bound to the same profile, filter, access scope and revision. Return `next_cursor: null` at the end. A stale cursor returns `Conflict` so the agent can restart the read.
+**Common write arguments.** All writes, including export, require a fresh `operation_id` UUID chosen by the caller. The tables omit this field and `dry_run`. Both delete tools and restore preview by default. Only an explicit `dry_run: false` requests a commit for those tools. Other writes default to commit. The app enforces these defaults even if the client ignores schema defaults.
+
+**Pagination.** The four read tools use opaque cursors. Page cursors are bound to the same profile, filter, access scope and revision. Return `next_cursor: null` at the end. A stale cursor returns `Conflict` so the agent can restart the read.
 
 The four [v1 tools](agent-ipc-v1.md#public-mcp-contract) remain separate. `list_requests` enumerates requests and environments approved for use, `get_request` reads an approved execution template, `describe_method` can perform gRPC reflection and `send_request` executes a saved request. None is a prerequisite for catalog work. Neither `get_history` nor a general settings or file access tool belongs in this interface.
 
 ### Discovery and result conventions
 
 - `list_collections` returns `{capabilities, collections, next_cursor}`. Each summary is `{id, name, revision, pinned, folder_count, request_count, capabilities}`. Capability names are `create`, `outline`, `details`, `organize`, `edit`, `transfer`, `delete`, `export`, `import`, and `restore`. Report only granted, implemented capabilities. The app rechecks them at execution time.
+- `search_catalog` returns `{matches, next_cursor}`. A match contains `collection_id`, `collection_name`, `revision`, `kind`, `name` and an ordered `breadcrumb` of ancestor names. Include `item_id` for non-root nodes and the same safe routing fields as the outline for requests. Filter authorized structures before matching. Never search raw bodies, secrets or resolved values. Use literal case-insensitive matching and stable ordering by collection and tree position. A protocol filter restricts matches to requests.
 - `get_collection` returns `{collection_id, revision, capabilities, nodes, next_cursor}`. Details may also include `properties`, `variables`, `links`, `redacted_fields` and a filtered `template` on each request. Return nodes in depth-first order, including empty folders. A subtree read includes its root.
 - `list_collection_versions` returns `{versions, next_cursor}` with `{version_id, created_at_ms, reason, targets, counts}` per entry. The `targets` array is valid input for restore while those revisions remain current.
 - A mutation returns `{status, operation_id, counts, warnings}` plus the tool-specific fields above. Use `status: "preview"` for validation and `status: "committed"` for a completed change. Return `status: "unchanged"` for a no-op. A single-root change returns `collection_id` and `revision`. Multi-root changes return `targets[]` with resulting revisions. Omit `previous_version_id` when there was no previous state. Return `refs` for local references and `missing_inputs` for template names the user must supply. Optional empty lists may be omitted.
-- Report `readOnlyHint: true` only on the three reads. Treat any tool capable of removing or replacing data as potentially destructive, even when a particular call is a preview. Hints never authorize a write. A proxy must not invent initial catalog permissions from the execution allowlist.
+- Report `readOnlyHint: true` only on the four catalog reads. Treat any tool capable of removing or replacing data as potentially destructive, even when a particular call is a preview. Hints never authorize a write. A proxy must not invent initial catalog permissions from the execution allowlist.
 
 ## How an agent uses the interface
 
 | User request | Agent calls |
 | --- | --- |
 | Build Payments from this Swagger link | Read OpenAPI using the agent's own access. Call `create_collection` once with the entire tree. Report unsupported operations and missing input. |
+| Find the refund endpoint across a large workspace | Use `search_catalog` with `query: "refund"`. If matches are ambiguous, compare breadcrumbs and use IDs to select a target. |
 | Group the existing methods by resource or service | Find the collection, read its outline, then call `edit_collection` once to create folders and move existing requests by ID. |
 | Correct the body and add paging parameters | Read the authorized request details, patch its template and set ordinary variables in one edit. |
-| Move a folder to another collection | Read both revisions and call `move_items` once. Never simulate this by copying and deleting. |
-| Remove obsolete methods | Preview a batch of `delete_item` operations. Apply it only if deletion is authorized. |
+| Move a folder to another collection | Read both revisions and call `move_items_between_collections` once. Never simulate this by copying and deleting. |
+| Remove obsolete methods | Preview `delete_collection_entries` and check the affected counts. Apply only with a delete grant. |
 | Revert the last reorganization | Find its previous version and restore it using the current revision. No file export is needed. |
 | Share or import a collection | Export a filtered artifact or import a designated artifact. Keep the original collection intact. |
 
@@ -97,7 +103,7 @@ The agent can use OpenAPI tags for folders, operation names for request names an
 
 - HTTP supports [GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS](../crates/handshaker-core/src/http/mod.rs). Store the URL template and ordered query and header rows. Duplicate keys are valid. Body kinds are `none`, `json`, `text` and URL-encoded `form`. Saved rows include `enabled`, unlike the literal override rows in v1. Default to empty arrays, no body and inherited auth. Keep JSON templates as strings. Report unsupported verbs, multipart and binary payloads instead of silently changing the method or encoding.
 - gRPC accepts `address_template, service, method, body_template`, optional `metadata` and optional `tls_override`. Creating a template needs no network call. The ability to save a streaming method gives no new execution capability to v1.
-- The app assigns all UUIDs and runtime fields. Reject caller-supplied node IDs on creation, unknown properties, access flags and credentials. A matching name never overwrites an existing collection. One call carries one tree within the IPC limit. If it is too large, the agent can create an empty collection and use separate, explicitly reported batches. Never claim atomicity across those calls.
+- The app assigns all UUIDs and runtime fields. Reject caller-supplied node IDs on creation, unknown properties, access flags and credentials. A matching name never overwrites an existing collection. One call carries one tree within the IPC limit. If too large, split only when the user accepts separate commits and the agent has the necessary editing rights on the new root. With create-only access, report the limit before creating anything. Never claim atomicity across those calls.
 
 ### Organize existing requests in one edit
 
@@ -111,8 +117,8 @@ The agent can use OpenAPI tags for folders, operation names for request names an
     "operations": [
       { "op": "create_folder", "ref": "@read", "name": "Queries", "parent": null },
       { "op": "create_folder", "ref": "@write", "name": "Commands", "parent": null },
-      { "op": "move_item", "item": "00000000-0000-4000-8000-000000000011", "parent": "@read" },
-      { "op": "move_item", "item": "00000000-0000-4000-8000-000000000012", "parent": "@write" }
+      { "op": "move_items", "items": ["00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000013"], "parent": "@read" },
+      { "op": "move_items", "items": ["00000000-0000-4000-8000-000000000012"], "parent": "@write" }
     ]
   }
 }
@@ -123,13 +129,18 @@ Each `@ref` names one node created earlier in this batch. Resolve it locally and
 | Operation | Behavior |
 | --- | --- |
 | `create_folder`, `add_request` | Insert an empty folder or a complete HTTP or gRPC template. New nodes can be referenced later in the batch. |
-| `move_item`, `rename_item` | Move or reorder a folder or request within its collection, or rename it. Moving a folder moves its entire subtree. |
+| `move_items`, `rename_item` | Group IDs by destination folder, preserving input order within each kind. Detach the whole group before computing positions. Rename one folder or request by ID. |
 | `duplicate_item` | Copy a permitted subtree with fresh IDs and no send grants. Reject copying protected content the caller cannot read. |
 | `patch_request` | Change only supplied fields of the existing protocol. Preserve missing fields and immutable IDs. Validate replacement rows in order. |
 | `set_properties` | Patch the name, description, pin or default TLS setting. Clearing a description uses null. |
-| `set_variable`, `rename_variable`, `remove_variable` | Manage ordinary collection variables by key. Reject collisions, including hidden keys. Renaming reports affected placeholders without rewriting arbitrary text. |
-| `add_link`, `update_link`, `move_link`, `remove_link` | Manage named URL templates. Links have no stable ID in core, so use their index at that step of the ordered batch. |
-| `delete_item` | Remove one existing request or folder. A nonempty folder also requires `recursive: true`. Report descendant counts before applying a destructive plan. |
+| `set_variable`, `rename_variable` | Manage ordinary collection variables by key. Reject collisions, including hidden keys. Renaming reports affected placeholders without rewriting arbitrary text. |
+| `add_link`, `update_link`, `move_link` | Manage named URL templates. Links use an index at that step of the ordered batch. Reject index-based edits when the link list is filtered. |
+
+### Remove entries without giving ordinary edits delete semantics
+
+`edit_collection` rejects `delete_item`, `remove_variable` and `remove_link`. Only `delete_collection_entries` accepts those entries. Identify a request or folder by `item` UUID, a variable by `key` or a link by `index` in the original, fully visible revision. Resolve all targets before removal. Reject duplicate targets, overlaps, protected fields and filtered link lists. A nonempty folder requires `recursive: true`. Preview reports descendant counts and affected grants. The operation is atomic. Use `delete_collection` only for the root.
+
+Defaulting to preview prevents an omitted flag from deleting data. A flag is never evidence of user permission. The app rechecks the grant, revision and entire impact at commit. Edits cannot remove protected entries by replacing the parent or setting fields to null.
 
 ### Preview, commit and failure
 
@@ -148,11 +159,25 @@ Example result of the organization batch after commit.
     "@read": "00000000-0000-4000-8000-000000000021",
     "@write": "00000000-0000-4000-8000-000000000022"
   },
-  "counts": { "folders_created": 2, "items_moved": 2, "send_grants_invalidated": 0 }
+  "counts": { "folders_created": 2, "items_moved": 3, "send_grants_invalidated": 0 }
 }
 ```
 
-Return the same structured and text results as v1. Keep preview and commit responses within the frame limit before writing. Invalid batches identify the failing operation index and field path, never its sensitive value. They leave the entire tree unchanged.
+Return the same structured and text results as v1. Keep preview and commit responses within the frame limit before writing. Reject the entire batch on validation failure. For an unknown tool or malformed MCP envelope, return a JSON-RPC error. For a known tool's invalid argument or a business conflict, return `isError: true` with a single JSON text block. Keep v1's `code` and `message` and add a stable `reason`, a JSON Pointer `field_path` relative to arguments and an actionable `next_action` where appropriate. Never echo rejected values or raw parser diagnostics.
+
+Example decoded error content for a revision conflict.
+
+```json
+{
+  "code": "Conflict",
+  "reason": "stale_revision",
+  "message": "The collection changed after you read it.",
+  "field_path": "/expected_revision",
+  "next_action": "Read get_collection again and rebuild the batch against the current revision."
+}
+```
+
+Use `/operations/2/parent` for an invalid destination in the third operation. A reused operation ID with changed intent returns `operation_id_reused`. An invalid page cursor returns `stale_cursor`. For `NotAllowed`, stop and report missing access. Do not suggest retrying a denied call or rotating an ID to bypass an uncertain write.
 
 | Situation | Response |
 | --- | --- |
@@ -216,11 +241,11 @@ The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by 
 | Component | Work required |
 | --- | --- |
 | [MCP server](../crates/handshaker-mcp/src/server.rs) | Advertise typed inputs and filtered results. Route catalog calls through the shared PR3 session. No direct reads of the profile, independent authorization or execution. |
-| [Agent wire](../crates/handshaker-core/src/agent_wire.rs) | Introduce versioned call variants and `Conflict`. Current frames reject unknown variants. Negotiate v2 before sending a catalog call. A v1 session keeps the four original tools and returns `ProtocolMismatch` locally for an unsupported call. |
+| [Agent wire](../crates/handshaker-core/src/agent_wire.rs) | Introduce versioned call variants and `Conflict`. Current frames reject unknown variants. Negotiate v2 before sending a catalog call. The MCP tool list is independent of the IPC handshake. A v1 IPC session carries the original four methods. Return `ProtocolMismatch` locally for unsupported catalog calls. |
 | [App dispatch](../src-tauri/src/agent_ipc/dispatch.rs) | Check profile and object permissions. Resolve local references, validate the entire batch and calculate affected grants. Share this logic between preview and commit. |
 | [Core tree](../crates/handshaker-core/src/collections/tree.rs) | Apply ordered operations to a copy. Reuse add, rename, move, duplicate and delete. Enforce strict ID uniqueness and missing-target checks around helpers that intentionally treat duplicates or missing IDs as no-ops. |
 | [CollectionStore](../crates/handshaker-core/src/collections/store.rs) | Add create-only and revision-checked writes shared by MCP and GUI. Serialize validation, backup and commit. A stale writer gets `Conflict`. Include usage and expansion writes in synchronization without losing their updates. |
-| [Local persistence](../crates/handshaker-core/src/collections/file_store.rs) | One collection file is atomic today. The [current cross-root move](../src-tauri/src/commands/collection.rs) writes the destination first and can leave duplicate IDs. Require recoverable multi-file commits and reconcile unfinished writes before serving the profile. Do not expose `move_items` until both sides can be recovered together. |
+| [Local persistence](../crates/handshaker-core/src/collections/file_store.rs) | One collection file is atomic today. The [current cross-root move](../src-tauri/src/commands/collection.rs) writes the destination first and can leave duplicate IDs. Require recoverable multi-file commits and reconcile unfinished writes before serving the profile. Do not expose `move_items_between_collections` until both sides can be recovered together. |
 | [CatalogProvider](../src/features/catalog/CatalogProvider.tsx) | Apply committed updates to the shared tree and preserve edits in progress. Keep source attribution for future audit. |
 
 **Live updates.** Emit one `CatalogChanged { revision, changed_ids, removed_ids }` per committed batch, independently of MCP reply delivery. No request payload travels in the event. Subscribe before reading a consistent snapshot and buffer concurrent events. Fetch affected roots by ID and apply them together, preserving selection, sort, filters, focus and unsaved drafts. Ignore duplicates. On missed events, read failure, wake or reconnection, reconcile automatically using a read-only snapshot. An independent catalog revision in the presence snapshot detects a missed final change.
@@ -237,3 +262,5 @@ The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by 
 6. Interrupt backup and each write of a two-root move. After recovery there is one copy of each node. Lose the reply after a commit and check that a deliberate same-ID retry returns its original receipt.
 7. Export a collection containing synthetic secrets. Check the portable artifact and response for leaks. Import with fresh IDs. Reject tampered bytes. Compare an exact version restore with the ordinary merge behavior.
 8. Combine a failed local edit, a delayed autosave and a concurrent agent batch. The UI converges with storage without refreshing the window, losing text or reviving a deleted request.
+9. Search two authorized collections with identically named methods and a third hidden collection. Verify that paths disambiguate the first two, the hidden item is absent and only explicit visible IDs are used for edits.
+10. Check deletion in a preview and an explicit commit. Reject deletion through `edit_collection`, denial after a grant change and any attempt to remove unlisted descendants without recursive intent.

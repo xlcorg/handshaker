@@ -6,7 +6,7 @@ An agent calls four MCP tools over stdio. The `handshaker-mcp` process forwards 
 
 ## Public MCP contract
 
-`initialize`, `discover` and `tools/list` work even when Handshaker is closed. The proxy answers them locally and starts the IPC handshake in the background during MCP startup. The profile comes from `--data-dir` or the default application data directory. The open profile is the sole source of requests and environments in v1. The proxy does not support `--bundle`.
+`initialize`, `server/discover` and `tools/list` work even when Handshaker is closed. The proxy answers them locally and starts the IPC handshake in the background during MCP startup. The profile comes from `--data-dir` or the default application data directory. The open profile is the sole source of requests and environments in v1. The proxy does not support `--bundle`.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -90,7 +90,11 @@ Each call uses its snapshot through completion, including the timeout, redaction
 
 ### Connecting from MCP
 
-Start a background connection after a valid `initialize` or `discover`, or on a direct `tools/list` or first `tools/call` if the client skipped those steps. In `rmcp 3.13.0`, `discover` can be a standalone probe. A client using inline metadata can issue requests without sending `notifications/initialized`. Use the client identity from the initialization parameters or the current request's metadata. All MCP startup and discovery responses are independent of IPC availability.
+Keep MCP protocol versions separate from the local Agent IPC version. [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) supports standalone `server/discover` and direct requests. Validate the required protocol version and client capabilities in [request metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta). The [2025-11-25 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) uses `initialize`. Follow the negotiated format for discovery and responses. A live IPC connection represents profile presence only.
+
+Order `tools/list` deterministically. Keep it independent of IPC availability, active connections and previous calls. Check profile permissions at invocation. Never represent a connection as authorization. See the [catalog design review](agent-mcp-review.md) for the proposed discovery and error tests.
+
+Start a background connection after a valid `initialize` or `server/discover`, or on a direct `tools/list` or first `tools/call` if the client skipped those steps. In `rmcp 3.13.0`, `server/discover` can be a standalone probe. A client using inline metadata can issue requests without sending `notifications/initialized`. For the legacy lifecycle, read the client label from initialization. In MCP 2026-07-28, take it from the current request metadata. If omitted, use “MCP client” and a null version in the IPC hello. Never authorize by label. All MCP startup and discovery responses are independent of IPC availability.
 
 All entry points in one proxy process share a single verified connection to the selected profile. Concurrent requests join the same connection attempt. Once the app accepts `hello` and sends `welcome`, the session is connected and idle with `in_flight = 0`. Connecting requires no tool call. A real tool call can use the resulting session as soon as it is ready.
 
@@ -137,7 +141,7 @@ For a send with an explicit timeout, the proxy waits `timeout_ms + 5000` millise
 
 `code` is a stable string from the table below. `message` is human-readable. On success, the proxy passes the filtered and truncated `reply` to `CallToolResult::structured(value)`. In `rmcp 3.13.0` this places the object in `structuredContent` and its JSON representation in one text block at `content[0]`. Parsing `content[0].text` yields the same object. The proxy creates the text block at the MCP boundary. The app sends one `reply` over local IPC, subject to the 8 MiB frame limit. See [MCP structured tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content).
 
-For a tool error the proxy sets `isError:true` and returns `{code,message}` as JSON in the text content. Configuration, storage and internal failures use JSON-RPC error `-32603` with the reason in `data.code`.
+A malformed call envelope or unknown tool produces a JSON-RPC error. For a known tool, map invalid arguments to a safe `InvalidArgument` tool error. Do not forward raw deserialization messages. For a tool error the proxy sets `isError:true` and returns `{code,message}` as JSON in the text content. Configuration, storage and internal failures use JSON-RPC error `-32603` with the reason in `data.code`.
 
 | Code | Condition |
 | --- | --- |
@@ -163,7 +167,7 @@ The app records agent sends under the usual History rules with source `agent`, t
 
 ## v1 acceptance criteria
 
-1. With Handshaker closed, `initialize`, `discover` and `tools/list` return without waiting for IPC. The client sees four tools. Calling any of them returns `AppNotRunning`. Start Handshaker later and verify that the proxy connects in the background without replaying the failed call.
+1. With Handshaker closed, `initialize`, `server/discover` and `tools/list` return without waiting for IPC. The client sees four tools. Calling any of them returns `AppNotRunning`. Start Handshaker later and verify that the proxy connects in the background without replaying the failed call.
 2. Disable MCP during an accepted send. The send returns its result. The next call in the same session returns `Disabled`. Revoking an environment similarly causes the next call with that `env` to return `NotAllowed`.
 3. Save `{{missing}}` in the body and query rows. Overriding those fields allows the send to proceed. Verify that `{{name}}` and `{{$guid}}` from overrides reach the service literally in HTTP JSON and text, form and query names and values, and a gRPC JSON string field. Omitting an override still expands the saved template. `query_override:[]` clears the template's query rows. Redacted headers arrive over IPC as `***`.
 4. Drop the connection after a send begins. The proxy transmits the command exactly once and reports the unknown outcome. The public result contains no `call_id`.
@@ -173,5 +177,5 @@ The app records agent sends under the usual History rules with source `agent`, t
 8. On Windows, verify permissions on the first and subsequent pipe instances and the token file. If the owner SID differs or cannot be read, the proxy returns `Unauthorized`. The server receives no bytes of `hello`.
 9. An HTTP to HTTPS redirect on an allowed host yields `executed.tls_used:true`. If the HTTP server returns a 3xx and policy blocks a redirect to HTTPS on another host, the report retains the 3xx and `tls_used:false`.
 10. For each of the four tools, a successful result has one `type:"text"` block in `content`. Its parsed JSON equals `structuredContent`, including redaction and truncation. A client that reads only `content` receives the same result.
-11. Test `initialize`, standalone `discover` and direct `tools/list` independently. Each establishes one verified idle session before any tool call. Race discovery with initialization and the first call. Verify that the proxy shares one connection and sends only the requested call once. On stdio EOF, the session closes and background attempts stop.
+11. Test `initialize`, standalone `server/discover` and direct `tools/list` independently. Each establishes one verified idle session before any tool call. Race discovery with initialization and the first call. Verify that the proxy shares one connection and sends only the requested call once. On stdio EOF, the session closes and background attempts stop.
 12. Verify that an idle connection is visible. Short calls do not flash. Overlapping calls share one busy period. The last disconnect hides the mark. Check tooltips, accessible names and reduced motion.
