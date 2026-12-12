@@ -1,130 +1,239 @@
-# Создание коллекций через MCP
+# MCP interface for managing Handshaker collections
 
-Предложение для PR4 · 13 декабря 2026 г. · Зависит от stdio-прокси PR3 и [Agent IPC v1](agent-ipc-v1.md).
+Design for review · December 13, 2026 · [Argument schema](agent-catalog.schema.json) · [Agent IPC v1](agent-ipc-v1.md) · [Presence and future audit](agent-presence.md)
 
-Пользователь даёт агенту ссылку на Swagger и просит настроить Payments. Агент сам читает документацию, группирует методы и заполняет шаблоны. В Handshaker сразу видно, какую коллекцию он готовит. После сохранения пользователь открывает любой запрос и нажимает Send. Импорт файла, подтверждение каждой записи и обновление окна не требуются.
+A user can ask an agent to build a collection from Swagger, reorganize existing methods by domain, or prepare a change that can be undone. The unit of work is a complete change to the saved catalog. The user can immediately open the result and press Send. The agent has no need to call the service, drive the GUI or import a file to create the collection.
 
-- **Право запуска выдаёт пользователь.** Все созданные агентом запросы закрыты для MCP до явного разрешения.
-- **Начало работы и результат видны сразу.** Каждая готовая коллекция появляется отдельно, даже если агент продолжает создавать другие.
+This is a proposed interface. It does not register new tools in the running app. PR3 supplies the connection and four v1 tools. PR4 introduces the six catalog tools below. The last four contracts define how version history and file transfer fit in as their implementations become available. Publish only supported tools.
 
-## Что видит пользователь
+## Tool inventory
 
-| Момент | Заголовок окна | Панель коллекций |
+The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments` part of MCP `tools/call`. Each named definition describes one tool's input. Resolve its local references when constructing `inputSchema`. Protocol metadata belongs outside that object. A question mark below means optional.
+
+| Catalog tool | Arguments | Result |
 | --- | --- | --- |
-| Handshaker принял начало операции | Агент создаёт коллекцию | Над деревом сразу появляется строка «Payments · подготовка» с индикатором работы |
-| Агент читает Swagger и готовит шаблоны | Статус сохраняется между вызовами MCP | Строка остаётся видимой. Её нельзя открыть, запустить или включить в MCP |
-| Приложение проверяет и сохраняет дерево | Агент сохраняет коллекцию | «Payments · сохранение» |
-| Сохранение завершено | Если другой работы нет, агент подключён | Строку сменяет обычная коллекция с папками и запросами. Краткое сообщение «Payments создана · 24 запроса · агенту пока нельзя запускать запросы» |
-| Ошибка или отмена до записи | Учитывается оставшаяся работа | Временная строка исчезает. Пользователь видит причину, частичной коллекции нет |
+| `list_collections` | `cursor?` | Profile capabilities and visible collections with ID, name, revision, counts, pinned state and effective capabilities. Includes empty collections. |
+| `get_collection` | `collection_id, view?, item_id?, cursor?` | Ordered tree or subtree, stable IDs, collection revision and effective permissions. Defaults to `outline`. |
+| `create_collection` | `collection` | Creates one complete tree, including an empty one. Returns the collection ID, revision and counts. |
+| `edit_collection` | `collection_id, expected_revision, operations[]` | Applies one ordered batch to one tree. Returns the new revision, generated IDs by reference, counts and the previous version ID. |
+| `move_items` | `source, destination, item_ids[], parent, position?` | Transfers subtrees between two collections while preserving IDs. Both endpoints provide `collection_id` and `expected_revision`. Returns both new revisions and a shared version ID. |
+| `delete_collection` | `collection_id, expected_revision` | Requires explicit deletion rights. Returns the deletion revision and recovery version ID. |
 
-Индикатор показывает текущую фазу работы. Процент выполнения неизвестен. При нескольких операциях заголовок показывает число создаваемых коллекций, а панель — отдельную строку для каждой. Быстрая операция может уместиться между двумя кадрами отрисовки. Сообщение о результате остаётся видимым и в этом случае.
+| Version and transfer tool | Arguments | Result |
+| --- | --- | --- |
+| `list_collection_versions` | `collection_id?, cursor?` | Authorized version metadata, including recoverable deleted collections. Each entry has a version ID, time, reason, affected IDs, counts and current target revisions. |
+| `restore_collection_version` | `version_id, targets[]` | Restores the exact authorized set of collections at their expected revisions. Returns the new revisions and a version ID for undoing the restore. |
+| `export_collection` | `collection_id, expected_revision` | Creates a portable, filtered artifact. Returns `artifact_id, digest, format, counts, omitted_fields`. |
+| `import_collection` | `artifact_id, digest, name?` | Imports the validated artifact as a new collection with fresh IDs. Returns its ID, revision, counts and fields the user must fill. |
 
-Сохранить фокус, черновик, выделение, прокрутку, раскрытые узлы, фильтр и сортировку пользователя. Новую коллекцию добавить в обычное место по правилам сортировки. Если фильтр, прокрутка или свёрнутая панель скрывают результат, сообщение с именем и числом запросов всё равно видно. Действие «Показать» только переводит к коллекции, данные уже загружены. Статус доступен для экранного диктора. Строки интерфейса живут в `src/lib/messages.ts`.
+**Common write arguments.** All writes, including export, require a fresh `operation_id` UUID chosen by the caller. They accept `dry_run` (default false). The tables omit these two common fields. The three read tools use opaque cursors. Page cursors are bound to the same profile, filter, access scope and revision. Return `next_cursor: null` at the end. A stale cursor returns `Conflict` so the agent can restart the read.
 
-## Права в открытом профиле
+The four [v1 tools](agent-ipc-v1.md#public-mcp-contract) remain separate. `list_requests` enumerates requests and environments approved for use, `get_request` reads an approved execution template, `describe_method` can perform gRPC reflection and `send_request` executes a saved request. None is a prerequisite for catalog work. Neither `get_history` nor a general settings or file access tool belongs in this interface.
 
-В Settings → MCP добавить отдельный переключатель «Разрешить агентам создавать коллекции». По умолчанию `allow_collection_creation = false`, в том числе для старых конфигов. Подсказка объясняет, что пользователь сможет запускать новые запросы вручную и отдельно решать, какие из них разрешить агентам. Настройка действует на весь профиль.
+### Discovery and result conventions
 
-| Действие | Решение приложения |
+- `list_collections` returns `{capabilities, collections, next_cursor}`. Each summary is `{id, name, revision, pinned, folder_count, request_count, capabilities}`. Capability names are `create`, `outline`, `details`, `organize`, `edit`, `transfer`, `delete`, `export`, `import`, and `restore`. Report only granted, implemented capabilities. The app rechecks them at execution time.
+- `get_collection` returns `{collection_id, revision, capabilities, nodes, next_cursor}`. Details may also include `properties`, `variables`, `links`, `redacted_fields` and a filtered `template` on each request. Return nodes in depth-first order, including empty folders. A subtree read includes its root.
+- `list_collection_versions` returns `{versions, next_cursor}` with `{version_id, created_at_ms, reason, targets, counts}` per entry. The `targets` array is valid input for restore while those revisions remain current.
+- A mutation returns `{status, operation_id, counts, warnings}` plus the tool-specific fields above. Use `status: "preview"` for validation and `status: "committed"` for a completed change. Return `status: "unchanged"` for a no-op. A single-root change returns `collection_id` and `revision`. Multi-root changes return `targets[]` with resulting revisions. Omit `previous_version_id` when there was no previous state. Return `refs` for local references and `missing_inputs` for template names the user must supply. Optional empty lists may be omitted.
+- Report `readOnlyHint: true` only on the three reads. Treat any tool capable of removing or replacing data as potentially destructive, even when a particular call is a preview. Hints never authorize a write. A proxy must not invent initial catalog permissions from the execution allowlist.
+
+## How an agent uses the interface
+
+| User request | Agent calls |
 | --- | --- |
-| Начать или сохранить коллекцию | Требуются `enabled` и `allow_collection_creation`. Пустые списки разрешённых запросов и окружений допустимы |
-| Открыть или запустить сохранённый запрос вручную | Действуют обычные правила GUI. Send не меняет настройки MCP |
-| Вызвать `list_requests` | Новые запросы отсутствуют, пока пользователь их не разрешит |
-| Вызвать `get_request`, `describe_method` или `send_request` по известному UUID | При включённом MCP и отсутствии разрешения вернуть `NotAllowed` до reflection, OAuth, обращения к сервису и записи истории |
-| Разрешить агенту один запрос | Пользователь выбирает его в Handshaker. Следующий вызов видит сохранённое разрешение. Для отправки дополнительно требуется разрешённое окружение |
-| Разрешить группу или выбрать все | Записать только UUID запросов, показанных в группе на момент действия. Будущие дополнения не наследуют разрешение |
+| Build Payments from this Swagger link | Read OpenAPI using the agent's own access. Call `create_collection` once with the entire tree. Report unsupported operations and missing input. |
+| Group the existing methods by resource or service | Find the collection, read its outline, then call `edit_collection` once to create folders and move existing requests by ID. |
+| Correct the body and add paging parameters | Read the authorized request details, patch its template and set ordinary variables in one edit. |
+| Move a folder to another collection | Read both revisions and call `move_items` once. Never simulate this by copying and deleting. |
+| Remove obsolete methods | Preview a batch of `delete_item` operations. Apply it only if deletion is authorized. |
+| Revert the last reorganization | Find its previous version and restore it using the current revision. No file export is needed. |
+| Share or import a collection | Export a filtered artifact or import a designated artifact. Keep the original collection intact. |
 
-Приложение генерирует новые UUID для коллекции, папок и запросов. При записи проверяет уникальность во всём профиле и исключает даже оставшиеся в конфиге UUID удалённых запросов. Входная схема отклоняет переданные агентом ID узлов, флаги разрешений и неизвестные поля. У агента нет инструмента выдачи разрешений. Создание не меняет `allowed_request_ids`, `allowed_env_ids`, активное окружение или настройки MCP. Правила одинаковы для автора, другой сессии и нового подключения после перезапуска.
+### Discover the structure without sending anything
 
-Сохранение создаёт новое дерево целиком. При совпадении имени обе коллекции сохраняют собственные UUID. В PR4 нет изменения существующих коллекций, запросов и переменных. Иначе агент мог бы подменить адрес или переменную в уже разрешённом запросе и воспользоваться старым разрешением.
+`list_collections` reports global capabilities even when the list is empty. It lists only accessible roots. `get_collection` returns a revision and ordered nodes with `id, parent_id, position, type, name`. For requests the outline includes the protocol, HTTP method and safe route template, or gRPC service and method. It excludes credentials, resolved values, query strings, headers and bodies. Folder membership and order must survive pagination. IDs disambiguate identical display names.
 
-## Контракт агента
+Use `view: "details"` for permitted template fields, collection properties, links, variable names and editable nonsecret values. Address a single request or folder with `item_id`. Return protected fields as paths in `redacted_fields` and omit their values. Omitted fields survive an edit. Reject attempts to overwrite hidden data with redaction markers or replace a partially hidden array. Structure-only access is sufficient for grouping. The app never resolves variables, performs reflection or sends traffic to produce this view.
 
-Handshaker узнаёт о задаче с первого вызова MCP. Поэтому инструкция прокси требует вызвать `begin_collection` **до разбора Swagger**, как только пользователь поручил создать коллекцию. До этого момента приложение не знает, что происходит во внешнем клиенте. Если точное имя ещё неизвестно, в интерфейсе используется «Новая коллекция». При переходе к сохранению показывать имя из переданного дерева.
-
-| Инструмент | Аргументы | Результат |
-| --- | --- | --- |
-| `begin_collection` | `{name?}` | Приложение создаёт временную операцию, публикует состояние работы и возвращает `{creation_id}` |
-| `create_collection` | `{creation_id, collection}` | Приложение проверяет и сохраняет всё дерево одной записью. Возвращает `{collection_id, name, folder_count, request_count}` |
-| `cancel_collection` | `{creation_id}` | Возвращает `{"cancelled":true}`, если подготовка отменена до записи. Агент вызывает инструмент, если документация недоступна или пользователь отменил задачу |
-
-Один `create_collection` передаёт все методы коллекции. Сотня методов не требует сотни вызовов. Для нескольких коллекций агент начинает и завершает отдельную операцию на каждую. Ему не нужно получать список чужих коллекций, секреты или путь к локальным файлам.
-
-Пример аргументов `create_collection` после подготовки Payments.
+### Create a complete tree
 
 ```json
 {
-  "creation_id": "00000000-0000-4000-8000-000000000001",
-  "collection": {
-    "name": "Payments",
-    "variables": { "baseUrl": "https://api.example.test", "paymentId": "42" },
-    "items": [
-      {
-        "type": "folder",
-        "name": "Payments",
-        "items": [
-          {
-            "type": "request",
-            "name": "Получить платёж",
-            "protocol": "http",
-            "method": "GET",
-            "url_template": "{{baseUrl}}/payments/{{paymentId}}",
-            "query": [],
-            "headers": [],
-            "body": { "kind": "none" }
-          }
-        ]
-      }
+  "name": "create_collection",
+  "arguments": {
+    "operation_id": "00000000-0000-4000-8000-000000000001",
+    "collection": {
+      "name": "Payments",
+      "variables": {
+        "payments_base_url": "https://api.example.test",
+        "payment_id": "42"
+      },
+      "items": [
+        {
+          "type": "folder",
+          "name": "Payments",
+          "items": [
+            {
+              "type": "request",
+              "name": "Get payment",
+              "protocol": "http",
+              "method": "GET",
+              "url_template": "{{payments_base_url}}/payments/{{payment_id}}",
+              "query": [],
+              "headers": [],
+              "body": { "kind": "none" },
+              "auth_mode": "inherit"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+The agent can use OpenAPI tags for folders, operation names for request names and parameter examples for templates. Resolve references in the specification outside Handshaker. If the agent cannot access the document, it must report that limitation. The MCP server does not fetch arbitrary URLs. Save literal templates. Prefer service-specific variable names because environment values override collection values. Report missing credentials or examples without inventing values.
+
+- HTTP supports [GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS](../crates/handshaker-core/src/http/mod.rs). Store the URL template and ordered query and header rows. Duplicate keys are valid. Body kinds are `none`, `json`, `text` and URL-encoded `form`. Saved rows include `enabled`, unlike the literal override rows in v1. Default to empty arrays, no body and inherited auth. Keep JSON templates as strings. Report unsupported verbs, multipart and binary payloads instead of silently changing the method or encoding.
+- gRPC accepts `address_template, service, method, body_template`, optional `metadata` and optional `tls_override`. Creating a template needs no network call. The ability to save a streaming method gives no new execution capability to v1.
+- The app assigns all UUIDs and runtime fields. Reject caller-supplied node IDs on creation, unknown properties, access flags and credentials. A matching name never overwrites an existing collection. One call carries one tree within the IPC limit. If it is too large, the agent can create an empty collection and use separate, explicitly reported batches. Never claim atomicity across those calls.
+
+### Organize existing requests in one edit
+
+```json
+{
+  "name": "edit_collection",
+  "arguments": {
+    "operation_id": "00000000-0000-4000-8000-000000000002",
+    "collection_id": "00000000-0000-4000-8000-000000000010",
+    "expected_revision": "r17",
+    "operations": [
+      { "op": "create_folder", "ref": "@read", "name": "Queries", "parent": null },
+      { "op": "create_folder", "ref": "@write", "name": "Commands", "parent": null },
+      { "op": "move_item", "item": "00000000-0000-4000-8000-000000000011", "parent": "@read" },
+      { "op": "move_item", "item": "00000000-0000-4000-8000-000000000012", "parent": "@write" }
     ]
   }
 }
 ```
 
-- Входной тип коллекции содержит имя, необязательные описание и строковые переменные, дерево папок и запросов. Приложение задаёт время создания, счётчики использования и состояние UI.
-- HTTP принимает методы, поддержанные [ядром](../crates/handshaker-core/src/http/mod.rs), шаблон URL, строки query и заголовков `{key,value,enabled}`, тела `none`, `json`, `text` и `form`. Для gRPC поля шаблона — `address_template`, `service`, `method`, `metadata`, `body_template`. Переменные сохраняются буквально до запуска.
-- Агент группирует операции по тегам, превращает параметры пути в переменные и заполняет примеры тел. О неподдерживаемых методах или форматах он сообщает пользователю. Учётные данные задаёт пользователь в приложении. На старте авторизация коллекции выключена, проверка TLS включена.
-- Проверка структуры локальная. Handshaker не загружает Swagger и не выполняет пробный вызов, reflection, OAuth или разрешение переменных. Весь кадр должен укладываться в лимит IPC 8 MiB. При превышении вернуть `FrameTooLarge`, без частичной записи. Прокси завершает оставшуюся подготовку через `cancel_collection`.
+Each `@ref` names one node created earlier in this batch. Resolve it locally and return the assigned UUID on commit. Reject duplicate and forward references. `parent: null` means root. A parent must be a folder in the target collection. A zero-based position refers to the destination after detaching the source. Omission appends within the item's group. Respect the GUI's folders-first ordering. Reject cycles and overlapping source subtrees. A move preserves UUID, descendants, request template, usage and history associations.
 
-## Жизненный цикл и фиксация
-
-1. Временная операция принадлежит сессии, `creation_id` выдаёт приложение. Она хранится в памяти отдельно от каталога. Чужой ID не даёт доступа к операции. Подготовка между вызовами не занимает слот выполняемого RPC. На сессию допускается до четырёх подготовок одновременно, как и активных вызовов v1. При превышении вернуть `Busy`.
-2. Повторно проверить право создания при сохранении. Выключение MCP или отзыв права во время подготовки завершает её. Если права изменились вне интерфейса, повторная проверка на вызове обязательна. При выключенном MCP вернуть `Disabled`, при отозванном праве — `NotAllowed`. Отмена, закрытие сессии и истечение срока подготовки убирают временную строку. Предлагаемый срок — пять минут с начала подготовки, по верхней границе времени операции v1. Транспортный ping его не продлевает. Если подготовка заняла больше времени, агент запрашивает новый `creation_id` перед сохранением готового дерева.
-3. Валидировать дерево до записи. На ошибке вернуть `InvalidArgument` с путём к полю без его значения. У операции может быть только один владелец записи. Переход из подготовки в сохранение, отмена и отзыв права упорядочены приложением. Если приложение приняло отмену до начала записи, оно отбрасывает дерево. После начала атомарной записи `cancel_collection` возвращает `{"cancelled":false}`. Приложение доводит запись до результата даже при разрыве связи.
-4. Добавить в [CollectionStore](../crates/handshaker-core/src/collections/store.rs) операцию создания с проверкой отсутствия ID под блокировкой записи. В [FileCollectionStore](../crates/handshaker-core/src/collections/file_store.rs) использовать существующую атомарную запись файла и обновлять зеркало в памяти после её успеха. На ошибке диска вернуть `Storage` и убрать индикацию работы.
-5. После фиксации опубликовать изменение каталога независимо от доставки ответа MCP. Закрыть временную операцию. Для чужого, завершённого или неизвестного `creation_id` вернуть `NotFound`. Повтор не создаёт вторую коллекцию. Если ответ потерян, прокси сообщает о неизвестном исходе и не повторяет запись автоматически. Сбой доставки события GUI не превращает успех записи в ошибку создания.
-
-## Синхронизация с интерфейсом
-
-В [AgentHub](../src-tauri/src/agent_ipc/mod.rs) добавить в снимок присутствия список операций подготовки и сохранения. Хранить его на уровне приложения, чтобы начатая запись оставалась видимой даже при закрытии сессии. Каждая содержит только `creation_id`, отображаемое имя и фазу. Использовать существующий `AgentPresenceChanged` и его ревизию. Одного `in_flight` недостаточно, между вызовами MCP он равен нулю. Заголовок и панель читают общее состояние. Завершение одной операции не сбрасывает остальные.
-
-Tauri публикует во все окна профиля событие `CollectionCreationFinished` с `creation_id` и одним из исходов.
-
-| Исход | Что получает UI |
+| Operation | Behavior |
 | --- | --- |
-| `created` | `collection_id`, `revision` каталога после записи |
-| `cancelled` | Причина завершения подготовки |
-| `failed` | Код ошибки для локального сообщения |
+| `create_folder`, `add_request` | Insert an empty folder or a complete HTTP or gRPC template. New nodes can be referenced later in the batch. |
+| `move_item`, `rename_item` | Move or reorder a folder or request within its collection, or rename it. Moving a folder moves its entire subtree. |
+| `duplicate_item` | Copy a permitted subtree with fresh IDs and no send grants. Reject copying protected content the caller cannot read. |
+| `patch_request` | Change only supplied fields of the existing protocol. Preserve missing fields and immutable IDs. Validate replacement rows in order. |
+| `set_properties` | Patch the name, description, pin or default TLS setting. Clearing a description uses null. |
+| `set_variable`, `rename_variable`, `remove_variable` | Manage ordinary collection variables by key. Reject collisions, including hidden keys. Renaming reports affected placeholders without rewriting arbitrary text. |
+| `add_link`, `update_link`, `move_link`, `remove_link` | Manage named URL templates. Links have no stable ID in core, so use their index at that step of the ordered batch. |
+| `delete_item` | Remove one existing request or folder. A nonempty folder also requires `recursive: true`. Report descendant counts before applying a destructive plan. |
 
-Публиковать исход перед удалением операции из снимка. Не передавать тела, заголовки и значения переменных. Ревизия каталога растёт при фиксации каждой новой коллекции агента в пределах процесса. Включить её в снимок присутствия для обнаружения пропусков. Ревизии присутствия и каталога сравниваются только внутри своего потока.
+### Preview, commit and failure
 
-[CatalogProvider](../src/features/catalog/CatalogProvider.tsx) остаётся единственным источником дерева для боковой панели, поиска, сохранения и Settings → MCP.
+A dry run checks the same grants, revisions, references, types and impact as a write. Return `status: "preview"`, counts of affected objects, unresolved input names, affected send grants and warnings. A preview consumes no operation ID, creates no permanent IDs, backups or artifacts, and changes no revision. The caller can resubmit the same arguments with `dry_run: false`. Repeat all checks at commit time. Preview confers no rights.
 
-- Подписаться через `src/ipc/events.ts` до первого чтения. Получить согласованный снимок каталога с ревизией через `src/ipc/client.ts`. Во время загрузки накапливать события, затем применить более новые. Снимок данных и его ревизия должны соответствовать одной точке во времени.
-- В обычном случае сразу получить только созданную коллекцию через `collectionGet` и добавить по UUID в текущее дерево. Пока данные загружаются, оставить строку «Синхронизация». Заменить её готовой коллекцией за одно обновление. При ошибке или отмене убрать строку сразу. Обрабатывать `created` и без временной строки. Если операция пропала из снимка раньше события, сравнить ревизию каталога и при необходимости сверить данные. Старый снимок не должен возвращать завершённую операцию.
-- События и ответы на чтение могут прийти в разном порядке. Не продвигать применённую ревизию через пропуск, пока недостающие изменения не получены или дерево не сверено со снимком. Дубликаты игнорировать. При пропуске ревизии, восстановлении подписки, возврате окна из сна или ошибке чтения автоматически сверить каталог со снимком. Повторять чтение с задержкой при временной ошибке, показывая состояние синхронизации. Не требовать обновления, открытия настроек или смены фокуса. Если коллекцию уже удалили, не восстанавливать её из старого события.
-- В [useCatalogTree](../src/features/catalog/useCatalogTree.ts) обычный `reload()` может создать «My Collection» и заменить дерево целиком. Для внешних событий нужен путь чтения без записи. Запоздалый снимок не должен стирать новые узлы. Текущий `optimistic` при ошибке восстанавливает всё дерево из старого снимка. Откат должен затрагивать только изменённые этой правкой узлы. При конфликте сверить затронутые UUID после завершения локальной записи. Открытые буферы редактирования не перезаполнять.
-- После изменения Tauri DTO и событий перегенерировать `src/ipc/bindings.ts`. Панель MCP берёт новые строки из общего дерева с выключенными флажками, без вызова `mcpConfigSet`.
+Example result of the organization batch after commit.
 
-## Совместимость с PR3
+```json
+{
+  "status": "committed",
+  "operation_id": "00000000-0000-4000-8000-000000000002",
+  "collection_id": "00000000-0000-4000-8000-000000000010",
+  "revision": "r18",
+  "previous_version_id": "00000000-0000-4000-8000-000000000020",
+  "refs": {
+    "@read": "00000000-0000-4000-8000-000000000021",
+    "@write": "00000000-0000-4000-8000-000000000022"
+  },
+  "counts": { "folders_created": 2, "items_moved": 2, "send_grants_invalidated": 0 }
+}
+```
 
-Четыре инструмента v1 и их права остаются прежними. Текущий [формат кадров](../crates/handshaker-core/src/agent_wire.rs) строгий. Неизвестный метод в старом приложении может закрыть соединение. Для PR4 предлагается согласовать версию 2 через существующий `hello.protocol`. Новое приложение принимает также v1 с прежним набором методов. Новый прокси при явном `ProtocolMismatch` на рукопожатии может открыть v1-сессию для прежних инструментов. При попытке создания через v1 возвращает понятный `ProtocolMismatch` до передачи команды. Повтора отправленного `call` нет. Согласование версии само по себе не даёт прав.
+Return the same structured and text results as v1. Keep preview and commit responses within the frame limit before writing. Invalid batches identify the failing operation index and field path, never its sensitive value. They leave the entire tree unchanged.
 
-## Приёмка
+| Situation | Response |
+| --- | --- |
+| Disabled MCP or missing permission | `Disabled` or `NotAllowed`. Do not reveal inaccessible objects. |
+| Missing visible node, invalid parent, duplicate reference, cycle or unknown field | `NotFound` or `InvalidArgument` |
+| Stale revision, cursor, operation ID reused with different arguments, or changed import artifact | `Conflict`. Read the current state before replanning. |
+| Old app or oversized input | `ProtocolMismatch` or `FrameTooLarge` before dispatch. The limit is 8 MiB for the complete IPC frame. |
+| Snapshot or storage failure | JSON-RPC `-32603` with `data.code: "Storage"`. No write proceeds without its required backup. |
+| Cancellation or lost reply | Before commit, stop without publishing a change. Once commit starts, finish it or recover it. `ConnectionLost` means the outcome may be unknown. Never replay a write automatically. |
 
-1. Начать подготовку с пустыми списками доступа. Задержать разбор Swagger между вызовами. Сразу видны бейдж и строка, даже когда `in_flight = 0`. На диске и в списке разрешений ещё нет коллекции.
-2. Создать две коллекции и завершить их в обратном порядке. Первая готовая сразу видна, вторая сохраняет индикатор. В уже открытых поиске и настройках новые запросы появляются автоматически. Нет перезагрузки окна, переноса фокуса и дубликатов.
-3. До создания нажать «Выбрать все» и разрешить окружение. После создания вызвать новый запрос по известному UUID из исходной и второй сессий, затем после перезапуска. При каждой попытке через MCP получить `NotAllowed`. Счётчики HTTP, gRPC, OAuth, reflection и история не меняются. Ручной Send работает и не выдаёт доступ агенту.
-4. Разрешить один запрос через GUI. С тем же подключением и разрешённым окружением проходит только он. Отозвать разрешение и убедиться, что следующий вызов отклонён. Попытки указать существующий UUID, изменить разрешения или перезаписать одноимённую коллекцию не затрагивают исходные данные.
-5. Совместить создание с вводом текста в другой вкладке, медленным первым снимком и неудачным локальным переименованием. Повторить и пропустить событие, восстановить подписку. Итоговое дерево совпадает с хранилищем, введённый текст и новая коллекция сохранены.
-6. Проверить отказ в записи, превышение размера кадра, невалидный шаблон, отзыв права, отмену, истечение срока и обрыв до фиксации. Нет зависших строк и частичных данных. При обрыве после фиксации одна готовая коллекция видна без ответа MCP.
-7. Проверить пары старого и нового приложения и прокси. В режиме v1 работают прежние инструменты. Попытка создать коллекцию не обрывает параллельную отправку.
+A write carries a stable, random `operation_id` distinct from the session's IPC frame ID. The app records an outcome with the profile, operation ID and request digest. A deliberate identical retry under current authorization returns the prior receipt without a second write, backup or event. Check the receipt before comparing revisions. If the outcome cannot be established during recovery, report uncertainty and reconcile the catalog before any new attempt. A new operation ID represents new intent. A recovery check must not use an expired receipt to silently repeat a change.
+
+## Permission boundaries
+
+All permissions belong to the open profile and are granted by the user in Handshaker. The app checks them for each call and again under the write lock. A client name, a known UUID, a prior creation or a successful preview never grants access. New catalog permissions default to off, including on upgrade. Existing v1 execution rights do not give catalog access.
+
+| Permission | Scope |
+| --- | --- |
+| Create | Create new roots from complete trees. The user can separately choose which management rights apply to new roots. A create-only caller gets a receipt even when it cannot read the result later. Never include send or delete by default. |
+| Read structure | Enumerate selected collections and read their outlines. Include empty folders and requests that cannot be sent through MCP. |
+| Read details | Inspect permitted, filtered templates and settings. Protected values remain hidden. |
+| Organize | Create folders, rename and reorder items, and move subtrees within the collection. Requires structure access. |
+| Edit | Add, duplicate or patch requests, manage properties, links and nonsecret variables. Requires the relevant read access. A cross-collection move requires explicit transfer and edit rights on both roots. Transfer is a relocation with preserved identity. It cannot replace a target or discard the source item. |
+| Delete | Separately authorize removal of requests, folders, links, variables or a whole collection. Check every affected descendant. Require the same deletion grant for any implicit loss through replacement, import or restore. |
+| Export, import, restore | Separate grants for each operation. Export cannot disclose more than the permitted view. Import also requires create. Restore requires rights to every target and delete if it would remove data. |
+| Execute | Keep the v1 user-selected request and environment grants separate. Manual Send never grants MCP access. |
+
+The **Organize** permission alone covers the user's request to group existing methods by service, HTTP resource or another visible property. It needs no body access, delete grant or network execution. Reordering and renaming leave send grants intact. No generic replace-tree operation may bypass a denied action.
+
+### Collection settings and secrets
+
+Use the fields exposed in [Collection Overview](../src/features/catalog/overview/CollectionOverview.tsx). Keep global [Settings](../src/features/settings/SettingsDialog.tsx), access control, active environment, history controls, network defaults, application preferences and arbitrary filesystem paths outside the tool surface.
+
+- Ordinary collection variables may be created and edited. Preserve literal `{{name}}` references. A protected value can be represented by a missing-input name for the user to fill. The current maps store plain strings. Treat legacy values as protected until the user marks them shareable. Protect variables used by credentials, including indirect references. Keep environment writes separate because an environment can affect other collections.
+- Never let an agent supply, retrieve or change private keys, API tokens, client secrets, credential-bearing headers or arbitrary OS environment bindings. The current [auth model](../crates/handshaker-core/src/auth/mod.rs) can read OS environment variables by name. A tool must not allow the agent to choose one. Keep secret assignment and OAuth endpoint changes under user control. No secret values in errors, version metadata or audit events.
+- Allow HTTP `auth_mode` values `inherit` and `off` for permitted templates. Preserve existing protected auth when omitted. New gRPC requests inherit the collection default. Keep certificate verification on. Reject attempts to weaken an existing security policy, including changes through dependent variables, URLs, links, import and moves. A change that would redirect existing credentials to a new destination requires the user to rebind them in the GUI.
+- Reuse these checks across create, edit, copy, transfer and import. An agent cannot replace protected content simply by changing its representation. Editing arbitrary application data cannot reliably distinguish a pasted secret from an ordinary string. Keep credential fields out of the schema, restrict writable values to user-designated nonsecret data and fail closed for protected fields.
+
+### Execution grants follow the approved request
+
+The current [MCP configuration](../crates/handshaker-core/src/mcp.rs) stores allowed request UUIDs. A UUID alone becomes insufficient once agents can change a saved target. Bind each approval to the collection UUID, request UUID and a server-generated execution revision. Store that revision alongside the request in the same write as its template. It is distinct from a collection's edit revision.
+
+- A new, copied, imported or restored request starts with a fresh execution revision and no grant. Changing a template, destination or auth rotates the affected revision. Changing shared variables, TLS or auth rotates the revisions of affected requests. When dependencies are uncertain, invalidate the whole affected collection. Moving across roots also changes the resolution context.
+- Check the grant against the same immutable snapshot used by `list_requests`, `get_request`, `describe_method` and `send_request` before reflection, OAuth or sending. An earlier grant cannot authorize a modified request. Select all captures only the IDs and revisions visible at that action.
+- Migrate existing grants against the current saved templates before enabling catalog writes. If a grant cannot be bound unambiguously, require explicit reapproval. An unrelated [settings save](../src/features/mcp/McpConfigProvider.tsx) must never silently renew a stale grant.
+
+## Saving a previous version is automatic
+
+The agent does not need to remember to export before editing. After validation and revision checks, Handshaker stores a private pre-change version of every affected root before the first persisted change. This applies to edits, moves, deletes and restores. A new root has no previous version. A no-op or preview produces none. Keep snapshots outside the live collections directory. Protect them like profile data. Return only an opaque version ID and metadata to MCP.
+
+A version has an exact target set, schema version, checksum and source revisions. For a cross-collection move both roots belong to one version. Restore them together. For a deleted root, keep a tombstone revision so an explicit restore can detect a conflicting recreation. Verify current permissions for the historical scope, create a backup of the current state, restore the approved structure with fresh revisions, and never resurrect execution grants. Only the app can resolve protected credential material. A restore that would change a protected binding requires user action.
+
+The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by ID and may leave newly added items in place. It cannot undo a reorganization. The [native bundle](../crates/handshaker-core/src/bundle.rs) also contains unfiltered collection fields. Keep the portable transfer path distinct from private recovery.
+
+- Export produces a versioned, filtered artifact in app-managed storage. Do not return the raw bundle. Exclude secrets, protected values, environment data, permissions, history, runtime IDs and usage data. Identify omitted paths so the user can complete the setup.
+- Import accepts a designated artifact handle and digest in the same profile. A matching export or an app-approved file handoff supplies this pair. The agent cannot choose a local path. Validate the exact bytes, version, size, structure and access policy. Reject foreign handles, paths and unknown versions. Generate fresh IDs and preserve the original. Updating an existing collection uses explicit operations against its current revision.
+- The four version and transfer tools can ship later. Automatic backup, safe recovery and no partial writes are requirements for editing existing data. Until a capability is implemented, omit it from discovery.
+
+## Implementation boundaries
+
+| Component | Work required |
+| --- | --- |
+| [MCP server](../crates/handshaker-mcp/src/server.rs) | Advertise typed inputs and filtered results. Route catalog calls through the shared PR3 session. No direct reads of the profile, independent authorization or execution. |
+| [Agent wire](../crates/handshaker-core/src/agent_wire.rs) | Introduce versioned call variants and `Conflict`. Current frames reject unknown variants. Negotiate v2 before sending a catalog call. A v1 session keeps the four original tools and returns `ProtocolMismatch` locally for an unsupported call. |
+| [App dispatch](../src-tauri/src/agent_ipc/dispatch.rs) | Check profile and object permissions. Resolve local references, validate the entire batch and calculate affected grants. Share this logic between preview and commit. |
+| [Core tree](../crates/handshaker-core/src/collections/tree.rs) | Apply ordered operations to a copy. Reuse add, rename, move, duplicate and delete. Enforce strict ID uniqueness and missing-target checks around helpers that intentionally treat duplicates or missing IDs as no-ops. |
+| [CollectionStore](../crates/handshaker-core/src/collections/store.rs) | Add create-only and revision-checked writes shared by MCP and GUI. Serialize validation, backup and commit. A stale writer gets `Conflict`. Include usage and expansion writes in synchronization without losing their updates. |
+| [Local persistence](../crates/handshaker-core/src/collections/file_store.rs) | One collection file is atomic today. The [current cross-root move](../src-tauri/src/commands/collection.rs) writes the destination first and can leave duplicate IDs. Require recoverable multi-file commits and reconcile unfinished writes before serving the profile. Do not expose `move_items` until both sides can be recovered together. |
+| [CatalogProvider](../src/features/catalog/CatalogProvider.tsx) | Apply committed updates to the shared tree and preserve edits in progress. Keep source attribution for future audit. |
+
+**Live updates.** Emit one `CatalogChanged { revision, changed_ids, removed_ids }` per committed batch, independently of MCP reply delivery. No request payload travels in the event. Subscribe before reading a consistent snapshot and buffer concurrent events. Fetch affected roots by ID and apply them together, preserving selection, sort, filters, focus and unsaved drafts. Ignore duplicates. On missed events, read failure, wake or reconnection, reconcile automatically using a read-only snapshot. An independent catalog revision in the presence snapshot detects a missed final change.
+
+[The current optimistic rollback](../src/features/catalog/useCatalogTree.ts) can replace the whole tree. Limit rollback to the local edit. Guard [delayed autosaves](../src/features/catalog/useAutosaveDraft.ts) and full collection upserts with the same revision checks as MCP. Deleting an open request must detach the draft without losing text or recreating the deleted item. Do not silently retarget a dirty draft after a cross-collection move. Regenerate Tauri bindings when the DTOs change.
+
+## Acceptance cases
+
+1. Create 100 requests in one call with both execution allowlists empty. Verify one complete tree, no service traffic, immediate UI refresh and no ability to send, including from a second session or after restart.
+2. Organize the same 100 requests into five new folders in one edit using only structure and organization rights. Preserve request UUIDs, templates, counters and existing send approvals. Verify an invalid final move leaves the original tree untouched.
+3. Check nested moves, ordering, duplicate names, repeated query keys, empty folders, missing parents, forward references, cycles, duplicate operation IDs, conflicting revisions and overlapping transfers. A copied subtree has fresh IDs throughout.
+4. Refuse direct and indirect deletion without a delete grant. Verify a nonempty folder requires explicit recursion. After deletion, recover the original tree without re-enabling grants.
+5. Try adding an ordinary variable, patching a protected value, changing an approved URL and moving an approved request into another auth context. Require a new send approval whenever execution semantics change.
+6. Interrupt backup and each write of a two-root move. After recovery there is one copy of each node. Lose the reply after a commit and check that a deliberate same-ID retry returns its original receipt.
+7. Export a collection containing synthetic secrets. Check the portable artifact and response for leaks. Import with fresh IDs. Reject tampered bytes. Compare an exact version restore with the ordinary merge behavior.
+8. Combine a failed local edit, a delayed autosave and a concurrent agent batch. The UI converges with storage without refreshing the window, losing text or reviving a deleted request.

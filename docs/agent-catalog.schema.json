@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Handshaker catalog tool calls",
+  "description": "Proposed MCP tools/call name and arguments only. Protocol metadata is outside this schema. Each tool advertises its own arguments object as inputSchema.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "list_collections"}, "arguments": {"$ref": "#/$defs/list_collections"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "get_collection"}, "arguments": {"$ref": "#/$defs/get_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "create_collection"}, "arguments": {"$ref": "#/$defs/create_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "edit_collection"}, "arguments": {"$ref": "#/$defs/edit_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "move_items"}, "arguments": {"$ref": "#/$defs/move_items"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "delete_collection"}, "arguments": {"$ref": "#/$defs/delete_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "export_collection"}, "arguments": {"$ref": "#/$defs/export_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "import_collection"}, "arguments": {"$ref": "#/$defs/import_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "list_collection_versions"},
+        "arguments": {"$ref": "#/$defs/list_collection_versions"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "restore_collection_version"},
+        "arguments": {"$ref": "#/$defs/restore_collection_version"}
+      }
+    }
+  ],
+  "$defs": {
+    "list_collections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"cursor": {"type": "string", "minLength": 1, "pattern": "\\S"}}
+    },
+    "get_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collection_id"],
+      "properties": {
+        "collection_id": {"$ref": "#/$defs/uuid"},
+        "view": {"enum": ["outline", "details"]},
+        "item_id": {"$ref": "#/$defs/uuid"},
+        "cursor": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      }
+    },
+    "create_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "collection": {"$ref": "#/$defs/collection"}
+      }
+    },
+    "edit_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision", "operations"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "collection_id": {"$ref": "#/$defs/uuid"},
+        "expected_revision": {"$ref": "#/$defs/revision"},
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}, "minItems": 1}
+      }
+    },
+    "move_items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "source", "destination", "item_ids", "parent"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "source": {"$ref": "#/$defs/revisionCheck"},
+        "destination": {"$ref": "#/$defs/revisionCheck"},
+        "item_ids": {"type": "array", "items": {"$ref": "#/$defs/uuid"}, "minItems": 1, "uniqueItems": true},
+        "parent": {"oneOf": [{"$ref": "#/$defs/uuid"}, {"type": "null"}]},
+        "position": {"type": "integer", "minimum": 0}
+      }
+    },
+    "delete_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "collection_id": {"$ref": "#/$defs/uuid"},
+        "expected_revision": {"$ref": "#/$defs/revision"}
+      }
+    },
+    "export_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "collection_id": {"$ref": "#/$defs/uuid"},
+        "expected_revision": {"$ref": "#/$defs/revision"}
+      }
+    },
+    "import_collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "artifact_id", "digest"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "artifact_id": {"$ref": "#/$defs/uuid"},
+        "digest": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "name": {"$ref": "#/$defs/name"}
+      }
+    },
+    "list_collection_versions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection_id": {"$ref": "#/$defs/uuid"},
+        "cursor": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      }
+    },
+    "restore_collection_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "version_id", "targets"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/uuid"},
+        "dry_run": {"type": "boolean"},
+        "version_id": {"$ref": "#/$defs/uuid"},
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/revisionCheck"}, "minItems": 1}
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+    },
+    "name": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "revision": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "localRef": {"type": "string", "pattern": "^@[A-Za-z][A-Za-z0-9_-]*$"},
+    "node": {"oneOf": [{"$ref": "#/$defs/uuid"}, {"$ref": "#/$defs/localRef"}]},
+    "parent": {"oneOf": [{"$ref": "#/$defs/node"}, {"type": "null"}]},
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "enabled"],
+        "properties": {
+          "key": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "value": {"type": "string"},
+          "enabled": {"type": "boolean"}
+        }
+      }
+    },
+    "body": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {"kind": {"const": "none"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {"kind": {"enum": ["text", "json"]}, "text": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "fields"],
+          "properties": {"kind": {"const": "form"}, "fields": {"$ref": "#/$defs/rows"}}
+        }
+      ]
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "url": {"type": "string", "minLength": 1, "pattern": "\\S"}}
+    },
+    "http": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "protocol", "method", "url_template"],
+      "properties": {
+        "type": {"const": "request"},
+        "name": {"$ref": "#/$defs/name"},
+        "protocol": {"const": "http"},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]},
+        "url_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "headers": {"$ref": "#/$defs/rows"},
+        "query": {"$ref": "#/$defs/rows"},
+        "body": {"$ref": "#/$defs/body"},
+        "auth_mode": {"enum": ["inherit", "off"]}
+      }
+    },
+    "grpc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "protocol", "address_template", "service", "method", "body_template"],
+      "properties": {
+        "type": {"const": "request"},
+        "name": {"$ref": "#/$defs/name"},
+        "protocol": {"const": "grpc"},
+        "address_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "service": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "metadata": {"$ref": "#/$defs/rows"},
+        "body_template": {"type": "string"},
+        "tls_override": {"type": ["boolean", "null"]}
+      }
+    },
+    "request": {"oneOf": [{"$ref": "#/$defs/http"}, {"$ref": "#/$defs/grpc"}]},
+    "folder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "items"],
+      "properties": {
+        "type": {"const": "folder"},
+        "name": {"$ref": "#/$defs/name"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      }
+    },
+    "item": {"oneOf": [{"$ref": "#/$defs/folder"}, {"$ref": "#/$defs/request"}]},
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "items"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "description": {"type": "string"},
+        "pinned": {"type": "boolean"},
+        "default_tls": {"type": "boolean"},
+        "variables": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"type": "string"}
+        },
+        "links": {"type": "array", "items": {"$ref": "#/$defs/link"}},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      }
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "patch"],
+          "properties": {
+            "op": {"const": "set_properties"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {"$ref": "#/$defs/name"},
+                "description": {"type": ["string", "null"]},
+                "pinned": {"type": "boolean"},
+                "default_tls": {"type": "boolean"}
+              },
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "ref", "name", "parent"],
+          "properties": {
+            "op": {"const": "create_folder"},
+            "ref": {"$ref": "#/$defs/localRef"},
+            "name": {"$ref": "#/$defs/name"},
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "request", "parent"],
+          "properties": {
+            "op": {"const": "add_request"},
+            "ref": {"$ref": "#/$defs/localRef"},
+            "request": {"$ref": "#/$defs/request"},
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "name"],
+          "properties": {
+            "op": {"const": "rename_item"},
+            "item": {"$ref": "#/$defs/node"},
+            "name": {"$ref": "#/$defs/name"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "parent"],
+          "properties": {
+            "op": {"const": "move_item"},
+            "item": {"$ref": "#/$defs/node"},
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item"],
+          "properties": {
+            "op": {"const": "duplicate_item"},
+            "item": {"$ref": "#/$defs/node"},
+            "ref": {"$ref": "#/$defs/localRef"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "protocol", "patch"],
+          "properties": {
+            "op": {"const": "patch_request"},
+            "item": {"$ref": "#/$defs/node"},
+            "protocol": {"const": "http"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]},
+                "url_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "headers": {"$ref": "#/$defs/rows"},
+                "query": {"$ref": "#/$defs/rows"},
+                "body": {"$ref": "#/$defs/body"},
+                "auth_mode": {"enum": ["inherit", "off"]}
+              },
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "protocol", "patch"],
+          "properties": {
+            "op": {"const": "patch_request"},
+            "item": {"$ref": "#/$defs/node"},
+            "protocol": {"const": "grpc"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "service": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "metadata": {"$ref": "#/$defs/rows"},
+                "body_template": {"type": "string"},
+                "tls_override": {"type": ["boolean", "null"]}
+              },
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "value"],
+          "properties": {
+            "op": {"const": "set_variable"},
+            "key": {"$ref": "#/$defs/name"},
+            "value": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "new_key"],
+          "properties": {
+            "op": {"const": "rename_variable"},
+            "key": {"$ref": "#/$defs/name"},
+            "new_key": {"$ref": "#/$defs/name"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key"],
+          "properties": {"op": {"const": "remove_variable"}, "key": {"$ref": "#/$defs/name"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "link"],
+          "properties": {
+            "op": {"const": "add_link"},
+            "link": {"$ref": "#/$defs/link"},
+            "position": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index", "link"],
+          "properties": {
+            "op": {"const": "update_link"},
+            "index": {"type": "integer", "minimum": 0},
+            "link": {"$ref": "#/$defs/link"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index", "position"],
+          "properties": {
+            "op": {"const": "move_link"},
+            "index": {"type": "integer", "minimum": 0},
+            "position": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index"],
+          "properties": {"op": {"const": "remove_link"}, "index": {"type": "integer", "minimum": 0}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item"],
+          "properties": {
+            "op": {"const": "delete_item"},
+            "item": {"$ref": "#/$defs/uuid"},
+            "recursive": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "revisionCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collection_id", "expected_revision"],
+      "properties": {"collection_id": {"$ref": "#/$defs/uuid"}, "expected_revision": {"$ref": "#/$defs/revision"}}
+    }
+  }
+}
