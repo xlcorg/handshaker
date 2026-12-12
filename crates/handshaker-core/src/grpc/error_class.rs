@@ -14,7 +14,8 @@ pub enum ConnectKind {
 /// Order matters: more specific patterns first.
 pub fn classify_connect_error(message: &str) -> ConnectKind {
     let m = message.to_lowercase();
-    if m.contains("connection refused") || m.contains("econnrefused") || m.contains("refused") {
+    // Windows localizes the text for WSAECONNREFUSED. Rust keeps its numeric code.
+    if m.contains("refused") || m.contains("(os error 10061)") {
         ConnectKind::Refused
     } else if m.contains("certificate")
         || m.contains("tls")
@@ -44,6 +45,11 @@ mod tests {
             classify_connect_error("tcp connect error: Connection refused (os error 10061)"),
             ConnectKind::Refused
         );
+        assert_eq!(
+            classify_connect_error("tcp connect error: Сервер отверг подключение (os error 10061)"),
+            ConnectKind::Refused
+        );
+        assert_eq!(classify_connect_error("tcp connect error on port 10061"), ConnectKind::Other);
         assert_eq!(classify_connect_error("the certificate is not trusted"), ConnectKind::Tls);
         assert_eq!(classify_connect_error("TLS handshake failed"), ConnectKind::Tls);
         assert_eq!(classify_connect_error("dns error: failed to lookup address"), ConnectKind::Dns);

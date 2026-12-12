@@ -134,10 +134,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn data_base() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        return std::env::var_os("APPDATA")
+        std::env::var_os("APPDATA")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"));
+            .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"))
     }
     #[cfg(target_os = "macos")]
     {
