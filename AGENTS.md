@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Documentation language
+
+Write all repository documentation in English, including guides, context maps, architecture decisions, plans, specs, and archived material. Write PR titles and descriptions in English. Preserve exact identifiers, paths, quoted UI strings, and test data. Use Russian when speaking with the project owner.
+
 ## Project Structure & Module Organization
 
 Handshaker is a desktop gRPC client built with Tauri 2, React, TypeScript, and Rust.

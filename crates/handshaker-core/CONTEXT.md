@@ -1,161 +1,231 @@
 # gRPC Core
 
-OS-независимое ядро Handshaker: контракт метода (reflection), вызов (invoke),
-библиотека коллекций, окружения, auth и резолв `{{var}}`-шаблонов. Ядро не знает
-про Tauri/specta и про UI.
+Handshaker's platform-independent core handles method contracts (reflection),
+invocation, collections, environments, auth, and `{{var}}` template resolution.
+It has no dependencies on Tauri, Specta, or the UI.
 
 ## Language
 
-### Резолв запроса
+### Request resolution
 
-**Резолв-пайплайн (resolve pipeline)**:
-Единственное преобразование «сохранённый запрос или черновик + коллекция +
-активное окружение → effective request». Живёт в ядре; никакая другая поверхность
-не повторяет его шаги.
-_Avoid_: «фронтовый резолв», sendStep-резолв (исторический TS-двойник, удалён)
+**Resolve pipeline**
 
-**Effective request**:
-Полностью разрешённый, готовый к отправке запрос: target (адрес+TLS), тело,
-metadata, материализованный auth-заголовок. Результат резолв-пайплайна.
-_Avoid_: resolved request, InvokeRequest (историческая проводная форма, удалена)
+Core turns a saved request or draft, a collection, and the active environment
+into an effective request. Every caller uses this single implementation.
 
-**Resolve failure**:
-Типизированный отказ резолва: полный (дедуплицированный, в порядке встречи)
-список неразрешённых переменных плюс цепочка цикла, если он есть. Не «первая
-ошибка», а весь диагноз разом.
-_Avoid_: UnresolvedVariable (одиночная ошибка старого строгого резолва)
+_Avoid_ “frontend resolution” and “sendStep resolution”. The duplicate TypeScript
+implementation has been removed.
 
-**Dynamic var (билтин)**:
-`{{$guid}}`-подобная переменная, генерируемая в момент Send (per-occurrence).
-Резолв-пайплайн её не считает неразрешённой — она остаётся литералом до фазы
-экспансии билтинов. Пользовательская переменная того же имени побеждает.
-Экспансия применяется только к пользовательским шаблонным полям (body, значения
-metadata); материализованный auth-заголовок — факт, не шаблон, и не экспандится.
-_Avoid_: unresolved var (это другой bucket)
+**Effective request**
 
-### Коллекции
+The fully resolved request, ready to send. The resolve pipeline produces the
+target (address and TLS), body, metadata, and materialized auth header.
 
-**Collection link (ссылка коллекции)**:
-Именованный внешний URL, принадлежащий коллекции, — быстрый переход к
-инструментам сервиса, который коллекция представляет (Grafana, логи, дока).
-URL — `{{var}}`-шаблон, резолвится против активного окружения; с неразрешёнными
-переменными переход заблокирован (ссылка помечена, показан отсутствующий ключ).
-Открывается **эффективный URL**: результат резолва, при отсутствии префикса
-`scheme://` дополненный схемой `https://`; хранится ввод как есть. Ссылка с
-пустым URL не показывается как переход (видна только в редактировании, помечена).
-Порядок ссылок — пользовательский (задаётся при редактировании), не порядок
-создания. Носитель — только коллекция; папки и запросы ссылок не имеют.
-_Avoid_: service explorer (рабочее название фичи, не термин модели);
-service link (носитель — Collection, а не gRPC-сервис из reflection)
+_Avoid_ “resolved request” and InvokeRequest, the former wire type.
+
+**Resolve failure**
+
+A typed failure that lists all unresolved variables in order of first
+occurrence, with duplicates removed. If resolution encounters a cycle, the
+failure also includes the cycle path.
+
+_Avoid_ UnresolvedVariable, the single error returned by the old strict resolver.
+
+**Dynamic var (builtin)**
+
+Send generates a value for each occurrence of a variable such as `{{$guid}}`.
+The resolve pipeline leaves the literal in place until builtin expansion
+and excludes it from unresolved variables. A user variable with the same
+name takes precedence.
+
+Expansion applies only to user templates in the body and metadata values.
+The materialized auth header already contains its final value and bypasses
+expansion.
+
+_Avoid_ classifying a dynamic var as an unresolved variable.
+
+### Collections
+
+**Collection link**
+
+A named external URL for a service resource such as Grafana, logs, or
+documentation. Only collections own links. Folders and requests have none.
+The user sets the display order when editing links, independently of the order
+in which they were created.
+
+The app stores the URL exactly as entered. It resolves the `{{var}}` template
+against the active environment and opens the **effective URL**, adding
+`https://` if the result lacks a `scheme://` prefix. If a variable is unresolved,
+the UI marks the link, shows the missing key, and blocks navigation. A link
+with an empty URL appears only in the editor, where the UI flags it.
+
+_Avoid_ “service explorer”, the feature's working name, and “service link”,
+which suggests ownership by a gRPC service discovered through reflection.
 
 ### Auth
 
-**Auth pick (выбор auth)**:
-Чистый синхронный выбор выигрывающего auth-конфига: ближайший активный
-не-`None` по цепочке request → collection, с env-гейтом (конфиг, чей список
-окружений не содержит активное, пропускается как отсутствующий). Правило живёт
-в ядре ровно один раз; UI спрашивает его через IPC, а не повторяет.
-_Avoid_: pickEffectiveAuth (удалённое TS-зеркало)
+**Auth pick**
 
-**Auth materialization (материализация auth)**:
-Превращение выбранного конфига в конкретный заголовок: EnvVar — чтение OS-энва;
-OAuth2 — `{{var}}`-резолв полей конфига и получение токена через token source.
-Асинхронна (в отличие от pick).
-_Avoid_: resolve_auth (старое одношаговое имя, объединявшее pick и materialize)
+A pure, synchronous choice of auth configuration. Core checks the request,
+then the collection, and takes the first active configuration other than
+`None`. An environment restriction excludes a configuration whose list omits
+the active environment. Core owns this rule and the UI queries it through IPC.
 
-**Token source**:
-Шов получения OAuth2-токена по уже разрешённому конфигу. Два адаптера: боевой
-провайдер с токен-кэшем и тестовый фейк (oauth-сценарии резолва тестируются без
-сети).
-_Avoid_: token provider (имя конкретного боевого адаптера, не шва)
+_Avoid_ pickEffectiveAuth, the removed TypeScript implementation.
 
-### Отправка
+**Auth materialization**
 
-**Send (спайн отправки)**:
-Единственная точка «запрос/черновик + коллекция + окружение → выполненный вызов +
-send report»: резолв-пайплайн → экспансия билтинов → инъекция материализованного
-auth-заголовка → активация через contract cache → invoke. На UNAUTHENTICATED с
-OAuth2 Send удаляет токен из кэша, получает новый и повторяет unary-вызов один раз
-с тем же телом и остальными метаданными. Если повторный вызов тоже вернул
-UNAUTHENTICATED, Send снова инвалидирует токен и возвращает этот статус. Отмена и
-таймаут — не часть Send, а забота вызывающего слоя.
-_Avoid_: оркестрация в IPC-команде (командный слой — адаптер над Send, не дом спайна)
+The asynchronous step that turns the chosen configuration into a header.
+EnvVar reads an OS environment variable. OAuth2 resolves `{{var}}` templates
+in the configuration fields and obtains a token from the token source.
 
-### Вызов
+_Avoid_ resolve_auth, the old name that combined auth pick and materialization.
 
-**Call options**:
-Пер-вызовные опции invoke (timeout, лимит размера сообщения, …), путешествующие
-от UI до транспорта одним растущим значением, а не позиционными параметрами.
-Ключ отмены (request id) — не call option: у него свой жизненный цикл.
-_Avoid_: перечисление опций россыпью в сигнатурах
+**Token source**
 
-**Method kind (вид метода)**:
-Четырёхзначная классификация метода по флагам дескриптора `client_streaming` /
-`server_streaming`: `unary` / `server` / `client` / `bidi` (= Unary / Server streaming /
-Client streaming / Bidirectional streaming RPC у grpc.io). Источник истины — загруженный
-контракт. Выполненный вызов запоминает вид, с которым он прошёл; на сохранённом запросе вид
-не хранится. Core отказывает вызову, чей путь (unary / stream с выбранным видом) не совпадает
-с видом метода, до того как что-либо уйдёт на провод.
-_Avoid_: method type / RPC type / call type / тип метода (путается с типами сообщений),
-streaming flag, stream kind (не покрывает unary)
+The interface for obtaining an OAuth2 token from a resolved configuration.
+The production provider caches tokens. A test fake lets resolution tests
+exercise OAuth2 without network access.
 
-**Stream call (стриминговый вызов)**:
-Один вызов стримингового метода (server / client / bidi) от Send до stream end.
-Отличается от unary тем, что inbound messages приходят по одному и вызов живёт,
-пока сервер не завершит его или пользователь не отменит.
-_Avoid_: «стрим-запрос», streaming request (запрос — это то, что отправили; вызов — вся сессия)
+_Avoid_ “token provider” for this interface. That term names the production
+adapter.
 
-**Inbound message / Outbound message**:
-Одно proto-сообщение, полученное от сервера / отправленное серверу в рамках
-stream call. Термин совпадает с proto (`stream <Message>`) и с Contract-табом.
-_Avoid_: frame (HTTP/2-термин: один message может занимать несколько кадров), chunk
+### Sending
 
-**Open (открытие)**:
-Клиентское действие, начинающее stream call: resolve → auth → activate, initial metadata
-ушли на провод, ни одного outbound message. У client-streaming и bidi это отдельный шаг,
-за которым следуют отправки сообщений и half-close; у unary и server-streaming Send =
-Open + единственный outbound message + half-close одним шагом.
-_Avoid_: Invoke (Postman-термин), «подключиться» (activate — только часть Open)
+**Send**
 
-**Half-close**:
-Момент, когда клиент закончил отправку outbound messages; сервер может продолжать
-отвечать. У unary и server-streaming наступает сразу после единственного outbound message.
-_Avoid_: «закрыть стрим» (это отмена, а не half-close)
+The single entry point that takes a saved request or draft, a collection,
+and an environment, executes the call, and returns a send report. Send runs
+the resolve pipeline, expands builtins, injects the materialized auth header,
+activates the target through the contract cache, and invokes the method.
 
-**Stream end**:
-Завершение stream call сервером: финальный gRPC status + trailing metadata. До него
-у вызова есть только initial metadata (headers) и накопленные inbound messages.
-_Avoid_: «последний фрейм», EOF
+If an OAuth2 call returns UNAUTHENTICATED, Send evicts the cached token,
+fetches a fresh one, and retries the unary call once with the same body and
+other metadata. If the retry also returns UNAUTHENTICATED, Send invalidates
+the token again and returns that status. The caller handles cancellation
+and timeouts.
 
-**Cancel (отмена)**:
-Клиент прерывает stream call до stream end. Полученные inbound messages сохраняются;
-серверного статуса нет — это клиентское терминальное состояние, а не stream end.
-_Avoid_: «закрыть стрим», «CANCELLED-статус» (это gRPC-код от сервера, при отмене его нет)
+_Avoid_ coordinating the send pipeline in an IPC command. Commands adapt Send
+to the IPC layer.
 
-**Stream start**:
-Момент, когда сервер принял stream call: initial metadata (headers) получены. Граница
-дедлайна и первое событие вызова. У client-streaming и bidi наступает поздно — после
-half-close или вместе с первым inbound message — и не гейтит отправку outbound messages.
-_Avoid_: «подключились» (это activate), «первое сообщение» (headers приходят раньше него)
+### Invocation
 
-**Stream store**:
-Владелец всех сообщений одного stream call (inbound и outbound) в сыром закодированном
-виде на стороне core; живёт, пока на вызов ссылается хотя бы один шаг — черновик или
-снапшот истории. Единственный источник для раскрытия тела сообщения, сборки файла и
-истории; UI держит только мета и превью.
-_Avoid_: buffer, cache (не выселяется и не лимитируется), «лог сообщений»
+**Call options**
 
-**MCP config**:
-Файл `mcp_config.json` рядом с остальными сторами, тот же `Envelope`. Граница
-доступа агента: `enabled` по умолчанию выключен, списки разрешённых запросов и
-окружений пустые. Окружение на диске ключуется именем, поэтому allowlist хранит
-стабильный UUID v5 этого имени (`environment_id`) и не меняет
-`environments.json`. Сервер MCP файл только читает.
-_Avoid_: запись конфига из процесса MCP; ad-hoc target/method
+A single extensible value carries per-call settings such as the timeout and
+message size limit from the UI to the transport. The cancellation key
+(request ID) has its own lifecycle and travels separately.
 
-**Assemble (сборка файла)**:
-Конкатенация значения одного bytes-поля всех inbound messages одного stream call в
-порядке получения. Источник — Stream store; доступна только в терминальном состоянии
-(stream end или cancel). Сообщения без этого поля пропускаются.
-_Avoid_: download (файл не скачивается — он уже получен), export (это Save messages),
-«склеить чанки»
+_Avoid_ passing each option as a separate positional argument.
+
+**Method kind**
+
+The loaded contract determines the method kind from the descriptor flags
+`client_streaming` and `server_streaming`. The four kinds are `unary`, `server`,
+`client`, and `bidi`. They correspond to unary, server streaming, client
+streaming, and bidirectional streaming RPCs on grpc.io.
+
+An executed call records the kind it used. A saved request omits it.
+Core rejects a unary or streaming invocation whose selected kind disagrees
+with the method before transmitting anything.
+
+_Avoid_ “method type”, “RPC type”, and “call type”, which can be confused with
+message types. Also avoid “streaming flag” and “stream kind”, which fail to
+cover all four kinds.
+
+**Stream call**
+
+One invocation of a streaming method (server, client, or bidi), from Send
+until stream end or cancellation. Inbound messages arrive one at a time.
+The call stays open until the server ends it or the user cancels it.
+
+_Avoid_ “streaming request”. A request is what the client sends. The call
+covers the entire session.
+
+**Inbound message / Outbound message**
+
+An inbound message is one protobuf message the client receives from the server
+during a stream call. An outbound message is one the client sends to the
+server. These terms match protobuf (`stream <Message>`) and the Contract tab.
+
+_Avoid_ “chunk” and “frame”. One message can span multiple HTTP/2 frames.
+
+**Open**
+
+The client action that starts a stream call. The client resolves the request,
+applies auth, activates the target, and sends initial metadata. It has yet
+to send an outbound message.
+
+For client streaming and bidi, Open is a separate step followed by message
+sends and a half-close. For unary and server streaming, Send combines Open,
+one outbound message, and a half-close in one step.
+
+_Avoid_ “Invoke” (Postman's term) and “connect”. Activation is only part of Open.
+
+**Half-close**
+
+The point when the client finishes sending outbound messages. The server can
+continue responding. Unary and server streaming calls half-close immediately
+after the single outbound message.
+
+_Avoid_ “close the stream”, which implies cancellation.
+
+**Stream end**
+
+The server completes a stream call by returning the final gRPC status and
+trailing metadata. Until then the client has only the initial metadata
+(headers) and the inbound messages received so far.
+
+_Avoid_ “last frame” and EOF.
+
+**Cancel**
+
+The client stops a stream call before stream end and keeps the inbound
+messages it has received. This is a client-side terminal state with no
+server status.
+
+_Avoid_ “close the stream” and “CANCELLED status”. CANCELLED is a status
+code returned by the server.
+
+**Stream start**
+
+The client receives initial metadata (headers) confirming that the server
+accepted the stream call. This is the first call event and the deadline
+boundary. For client streaming and bidi, it can arrive late, after half-close
+or alongside the first inbound message. The client can send outbound
+messages before stream start.
+
+_Avoid_ “connected”, which describes activation, and “first message”, which
+follows the headers.
+
+**Stream store**
+
+Core owns the raw encoded copies of all inbound and outbound messages for
+one stream call. The store lives as long as at least one step refers to the
+call, whether through a draft or a history snapshot. It supplies the full
+message bodies, file assembly, and history. The UI retains only metadata and
+previews.
+
+_Avoid_ “buffer”, “cache”, and “message log”. The store has no size cap or
+eviction policy.
+
+**MCP config**
+
+The `mcp_config.json` file sits alongside the other stores and uses the same
+`Envelope`. It controls agent access. By default, `enabled` is false and both
+the request and environment allowlists are empty. Environments on disk use
+names as keys, so the allowlist stores a stable UUID v5 derived from each
+name (`environment_id`) and leaves `environments.json` unchanged.
+The MCP server has read-only access to the config.
+
+_Avoid_ writing the config from the MCP process or accepting ad hoc targets
+and methods.
+
+**Assemble**
+
+Concatenate the values of one bytes field across all inbound messages of a
+stream call in arrival order. Assembly reads the stream store, skips messages
+that lack the field, and becomes available only after stream end or cancellation.
+
+_Avoid_ “download” (the data has already arrived), “export” (Save messages),
+and “join chunks”.

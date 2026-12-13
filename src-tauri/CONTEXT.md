@@ -1,33 +1,41 @@
 # IPC
 
-Tauri-слой Handshaker: `#[tauri::command]`-команды, specta-биндинги, `AppState`
-со сторами. Оборачивает ядро; ядро specta-free, поэтому проводные типы — это
-`*Ipc`-зеркала в `src-tauri/src/ipc/`.
+Handshaker's Tauri layer provides `#[tauri::command]` handlers, Specta bindings,
+and the stores in `AppState`. It wraps core, which has no Specta dependency.
+The `*Ipc` types in `src-tauri/src/ipc/` mirror core types on the wire.
 
 ## Language
 
-**Send**:
-Единственная команда отправки запроса (`grpc_send`): принимает сырой черновик +
-send ctx, читает коллекцию/окружение из сторов и гоняет **core-Send** (весь
-спайн живёт в ядре) под cancel/timeout, маппя отчёт и ошибки в проводную форму.
-Фронт шлёт шаблоны, не разрешённые значения.
-_Avoid_: grpc_invoke_oneshot (прежняя команда, принимавшая пред-разрешённый запрос);
-оркестрация спайна в команде (дом спайна — core-Send)
+**Send**
 
-**Send ctx**:
-Ссылки на контекст резолва — `{collection_id?, env_name?}`. Именно ссылки:
-коллекцию и окружение команда читает из своих сторов сама; фронт не собирает и
-не пересылает их содержимое.
-_Avoid_: оверлеи переменных (роль VarsResolveCtxIpc для редакторов, не для Send)
+The single gRPC send command, `grpc_send`, accepts a raw draft and a send ctx.
+It reads the collection and environment from the stores, runs **Send** in core
+with cancellation and timeout handling, and converts the report and errors
+to wire types. The frontend sends templates. Core resolves them.
 
-**Effective-auth запрос**:
-Мелкая команда-вопрос «какой auth действует для этого черновика в этом ctx» —
-ей UI (Auth-таб, снапшот истории) отвечает, не держа собственной копии правила
-auth pick.
-_Avoid_: дублирование env-гейта на фронте
+_Avoid_ the former grpc_invoke_oneshot command, which took a pre-resolved request.
+Keep the send pipeline in core.
 
-**Send report**:
-Ответ команды Send: invoke-outcome плюс факты, которые пайплайн реально
-использовал — `auth_used` (выигравший конфиг в шаблонной форме) и `tls_used`.
-Снапшот истории записывает эти факты, а не спрашивает `auth_effective` второй раз.
-_Avoid_: возврат материализованного заголовка (секреты не гуляют через IPC)
+**Send ctx**
+
+The references `{collection_id?, env_name?}` identify the resolution context.
+The command loads the collection and environment from its own stores, so the
+frontend only needs to pass the references.
+
+_Avoid_ variable overlays in Send. Editors use VarsResolveCtxIpc for overlays.
+
+**Effective-auth query**
+
+A small command that tells the UI which auth configuration applies to a draft
+in a given context. The Auth tab and history snapshot can use the same auth pick
+rule in core.
+
+_Avoid_ duplicating the environment check in the frontend.
+
+**Send report**
+
+Send returns the invoke outcome and the facts the pipeline used. These include
+`auth_used` (the chosen configuration in template form) and `tls_used`.
+The history snapshot records these facts without querying `auth_effective` again.
+
+_Avoid_ returning the materialized auth header. Secrets must stay out of IPC.
