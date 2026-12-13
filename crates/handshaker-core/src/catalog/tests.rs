@@ -1,0 +1,484 @@
+use super::*;
+use crate::{
+    collections::{CollectionId, FileCollectionStore},
+    mcp::{load_mcp_config, store_mcp_config},
+};
+use tempfile::{tempdir, TempDir};
+struct Lab {
+    dir: TempDir,
+    store: FileCollectionStore,
+}
+impl Lab {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        let store = FileCollectionStore::load(dir.path().join("collections")).unwrap();
+        let mut cfg = McpConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.catalog.create = true;
+        cfg.catalog.new_roots = RIGHTS.iter().map(|s| s.to_string()).collect();
+        store_mcp_config(dir.path(), &cfg).unwrap();
+        Self { dir, store }
+    }
+    fn call(&self, tool: &str, args: Value) -> Result<Value> {
+        execute(
+            self.dir.path(),
+            &self.store,
+            self.cfg(),
+            tool,
+            &args,
+            &|| false,
+        )
+        .map(|o| o.reply)
+    }
+    fn cfg(&self) -> McpConfig {
+        load_mcp_config(self.dir.path()).unwrap()
+    }
+    fn configure(&self, f: impl FnOnce(&mut McpConfig)) {
+        let mut cfg = self.cfg();
+        f(&mut cfg);
+        store_mcp_config(self.dir.path(), &cfg).unwrap();
+    }
+    fn create(&self, name: &str, n: usize) -> Value {
+        let items:Vec<_>=(0..n).map(|i|json!({"type":"request","name":format!("Get {i}"),"protocol":"http","method":"GET","url_template":"https://example.test/items/{{id}}","query":[{"key":"q","value":"1","enabled":true},{"key":"q","value":"2","enabled":true}]})).collect();
+        self.call(
+            "create_collection",
+            json!({"operation_id":Uuid::new_v4(),"collection":{"name":name,"items":items}}),
+        )
+        .unwrap()
+    }
+    fn get(&self, root: &Value) -> Value {
+        self.call(
+            "get_collection",
+            json!({"collection_id":root["collection_id"],"view":"details"}),
+        )
+        .unwrap()
+    }
+    fn edit(&self, root: &Value, ops: Value) -> Result<Value> {
+        self.call("edit_collection",json!({"operation_id":Uuid::new_v4(),"collection_id":root["collection_id"],"expected_revision":root["revision"],"operations":ops}))
+    }
+    fn allow(&self, request: Uuid) {
+        self.configure(|cfg| {
+            cfg.allowed_request_ids.insert(request);
+            cfg.approvals = Some(storage::execution_keys(&self.store.catalog_snapshot()));
+        });
+    }
+}
+#[test]
+fn organize_one_hundred_without_reading_bodies_or_granting_execution() {
+    let lab = Lab::new();
+    let root = lab.create("Payments", 100);
+    assert_eq!(root["counts"]["requests_created"], 100);
+    assert_eq!(root["missing_inputs"], json!(["id"]));
+    assert!(lab.cfg().allowed_request_ids.is_empty());
+    let cid = id(&root["collection_id"]).unwrap();
+    let prior = lab.get(&root);
+    let req = id(&prior["nodes"][0]["id"]).unwrap();
+    assert_eq!(prior["nodes"][0]["template"]["query"][1]["value"], "2");
+    lab.allow(req);
+    lab.configure(|cfg| {
+        cfg.catalog
+            .roots
+            .insert(cid, ["outline".into(), "organize".into()].into());
+    });
+    let outline = lab
+        .call("get_collection", json!({"collection_id":cid}))
+        .unwrap();
+    assert!(outline["nodes"][0].get("template").is_none());
+    let mut ops = vec![];
+    for (n, items) in outline["nodes"].as_array().unwrap().chunks(20).enumerate() {
+        let key = format!("@f{n}");
+        ops.push(json!({"op":"create_folder","ref":key,"name":"Group","parent":null}));
+        ops.push(json!({"op":"move_items","items":items.iter().map(|i|&i["id"]).collect::<Vec<_>>(),"parent":key}));
+    }
+    let mut bad = ops.clone();
+    bad.push(json!({"op":"move_items","items":["@f0"],"parent":"@f0"}));
+    assert_eq!(
+        lab.edit(&root, json!(bad))
+            .unwrap_err()
+            .field_path
+            .as_deref(),
+        Some("/operations/10/parent")
+    );
+    assert_eq!(lab.store.list()[0].items.len(), 100);
+    let result = lab.edit(&root, json!(ops)).unwrap();
+    assert_eq!(result["counts"]["items_moved"], 100);
+    assert_eq!(lab.store.list()[0].items.len(), 5);
+    assert!(lab.cfg().allowed_request_ids.contains(&req));
+    let version = result["previous_version_id"].as_str().unwrap();
+    assert!(lab
+        .dir
+        .path()
+        .join(format!("agent-catalog/versions/{version}.json"))
+        .is_file());
+    assert_eq!(
+        lab.edit(&root, json!([{"op":"rename_item","item":req,"name":"x"}]))
+            .unwrap_err()
+            .code,
+        Code::Conflict
+    );
+}
+#[test]
+fn permissions_defaults_previews_and_receipts_survive_restart() {
+    let mut lab = Lab::new();
+    lab.configure(|cfg| cfg.catalog.new_roots.clear());
+    let mut args =
+        json!({"operation_id":Uuid::new_v4(),"dry_run":true,"collection":{"name":"A","items":[]}});
+    assert_eq!(
+        lab.call("create_collection", args.clone()).unwrap()["status"],
+        "preview"
+    );
+    assert!(lab.store.list().is_empty());
+    assert!(!lab.dir.path().join("agent-catalog").exists());
+    args["dry_run"] = json!(false);
+    let result = lab.call("create_collection", args.clone()).unwrap();
+    lab.store = FileCollectionStore::load(lab.dir.path().join("collections")).unwrap();
+    assert_eq!(lab.call("create_collection", args.clone()).unwrap(), result);
+    assert_eq!(lab.store.list().len(), 1);
+    assert_eq!(
+        lab.call("list_collections", json!({})).unwrap()["collections"],
+        json!([])
+    );
+    args["collection"]["name"] = json!("B");
+    assert_eq!(
+        lab.call("create_collection", args)
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("operation_id_reused")
+    );
+}
+#[test]
+fn edit_revokes_execution_and_deletes_require_explicit_permission_and_commit() {
+    let lab = Lab::new();
+    let root = lab.create("Items", 1);
+    let request = id(&lab.get(&root)["nodes"][0]["id"]).unwrap();
+    lab.allow(request);
+    let updated=lab.edit(&root,json!([
+        {"op":"set_variable","key":"item","value":"demo"},
+        {"op":"patch_request","item":request,"protocol":"http","patch":{"url_template":"https://other.example.test/hello"}}
+    ])).unwrap();
+    assert!(lab.cfg().allowed_request_ids.is_empty());
+    assert_eq!(lab.get(&root)["variables"]["item"], "demo");
+    let cid = id(&root["collection_id"]).unwrap();
+    let mut del = json!({"collection_id":cid,"operation_id":Uuid::new_v4(),"expected_revision":updated["revision"],"entries":[{"op":"delete_item","item":request}]});
+    assert_eq!(
+        lab.call("delete_collection_entries", del.clone())
+            .unwrap_err()
+            .code,
+        Code::NotAllowed
+    );
+    lab.configure(|cfg| {
+        cfg.catalog
+            .roots
+            .get_mut(&cid)
+            .unwrap()
+            .insert("delete".into());
+    });
+    assert_eq!(
+        lab.call("delete_collection_entries", del.clone()).unwrap()["status"],
+        "preview"
+    );
+    assert_eq!(lab.get(&root)["nodes"].as_array().unwrap().len(), 1);
+    del["dry_run"] = json!(false);
+    let saved = lab.call("delete_collection_entries", del.clone()).unwrap();
+    assert_eq!(lab.call("delete_collection_entries", del).unwrap(), saved);
+    assert_eq!(lab.get(&root)["nodes"], json!([]));
+}
+#[test]
+fn transfer_retains_identity_across_restart_and_never_renews_a_grant() {
+    let mut lab = Lab::new();
+    let from = lab.create("A", 1);
+    let to = lab.create("B", 0);
+    let req = id(&lab.get(&from)["nodes"][0]["id"]).unwrap();
+    lab.allow(req);
+    let side =
+        |v: &Value| json!({"collection_id":v["collection_id"],"expected_revision":v["revision"]});
+    let args = json!({"operation_id":Uuid::new_v4(),"source":side(&from),"destination":side(&to),"parent":null,"item_ids":[req]});
+    let receipt = lab
+        .call("move_items_between_collections", args.clone())
+        .unwrap();
+    assert_eq!(receipt["targets"].as_array().unwrap().len(), 2);
+    lab.store = FileCollectionStore::load(lab.dir.path().join("collections")).unwrap();
+    assert_eq!(
+        lab.call("move_items_between_collections", args).unwrap(),
+        receipt
+    );
+    assert_eq!(lab.get(&from)["nodes"], json!([]));
+    assert_eq!(lab.get(&to)["nodes"][0]["id"], json!(req));
+    assert!(lab.cfg().allowed_request_ids.is_empty());
+}
+#[test]
+fn secrets_legacy_variables_and_hidden_collections_are_not_exposed() {
+    let lab = Lab::new();
+    let root = lab.create("Visible", 1);
+    let hidden = lab.create("Hidden", 1);
+    lab.configure(|cfg| {
+        cfg.catalog
+            .roots
+            .remove(&id(&hidden["collection_id"]).unwrap());
+    });
+    let cid = CollectionId(id(&root["collection_id"]).unwrap());
+    let mut c = lab.store.get(cid).unwrap();
+    c.variables
+        .insert("legacy".into(), "synthetic-private".into());
+    let Item::Request(req) = &mut c.items[0] else {
+        panic!()
+    };
+    let request = req.id.0;
+    let crate::collections::RequestTemplate::Http(h) = &mut req.template else {
+        panic!()
+    };
+    h.headers.push(crate::collections::MetadataRow {
+        key: "Authorization".into(),
+        value: "synthetic-private".into(),
+        enabled: true,
+    });
+    lab.store.upsert(c).unwrap();
+    let details = lab.get(&root);
+    assert!(!details.to_string().contains("synthetic-private"));
+    assert_eq!(
+        lab.edit(
+            &details,
+            json!([{"op":"set_variable","key":"legacy","value":"new"}])
+        )
+        .unwrap_err()
+        .code,
+        Code::NotAllowed
+    );
+    assert_eq!(
+        lab.edit(
+            &details,
+            json!([{"op":"patch_request","item":request,"protocol":"http","patch":{"headers":[]}}])
+        )
+        .unwrap_err()
+        .code,
+        Code::NotAllowed
+    );
+    let result = lab
+        .call("search_catalog", json!({"query":"ITEMS"}))
+        .unwrap();
+    assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(result["matches"][0]["breadcrumb"], json!(["Visible"]));
+}
+
+#[test]
+fn recover_a_transfer_at_every_publication_boundary() {
+    use crate::persist::{atomic_write_json, Envelope};
+    for completed in 0..=4 {
+        let lab = Lab::new();
+        let a = lab.create("Source", 1);
+        let b = lab.create("Destination", 0);
+        let req = id(&lab.get(&a)["nodes"][0]["id"]).unwrap();
+        lab.allow(req);
+        let before = lab.store.catalog_snapshot();
+        let mut after = before.clone();
+        let left = before
+            .iter()
+            .position(|r| r.collection.name == "Source")
+            .unwrap();
+        let item = after[left].collection.items.pop().unwrap();
+        after[1 - left].collection.items.push(item);
+        for (next, old) in after.iter_mut().zip(&before) {
+            *next = Record::updated(Some(old), next.collection.clone());
+        }
+        let profile = lab.dir.path();
+        let dir = profile.join("collections");
+        let operation_id = Uuid::new_v4();
+        let mut config = lab.cfg();
+        storage::bind(&mut config, &storage::execution_keys(&after));
+        let batch = storage::Batch {
+            before,
+            after,
+            config,
+            operation_id,
+            receipt: Receipt {
+                digest: "operation".into(),
+                reply: json!({"status":"committed"}),
+            },
+            version: None,
+            reason: "move_items_between_collections".into(),
+        };
+        atomic_write_json(&storage::pending(&dir), &Envelope::new(&batch)).unwrap();
+        for r in batch.after.iter().take(completed) {
+            atomic_write_json(
+                &dir.join(format!("{}.json", r.collection.id.0)),
+                &Envelope::new(r),
+            )
+            .unwrap();
+        }
+        if completed >= 3 {
+            store_mcp_config(profile, &batch.config).unwrap();
+        }
+        if completed >= 4 {
+            atomic_write_json(
+                &profile.join(format!("agent-catalog/receipts/{operation_id}.json")),
+                &Envelope::new(&batch.receipt),
+            )
+            .unwrap();
+        }
+        assert!(lab
+            .store
+            .delete(CollectionId(id(&b["collection_id"]).unwrap()))
+            .is_err());
+        let recovered = FileCollectionStore::load(dir.clone()).unwrap();
+        assert_eq!(
+            storage::execution_keys(&recovered.catalog_snapshot()).len(),
+            1
+        );
+        assert!(recovered
+            .get(CollectionId(id(&a["collection_id"]).unwrap()))
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(
+            recovered
+                .get(CollectionId(id(&b["collection_id"]).unwrap()))
+                .unwrap()
+                .items[0]
+                .id()
+                .0,
+            req
+        );
+        assert!(!lab.cfg().allowed_request_ids.contains(&req));
+        assert_eq!(
+            storage::receipt(profile, operation_id)
+                .unwrap()
+                .unwrap()
+                .reply,
+            batch.receipt.reply
+        );
+        assert!(!storage::pending(&dir).exists());
+    }
+}
+
+#[test]
+fn backup_failure_and_cancellation_leave_the_saved_tree_intact() {
+    let lab = Lab::new();
+    let root = lab.create("Start", 1);
+    let args = json!({"operation_id":Uuid::new_v4(),"collection_id":root["collection_id"],
+        "expected_revision":root["revision"],"operations":[{"op":"set_properties","patch":{"name":"Next"}}]});
+    let profile = lab.dir.path();
+    assert_eq!(
+        execute(
+            profile,
+            &lab.store,
+            lab.cfg(),
+            "edit_collection",
+            &args,
+            &|| true
+        )
+        .unwrap_err()
+        .code,
+        Code::Cancelled
+    );
+    std::fs::write(profile.join("agent-catalog/versions"), b"occupied").unwrap();
+    assert_eq!(
+        lab.call("edit_collection", args.clone()).unwrap_err().code,
+        Code::Storage
+    );
+    assert!(
+        storage::receipt(profile, id(&args["operation_id"]).unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(lab.get(&root)["revision"], root["revision"]);
+    assert_eq!(
+        FileCollectionStore::load(profile.join("collections"))
+            .unwrap()
+            .list()[0]
+            .name,
+        "Start"
+    );
+}
+
+#[test]
+fn search_cursor_and_permissions_do_not_disclose_other_collections() {
+    let lab = Lab::new();
+    let a = lab.create("North", 201);
+    lab.create("South", 1);
+    let hidden = lab.create("Private", 1);
+    lab.configure(|cfg| {
+        cfg.catalog
+            .roots
+            .remove(&id(&hidden["collection_id"]).unwrap());
+    });
+    let result = lab
+        .call("search_catalog", json!({"query":"get 0"}))
+        .unwrap();
+    assert_eq!(result["matches"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        result["matches"][0]["breadcrumb"],
+        result["matches"][1]["breadcrumb"]
+    );
+    assert!(!result.to_string().contains("Private"));
+    assert_eq!(
+        lab.call(
+            "get_collection",
+            json!({"collection_id":hidden["collection_id"]})
+        )
+        .unwrap_err()
+        .code,
+        Code::NotAllowed
+    );
+    let first = lab.get(&a);
+    let more =
+        json!({"collection_id":a["collection_id"],"view":"details","cursor":first["next_cursor"]});
+    assert_eq!(
+        lab.call("get_collection", more.clone()).unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    lab.edit(
+        &a,
+        json!([{"op":"set_variable","key":"region","value":"west"}]),
+    )
+    .unwrap();
+    assert_eq!(
+        lab.call("get_collection", more)
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("stale_cursor")
+    );
+}
+
+#[test]
+fn variable_access_and_request_reapproval_are_not_transitive() {
+    let lab = Lab::new();
+    let root = lab.create("Demo", 1);
+    let cid = CollectionId(id(&root["collection_id"]).unwrap());
+    let mut c = lab.store.get(cid).unwrap();
+    let req = c.items[0].id().0;
+    c.variables.insert("existing".into(), "hidden".into());
+    lab.store.upsert(c.clone()).unwrap();
+    lab.allow(req);
+    let old_config = lab.cfg();
+    let before = lab.get(&root);
+    for op in [
+        json!({"op":"set_variable","key":"alias","value":"{{existing}}"}),
+        json!({"op":"patch_request","item":req,"protocol":"http","patch":{"url_template":"https://example.test/{{existing}}"}}),
+        json!({"op":"set_variable","key":"api_key","value":"disabled"}),
+    ] {
+        assert_eq!(
+            lab.edit(&before, json!([op])).unwrap_err().code,
+            Code::NotAllowed
+        );
+    }
+    lab.edit(
+        &before,
+        json!([{"op":"set_variable","key":"id","value":"123"}]),
+    )
+    .unwrap();
+    assert!(!lab.cfg().allowed_request_ids.contains(&req));
+    lab.store.upsert(c).unwrap();
+    let mut stale = old_config;
+    storage::bind(
+        &mut stale,
+        &storage::execution_keys(&lab.store.catalog_snapshot()),
+    );
+    assert!(!stale.allowed_request_ids.contains(&req));
+}

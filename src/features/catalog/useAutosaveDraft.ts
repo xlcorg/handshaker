@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { RequestTemplateIpc } from "@/ipc/bindings";
-import { useDraft, useDraftOrigin } from "@/features/workflow/store";
+import { useDraft, useDraftOrigin, workflowStore } from "@/features/workflow/store";
 import { autosaveDraft } from "./save";
 
 const AUTOSAVE_DELAY_MS = 500;
@@ -37,7 +37,7 @@ export function useAutosaveDraft(
     }
     const t = setTimeout(() => {
       const current = draftRef.current;
-      if (!current) return;
+      if (!current || workflowStore.getState().draftOrigin !== origin) return;
       void autosaveDraft(updateItemContent, origin, current);
     }, delayMs);
     return () => clearTimeout(t);

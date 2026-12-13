@@ -4,6 +4,7 @@
 //! auth (plan 5), collections (plan 6).
 
 pub mod agent;
+pub mod catalog;
 pub mod agent_wire;
 pub mod auth;
 pub mod base64;

@@ -41,6 +41,7 @@ impl AppState {
         Ok(CollectionIpc::from_core(self.require_collection(cid)?))
     }
 
+    #[cfg(test)]
     pub fn collection_upsert_impl(&self, collection: CollectionIpc) -> Result<(), CoreError> {
         let core = collection.into_core()?;
         self.collection_store.upsert(core)
@@ -213,6 +214,80 @@ impl AppState {
 
 // --- command wrappers -------------------------------------------------------
 
+#[derive(serde::Serialize, specta::Type)]
+pub struct CatalogSnapshot {
+    revision: u64,
+    collections: Vec<CollectionIpc>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn catalog_snapshot(
+    state: State<'_, AppState>,
+    ids: Option<Vec<String>>,
+) -> Result<CatalogSnapshot, IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
+    let collections = match ids {
+        None => state.collection_store.list(),
+        Some(ids) => ids
+            .iter()
+            .map(|s| parse_collection_id(s))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|id| state.collection_store.get(id))
+            .collect(),
+    };
+    Ok(CatalogSnapshot {
+        revision: state.agent.catalog_revision(),
+        collections: collections
+            .into_iter()
+            .map(CollectionIpc::from_core)
+            .collect(),
+    })
+}
+
+// The UI sends the exact base of a full-tree replacement. An old autosave must
+// never recreate a removed item or replace unrelated changes in this root.
+fn checked_upsert(
+    state: &AppState,
+    next: CollectionIpc,
+    previous: Option<CollectionIpc>,
+) -> Result<(), CoreError> {
+    use handshaker_core::catalog::storage::content;
+    let mut next = next.into_core()?;
+    match (previous, state.collection_store.get(next.id)) {
+        (None, None) => {}
+        (Some(base), Some(latest)) if content(&base.clone().into_core()?) == content(&latest) => {
+            next.expanded = latest.expanded;
+            fn preserve(items: &mut [Item], old: &[Item]) {
+                for item in items {
+                    match item {
+                        Item::Request(r) => {
+                            if let Some(Item::Request(prior)) = tree::find_item(old, r.id) {
+                                r.last_used_at = prior.last_used_at;
+                                r.use_count = prior.use_count
+                            }
+                        }
+                        Item::Folder(f) => {
+                            if let Some(Item::Folder(prior)) = tree::find_item(old, f.id) {
+                                f.expanded = prior.expanded
+                            }
+                            preserve(&mut f.items, old)
+                        }
+                    }
+                }
+            }
+            preserve(&mut next.items, &latest.items);
+        }
+        _ => {
+            return Err(CoreError::InvalidTarget(
+                "The collection changed. Review your edits.".into(),
+            ))
+        }
+    }
+    state.collection_store.upsert(next)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_list(state: State<'_, AppState>) -> Result<Vec<CollectionMetaIpc>, IpcError> {
@@ -227,37 +302,43 @@ pub async fn collection_get(state: State<'_, AppState>, id: String) -> Result<Co
 
 #[tauri::command]
 #[specta::specta]
-pub async fn collection_upsert(state: State<'_, AppState>, collection: CollectionIpc) -> Result<(), IpcError> {
-    state.collection_upsert_impl(collection).map_err(IpcError::from)
+pub async fn collection_upsert(state: State<'_, AppState>, collection: CollectionIpc, previous: Option<CollectionIpc>) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
+    checked_upsert(&state, collection, previous).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_delete(state: State<'_, AppState>, id: String) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_delete_impl(&id).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_set_variables(state: State<'_, AppState>, id: String, vars: IndexMap<String, String>) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_set_variables_impl(&id, vars).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_add_item(state: State<'_, AppState>, collection_id: String, parent_id: Option<String>, item: ItemIpc) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_add_item_impl(&collection_id, parent_id, item).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_rename_item(state: State<'_, AppState>, collection_id: String, item_id: String, name: String) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_rename_item_impl(&collection_id, &item_id, name).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_move_item(state: State<'_, AppState>, collection_id: String, item_id: String, new_parent_id: Option<String>, position: u32) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_move_item_impl(&collection_id, &item_id, new_parent_id, position).map_err(IpcError::from)
 }
 
@@ -271,6 +352,7 @@ pub async fn collection_move_item_across(
     new_parent_id: Option<String>,
     position: u32,
 ) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state
         .collection_move_item_across_impl(&source_collection_id, &item_id, &target_collection_id, new_parent_id, position)
         .map_err(IpcError::from)
@@ -279,30 +361,35 @@ pub async fn collection_move_item_across(
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_duplicate_item(state: State<'_, AppState>, collection_id: String, item_id: String) -> Result<String, IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_duplicate_item_impl(&collection_id, &item_id).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_delete_item(state: State<'_, AppState>, collection_id: String, item_id: String) -> Result<Option<ItemSnapshotIpc>, IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_delete_item_impl(&collection_id, &item_id).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_restore_item(state: State<'_, AppState>, collection_id: String, snapshot: ItemSnapshotIpc, parent_id: Option<String>, position: u32) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_restore_item_impl(&collection_id, snapshot, parent_id, position).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_set_node_auth(state: State<'_, AppState>, collection_id: String, config: SavedAuthConfigIpc) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_set_node_auth_impl(&collection_id, config).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_bump_usage(state: State<'_, AppState>, collection_id: String, item_id: String, used_at: f64) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_bump_usage_impl(&collection_id, &item_id, used_at).map_err(IpcError::from)
 }
 
@@ -314,6 +401,7 @@ pub async fn collection_set_expanded(
     item_id: Option<String>,
     expanded: bool,
 ) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
     state.collection_set_expanded_impl(&collection_id, item_id, expanded).map_err(IpcError::from)
 }
 

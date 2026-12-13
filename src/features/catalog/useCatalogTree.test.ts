@@ -113,7 +113,7 @@ describe("optimistic mutations + rollback", () => {
     vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
     await act(async () => { await result.current.setPinned("c1", true); });
     expect(result.current.tree[0].pinned).toBe(true);
-    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", pinned: true }));
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", pinned: true }), expect.objectContaining({ id: "c1" }));
   });
 
   it("duplicateItem reloads the affected collection from the backend and returns the copied item", async () => {
@@ -169,6 +169,7 @@ describe("optimistic mutations + rollback", () => {
     expect(item.template.method).toBe("NewM");
     expect(item.name).toBe("r1"); // preserved from the original
     expect(ipc.collectionUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c1" }),
       expect.objectContaining({ id: "c1" }),
     );
   });

@@ -251,6 +251,12 @@ export async function varsResolve(
   return r.data;
 }
 
+export async function catalogSnapshot(ids: string[] | null = null) {
+  const result = await commands.catalogSnapshot(ids);
+  if (result.status === "error") throw result.error;
+  return result.data;
+}
+
 export async function collectionList(): Promise<CollectionMetaIpc[]> {
   const r = await commands.collectionList();
   if (r.status === "error") throw r.error;
@@ -265,8 +271,9 @@ export async function collectionGet(id: string): Promise<CollectionIpc> {
 
 export async function collectionUpsert(
   collection: CollectionIpc,
+  previous: CollectionIpc | null = null,
 ): Promise<void> {
-  const r = await commands.collectionUpsert(collection);
+  const r = await commands.collectionUpsert(collection, previous);
   if (r.status === "error") throw r.error;
 }
 
@@ -573,6 +580,7 @@ export const ipc = {
   envDelete,
   envReorder,
   varsResolve,
+  catalogSnapshot,
   collectionList,
   collectionGet,
   collectionUpsert,

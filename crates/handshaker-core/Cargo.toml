@@ -50,6 +50,8 @@ url.workspace = true
 # Base64 decoder
 base64.workspace = true
 infer.workspace = true
+sha2 = "0.10.9"
+jsonschema = { version = "0.33", default-features = false }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

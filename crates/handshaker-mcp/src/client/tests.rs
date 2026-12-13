@@ -9,7 +9,11 @@ fn pair() -> (Arc<Client>, DuplexStream, JoinHandle<()>) {
     let (jobs, rx) = mpsc::channel(QUEUE);
     let cancelled = Arc::new(Notify::new());
     let task = tokio::spawn(session(stream, Framer::new(), rx, cancelled.clone()));
-    let (_, status) = watch::channel(Some(Ok(Link { jobs, cancelled })));
+    let (_, status) = watch::channel(Some(Ok(Link {
+        protocol: 2,
+        jobs,
+        cancelled,
+    })));
     let client = Client {
         dir: PathBuf::new(),
         status: OnceLock::from(status),

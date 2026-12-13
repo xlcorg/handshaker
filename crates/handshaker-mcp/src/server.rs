@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use handshaker_core::agent_wire::{
     CallRequest, ClientInfo, SendParams, SendReport, WireError, WireErrorCode as Code,
 };
+use handshaker_core::catalog::schema::{DEFINITIONS, READS, TOOLS};
 use rmcp::{
     handler::server::common::schema_for_type,
     model::{
@@ -25,7 +26,7 @@ use crate::{
 };
 
 const INSTRUCTIONS: &str = "\
-Open Handshaker and call list_requests first. Use the returned request_id and env UUIDs. \
+Open Handshaker. Use list_collections for catalog work without sending. Use a fresh operation_id per write. For execution call list_requests first. Use the returned request_id and env UUIDs. \
 Inspect the template with get_request. For gRPC, call describe_method before send_request. \
 Overrides are literal replacements. HTTP and gRPC error statuses are successful tool results. \
 Do not retry a refused call or repeat a send whose outcome is unknown.";
@@ -52,7 +53,7 @@ struct DescribeArgs {
 
 fn tools() -> Vec<Tool> {
     let local = ToolAnnotations::new().read_only(true).open_world(false);
-    vec![
+    let mut tools = vec![
         Tool::new(
             "list_requests",
             "List allowed requests, environment IDs, variable names and current limits. No variable values.",
@@ -91,7 +92,27 @@ fn tools() -> Vec<Tool> {
                 .open_world(true),
         )
         .with_output_schema::<SendReport>(),
-    ]
+    ];
+    for name in TOOLS {
+        let d = &DEFINITIONS[name];
+        let read = READS.contains(&name);
+        let mut annotations = ToolAnnotations::new().read_only(read).open_world(false);
+        if !read {
+            annotations = annotations
+                .destructive(name != "create_collection")
+                .idempotent(false);
+        }
+        tools.push(
+            Tool::new(
+                name,
+                d.description.clone(),
+                Arc::new(d.input.as_object().unwrap().clone()),
+            )
+            .with_title(d.title.clone())
+            .with_annotations(annotations),
+        );
+    }
+    tools
 }
 
 fn failure(err: WireError) -> Result<CallToolResponse, ErrorData> {
@@ -137,7 +158,13 @@ fn decode(request: CallToolRequestParams) -> Result<CallRequest, WireError> {
             }
             Ok(CallRequest::SendRequest(params))
         }
-        _ => unreachable!("checked against the tool list"),
+        name => {
+            handshaker_core::catalog::schema::validate(name, &args)?;
+            Ok(CallRequest::Catalog {
+                tool: name.into(),
+                arguments: args,
+            })
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { watchCatalog } from "./catalogSync";
 import { ipc } from "@/ipc/client";
 import type { CollectionIpc, ItemIpc, RequestTemplateIpc } from "@/ipc/bindings";
 import { newId } from "@/lib/ids";
@@ -121,24 +122,33 @@ export function useCatalogTree(): UseCatalogTree {
     }
   }, [apply]);
 
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  useEffect(() => watchCatalog(currentTree, apply, reload), [currentTree, apply, reload]);
 
   /** Apply a local transform, run the IPC call, toast the result, roll back on rejection. */
   const optimistic = useCallback(
     async (
       next: (prev: CollectionIpc[]) => CollectionIpc[],
-      call: () => Promise<unknown>,
+      call: (before: CollectionIpc[]) => Promise<unknown>,
       labels: { ok?: string; err?: string },
     ) => {
       const snapshot = treeRef.current;
-      apply(next(snapshot));
+      const proposed = next(snapshot);
+      apply(proposed);
       try {
-        await call();
+        await call(snapshot);
         if (labels.ok) toast.success(labels.ok);
       } catch (e) {
-        apply(snapshot);
+        // Only undo roots that still point at this optimistic edit.
+        const current = treeRef.current;
+        const rolled = current.flatMap(root => {
+          if (!proposed.includes(root)) return [root];
+          const prior = snapshot.find(c => c.id === root.id);
+          return prior ? [prior] : [];
+        });
+        for (const [index, root] of snapshot.entries()) {
+          if (!proposed.some(c => c.id === root.id) && !current.some(c => c.id === root.id)) rolled.splice(index, 0, root);
+        }
+        apply(rolled);
         if (labels.err) toast.error(labels.err);
         throw e;
       }
@@ -174,7 +184,7 @@ export function useCatalogTree(): UseCatalogTree {
       const prevName = collectionNameOf(treeRef.current, collectionId);
       return optimistic(
         (prev) => renameCollectionInTree(prev, collectionId, name),
-        () => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!),
+        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
         { ok: `Renamed to "${name}"`, err: `Couldn't rename "${prevName}"` },
       );
     },
@@ -186,7 +196,7 @@ export function useCatalogTree(): UseCatalogTree {
       const name = collectionNameOf(treeRef.current, collectionId);
       return optimistic(
         (prev) => setCollectionPinned(prev, collectionId, pinned),
-        () => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!),
+        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
         { ok: pinned ? `Pinned "${name}"` : `Unpinned "${name}"`, err: `Couldn't update pin for "${name}"` },
       );
     },
@@ -231,7 +241,7 @@ export function useCatalogTree(): UseCatalogTree {
     (collectionId: string, itemId: string, content: RequestTemplateIpc) =>
       optimistic(
         (prev) => replaceItemInTree(prev, collectionId, itemId, content),
-        () => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!),
+        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
         // Saves are silent on success; only report failure.
         { err: "Couldn't save request" },
       ),

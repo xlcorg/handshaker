@@ -248,6 +248,7 @@ fn write_config(
             default_timeout_ms: 15_000,
             max_response_bytes: 65_536,
             extra_redacted_headers: extra.iter().map(|s| (*s).to_string()).collect(),
+            ..Default::default()
         },
     );
 }

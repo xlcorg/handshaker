@@ -71,10 +71,10 @@ impl Peer {
     async fn welcome(&mut self, token: &str) -> Value {
         let hello = self.read().await;
         assert_eq!(hello["frame"], "hello");
-        assert_eq!(hello["protocol"], 1);
+        assert_eq!(hello["protocol"], 2);
         assert_eq!(hello["token"], token);
         assert_eq!(hello["mcp_version"], env!("CARGO_PKG_VERSION"));
-        self.write(json!({"frame":"welcome","protocol":1,"session_id":ID,"app_version":"test",
+        self.write(json!({"frame":"welcome","protocol":2,"session_id":ID,"app_version":"test",
             "data_dir":"mock","limits":{"default_timeout_ms":15000,"max_timeout_ms":15000,"max_response_bytes":65536}})).await;
         hello
     }
@@ -380,5 +380,53 @@ async fn missing_launch_token_fails_before_hello() {
         eof,
         Ok(None) | Err(handshaker_core::agent::frame::FrameFault::Io)
     ));
+    mcp.stop().await;
+}
+
+#[tokio::test]
+async fn v1_fallback_keeps_execution_tools_and_never_forwards_a_catalog_write() {
+    let (dir, listener, mut mcp) = profile();
+    mcp.init().await;
+    let mut peer = Peer::accept(listener).await;
+    assert_eq!(peer.read().await["protocol"], 2);
+    #[cfg(unix)]
+    let next = {
+        let path = peer
+            .stream
+            .local_addr()
+            .unwrap()
+            .as_pathname()
+            .unwrap()
+            .to_owned();
+        std::fs::remove_file(path).unwrap();
+        listen(dir.path())
+    };
+    #[cfg(windows)]
+    let next = handshaker_agent_ipc_win::create_pipe_server(
+        endpoint::agent_endpoint(dir.path()).pipe_name,
+        false,
+    )
+    .unwrap()
+    .into_inner();
+    peer.write(
+        json!({"frame":"rejected","error":{"code":"ProtocolMismatch","message":"old version"}}),
+    )
+    .await;
+    let mut legacy = Peer::accept(next).await;
+    assert_eq!(legacy.read().await["protocol"], 1);
+    legacy.write(json!({"frame":"welcome","protocol":1,"session_id":ID,"app_version":"test",
+        "data_dir":"mock","limits":{"default_timeout_ms":15000,"max_timeout_ms":15000,"max_response_bytes":65536}})).await;
+    mcp.call(
+        1,
+        "create_collection",
+        json!({"operation_id":ID,"collection":{"name":"A","items":[]}}),
+    )
+    .await;
+    assert_eq!(failure(&mcp.recv().await)["code"], "ProtocolMismatch");
+    mcp.call(2, "list_requests", json!({})).await;
+    let call = legacy.read().await;
+    assert_eq!(call["call"]["method"], "list_requests");
+    legacy.reply(&call, json!({"requests":[]})).await;
+    success(&mcp.recv().await);
     mcp.stop().await;
 }

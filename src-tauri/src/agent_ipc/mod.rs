@@ -1,6 +1,7 @@
 //! Local Agent IPC server. The desktop app owns the endpoint, the launch token,
 //! and every call.
 
+mod catalog;
 mod dispatch;
 mod frame;
 
@@ -23,7 +24,9 @@ use uuid::Uuid;
 
 use dispatch::{execute, load_limits, send_timeout, CallCtx, CallFail};
 use frame::{err_reply, fit_reply, rejected};
-use handshaker_core::agent::frame::{write_frame, Framer, MAX_FRAME_BYTES, PROTOCOL};
+use handshaker_core::agent::frame::{
+    write_frame, Framer, CATALOG_PROTOCOL, MAX_FRAME_BYTES, PROTOCOL,
+};
 
 const SESSION_LIMIT: usize = 4;
 const PROCESS_LIMIT: usize = 8;
@@ -34,6 +37,7 @@ pub use dispatch::LimitsSnap;
 /// Plain presence snapshot. The Tauri command and event adapt it at the boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceSnap {
+    pub catalog_revision: u64,
     pub revision: u64,
     pub mcp_enabled: bool,
     pub sessions: Vec<SessionSnap>,
@@ -48,6 +52,7 @@ pub struct SessionSnap {
 
 pub trait AgentSink: Send + Sync {
     fn presence(&self, snap: PresenceSnap);
+    fn catalog_changed(&self, _revision: u64, _changed: Vec<Uuid>, _removed: Vec<Uuid>) {}
     fn history_changed(&self, revision: u32);
     fn history_failed(&self, message: String);
 }
@@ -70,6 +75,7 @@ pub struct AgentHub {
 struct Inner {
     sessions: Mutex<Table>,
     revision: AtomicU64,
+    catalog_revision: AtomicU64,
     sink: Mutex<Option<Arc<dyn AgentSink>>>,
     enabled: Mutex<Arc<dyn Fn() -> bool + Send + Sync>>,
     max_frame: AtomicUsize,
@@ -116,6 +122,7 @@ impl AgentHub {
                     global_in_flight: 0,
                 }),
                 revision: AtomicU64::new(0),
+                catalog_revision: AtomicU64::new(0),
                 sink: Mutex::new(None),
                 enabled: Mutex::new(Arc::new(|| false)),
                 max_frame: AtomicUsize::new(MAX_FRAME_BYTES),
@@ -145,6 +152,7 @@ impl AgentHub {
     pub fn presence(&self) -> PresenceSnap {
         let table = self.inner.sessions.lock().expect("sessions");
         PresenceSnap {
+            catalog_revision: self.catalog_revision(),
             revision: self.inner.revision.load(Ordering::Acquire),
             mcp_enabled: self.enabled_now(),
             sessions: snaps(&table),
@@ -158,12 +166,22 @@ impl AgentHub {
             (revision, snaps(&table))
         };
         self.publish(PresenceSnap {
+            catalog_revision: self.catalog_revision(),
             revision,
             mcp_enabled: self.enabled_now(),
             sessions,
         });
     }
 
+    pub fn catalog_revision(&self) -> u64 {
+        self.inner.catalog_revision.load(Ordering::Acquire)
+    }
+    pub fn catalog_changed(&self, changed: Vec<Uuid>, removed: Vec<Uuid>) {
+        let rev = self.inner.catalog_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(sink) = self.sink() {
+            sink.catalog_changed(rev, changed, removed)
+        }
+    }
     pub fn history_changed(&self, revision: u32) {
         if let Some(sink) = self.sink() {
             sink.history_changed(revision);
@@ -531,7 +549,7 @@ where
         Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
         _ => return,
     };
-    if hello.protocol != PROTOCOL {
+    if !matches!(hello.protocol, PROTOCOL | CATALOG_PROTOCOL) {
         let _ = write_frame(
             &mut write,
             &rejected(
@@ -553,7 +571,7 @@ where
         .await;
         return;
     }
-    let limits = match load_limits(&deps) {
+    let limits = match load_limits(&deps, false) {
         Ok(snap) => snap.wire(),
         Err(()) => {
             let _ = write_frame(
@@ -569,7 +587,7 @@ where
     };
     let session_id = Uuid::new_v4();
     let welcome = ServerFrame::Welcome(Welcome {
-        protocol: PROTOCOL,
+        protocol: hello.protocol,
         session_id,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: deps.data_dir.display().to_string(),
@@ -588,6 +606,27 @@ where
         while let Ok(Ok(Some(frame))) =
             tokio::time::timeout(idle, framer.next_frame(&mut read, max_frame)).await
         {
+            if hello.protocol == PROTOCOL {
+                if let ClientFrame::Call(ref call) = frame {
+                    if matches!(
+                        call.call,
+                        handshaker_core::agent_wire::CallRequest::Catalog { .. }
+                    ) {
+                        if tx
+                            .send(err_reply(
+                                call.id,
+                                WireErrorCode::ProtocolMismatch,
+                                "Catalog access requires IPC v2",
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
             let dispatch = handle_frame(
                 frame,
                 &hub,
@@ -646,7 +685,8 @@ async fn handle_frame(
     let Ok(reply) = tx.clone().reserve_owned().await else {
         return false;
     };
-    let snap = match load_limits(deps) {
+    let include_requests = !matches!(&call.call, handshaker_core::agent_wire::CallRequest::Catalog { .. });
+    let snap = match load_limits(deps, include_requests) {
         Ok(snap) => snap,
         Err(()) => {
             reply.send(err_reply(
@@ -698,6 +738,21 @@ async fn handle_frame(
             reply: Some(reply),
             frame: None,
         };
+        if let handshaker_core::agent_wire::CallRequest::Catalog { tool, arguments } = request {
+            let result = tokio::select! {
+                biased;
+                _ = notify.notified() => Err(handshaker_core::agent_wire::WireError::new(WireErrorCode::Cancelled, "Cancelled")),
+                value = catalog::execute(deps, hub, tool, arguments) => value,
+            };
+            guard.frame = Some(match result {
+                Ok(value) => frame::ok_reply(id, value),
+                Err(error) => ServerFrame::Reply(handshaker_core::agent_wire::Reply {
+                    id,
+                    outcome: handshaker_core::agent_wire::Outcome::Err { error },
+                }),
+            });
+            return;
+        }
         let work = execute(
             CallCtx {
                 deps: &deps,

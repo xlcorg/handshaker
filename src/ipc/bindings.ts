@@ -462,6 +462,19 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async catalogSnapshot(
+    ids: string[] | null,
+  ): Promise<Result<CatalogSnapshot, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("catalog_snapshot", { ids }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async collectionList(): Promise<Result<CollectionMetaIpc[], IpcError>> {
     try {
       return { status: "ok", data: await TAURI_INVOKE("collection_list") };
@@ -483,11 +496,12 @@ export const commands = {
   },
   async collectionUpsert(
     collection: CollectionIpc,
+    previous: CollectionIpc | null,
   ): Promise<Result<null, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("collection_upsert", { collection }),
+        data: await TAURI_INVOKE("collection_upsert", { collection, previous }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -867,11 +881,13 @@ export const commands = {
 
 export const events = __makeEvents__<{
   agentPresenceChanged: AgentPresenceChanged;
+  catalogChanged: CatalogChanged;
   contractUpdated: ContractUpdated;
   historyChanged: HistoryChanged;
   historyRecordFailed: HistoryRecordFailed;
 }>({
   agentPresenceChanged: "agent-presence-changed",
+  catalogChanged: "catalog-changed",
   contractUpdated: "contract-updated",
   historyChanged: "history-changed",
   historyRecordFailed: "history-record-failed",
@@ -888,6 +904,7 @@ export type ActiveRequestRefIpc = { collection_id: string; item_id: string };
  */
 export type AgentPresenceChanged = { snapshot: AgentPresenceSnapshot };
 export type AgentPresenceSnapshot = {
+  catalog_revision: number;
   /**
    * Monotonic. A slower snapshot must not overwrite a newer event.
    */
@@ -980,6 +997,24 @@ export type CallSummaryIpc = {
   elapsed_ms: number;
   source: RequestSourceIpc;
   line: SummaryLineIpc;
+};
+/**
+ * Payload-free invalidation. The window reads one consistent catalog snapshot.
+ */
+export type CatalogChanged = {
+  revision: number;
+  changed_ids: string[];
+  removed_ids: string[];
+};
+export type CatalogPermissionsIpc = {
+  create: boolean;
+  new_roots: string[];
+  roots: Partial<{ [key in string]: string[] }>;
+  shared: Partial<{ [key in string]: string[] }>;
+};
+export type CatalogSnapshot = {
+  revision: number;
+  collections: CollectionIpc[];
 };
 export type CollectionIpc = {
   id: string;
@@ -1256,6 +1291,9 @@ export type McpBinaryPathIpc = {
  * (inside [`McpConfigStateIpc`]) and sent to `mcp_config_set`.
  */
 export type McpConfigIpc = {
+  catalog?: CatalogPermissionsIpc | null;
+  execution_revisions?: Partial<{ [key in string]: string }> | null;
+  catalog_revision?: number | null;
   enabled: boolean;
   allowed_env_ids: string[];
   allowed_request_ids: string[];

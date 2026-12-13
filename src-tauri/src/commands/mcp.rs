@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use handshaker_core::catalog::storage::{bind, execution_keys};
 use handshaker_core::collections::Item;
 use handshaker_core::error::CoreError;
 use handshaker_core::mcp::{environment_id, load_mcp_config, mcp_config_path, store_mcp_config};
@@ -23,16 +24,23 @@ impl AppState {
     /// ids that no longer name an environment or a saved request.
     pub fn mcp_config_get_impl(&self) -> Result<McpConfigStateIpc, CoreError> {
         let _guard = self.mcp_lock.lock().expect("mcp config lock");
+        handshaker_core::catalog::storage::require_ready(&self.data_dir.join("collections"))?;
         let (env_ids, request_ids, environments) = self.mcp_allowlist_snapshot();
         let path = mcp_config_path(&self.data_dir);
         let missing = !path.exists();
         let loaded = load_mcp_config(&self.data_dir)?;
-        let normalized = normalize_mcp_config(loaded.clone(), &env_ids, &request_ids);
+        let keys = execution_keys(&self.collection_store.catalog_snapshot());
+        let mut normalized = normalize_mcp_config(loaded.clone(), &env_ids, &request_ids);
+        bind(&mut normalized, &keys);
         if missing || normalized != loaded {
             store_mcp_config(&self.data_dir, &normalized)?;
         }
+        let mut config = McpConfigIpc::from_core(&normalized);
+        config.execution_revisions =
+            Some(keys.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        config.catalog_revision = Some(self.agent.catalog_revision());
         Ok(McpConfigStateIpc {
-            config: McpConfigIpc::from_core(&normalized),
+            config,
             environments,
         })
     }
@@ -42,10 +50,32 @@ impl AppState {
     /// for the read-modify-write and released before the command returns.
     pub fn mcp_config_set_impl(&self, config: McpConfigIpc) -> Result<McpConfigIpc, CoreError> {
         let _guard = self.mcp_lock.lock().expect("mcp config lock");
+        handshaker_core::catalog::storage::require_ready(&self.data_dir.join("collections"))?;
         let (env_ids, request_ids, _) = self.mcp_allowlist_snapshot();
-        let normalized = normalize_mcp_config(config.into_core(), &env_ids, &request_ids);
+        if config
+            .catalog_revision
+            .is_some_and(|r| r != self.agent.catalog_revision())
+        {
+            return Err(CoreError::InvalidTarget(
+                "The catalog changed. Review permissions again.".into(),
+            ));
+        }
+        let keys = execution_keys(&self.collection_store.catalog_snapshot());
+        let mut normalized = normalize_mcp_config(config.into_core(), &env_ids, &request_ids);
+        if normalized.approvals.is_none() {
+            normalized.approvals = Some(
+                load_mcp_config(&self.data_dir)?
+                    .approvals
+                    .unwrap_or_default(),
+            );
+        }
+        bind(&mut normalized, &keys);
         store_mcp_config(&self.data_dir, &normalized)?;
-        Ok(McpConfigIpc::from_core(&normalized))
+        let mut result = McpConfigIpc::from_core(&normalized);
+        result.execution_revisions =
+            Some(keys.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        result.catalog_revision = Some(self.agent.catalog_revision());
+        Ok(result)
     }
 
     pub fn mcp_binary_path_impl(&self) -> McpBinaryPathIpc {
@@ -271,7 +301,19 @@ mod tests {
         requests: &[Uuid],
         headers: &[&str],
     ) -> McpConfigIpc {
+        let record = handshaker_core::catalog::storage::Record::legacy(collection_with(vec![
+            request(10, "Get"),
+            request(11, "List"),
+        ]));
         McpConfigIpc {
+            catalog: None,
+            catalog_revision: None,
+            execution_revisions: Some(
+                execution_keys(&[record])
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            ),
             enabled: true,
             allowed_env_ids: envs.iter().map(|id| (*id).to_string()).collect(),
             allowed_request_ids: requests.iter().map(ToString::to_string).collect(),
@@ -324,6 +366,13 @@ mod tests {
             loaded,
             McpConfig {
                 enabled: true,
+                catalog: Default::default(),
+                approvals: Some(
+                    execution_keys(&state.collection_store.catalog_snapshot())
+                        .into_iter()
+                        .filter(|(k, _)| *k == kept_request)
+                        .collect()
+                ),
                 allowed_env_ids: BTreeSet::from([prod]),
                 allowed_request_ids: BTreeSet::from([kept_request]),
                 default_timeout_ms: 1_000,

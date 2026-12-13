@@ -75,6 +75,11 @@ export const workflowStore = {
     state = { ...state, draft, draftOrigin: origin, draftDirty: false };
     emit();
   },
+  detachCatalogDraft() {
+    if (!state.draftOrigin || !state.draft) return;
+    state = { ...state, draft: { ...state.draft, collectionId: null }, draftOrigin: null, draftDirty: true };
+    emit();
+  },
   setDraftOrigin(origin: DraftOrigin | null) {
     const draft = state.draft
       ? { ...state.draft, collectionId: origin?.collectionId ?? null }

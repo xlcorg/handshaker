@@ -4,7 +4,7 @@ use common::{failure, Mcp, ENV, ID};
 use serde_json::json;
 
 #[tokio::test]
-async fn closed_app_still_has_four_tools_and_an_unchanged_profile() {
+async fn closed_app_still_has_all_tools_and_an_unchanged_profile() {
     let dir = tempfile::tempdir().unwrap();
     let mut mcp = Mcp::new(dir.path());
     mcp.init().await;
@@ -18,7 +18,25 @@ async fn closed_app_still_has_four_tools_and_an_unchanged_profile() {
         ("describe_method", json!({"request_id":ID})),
         ("send_request", json!({"request_id":ID,"env":ENV})),
     ];
-    assert_eq!(tools.len(), calls.len());
+    assert_eq!(tools.len(), calls.len() + 8);
+    for (tool, name) in tools[4..]
+        .iter()
+        .zip(handshaker_core::catalog::schema::TOOLS)
+    {
+        assert_eq!(tool["name"], name);
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"],
+            handshaker_core::catalog::schema::READS.contains(&name)
+        );
+    }
+    mcp.call(9, "list_collections", json!({})).await;
+    assert_eq!(failure(&mcp.recv().await)["code"], "AppNotRunning");
+    mcp.call(10,"create_collection",json!({"operation_id":ID,"collection":{"name":"private-value","items":[],"secret":"private-value"}})).await;
+    let err = failure(&mcp.recv().await);
+    assert_eq!(err["code"], "InvalidArgument");
+    assert!(!err.to_string().contains("private-value"));
     for (tool, (name, args)) in tools.iter().zip(calls) {
         assert_eq!(tool["name"], name);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);

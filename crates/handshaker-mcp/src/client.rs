@@ -31,10 +31,7 @@ const QUEUE: usize = 8;
 type Answer = Result<Value, WireError>;
 
 pub(crate) fn error(code: Code, message: &str) -> WireError {
-    WireError {
-        code,
-        message: message.into(),
-    }
+    WireError::new(code, message)
 }
 
 pub(crate) fn lost(send: bool) -> WireError {
@@ -55,7 +52,7 @@ fn busy() -> WireError {
 fn wait_limit(call: &CallRequest) -> Duration {
     let ms = match call {
         CallRequest::GetRequest { .. } | CallRequest::ListRequests {} => 5_000,
-        CallRequest::DescribeMethod { .. } => 305_000,
+        CallRequest::DescribeMethod { .. } | CallRequest::Catalog { .. } => 305_000,
         CallRequest::SendRequest(p) => p.timeout_ms.unwrap_or(300_000).min(300_000) + 5_000,
     };
     Duration::from_millis(ms)
@@ -68,6 +65,7 @@ struct Job {
 
 #[derive(Clone)]
 struct Link {
+    protocol: u32,
     jobs: mpsc::Sender<Job>,
     cancelled: Arc<Notify>,
 }
@@ -111,6 +109,7 @@ impl Client {
 
     pub(crate) async fn call(&self, call: CallRequest) -> Answer {
         let send = matches!(call, CallRequest::SendRequest(_));
+        let write = matches!(&call,CallRequest::Catalog{tool,..} if !handshaker_core::catalog::schema::READS.contains(&tool.as_str()));
         let mut state = self
             .status
             .get()
@@ -123,6 +122,14 @@ impl Client {
             .as_ref()
             .expect("connected or failed")
             .clone()?;
+        if matches!(call, CallRequest::Catalog { .. })
+            && link.protocol < handshaker_core::agent::frame::CATALOG_PROTOCOL
+        {
+            return Err(error(
+                Code::ProtocolMismatch,
+                "Update Handshaker to use catalog tools.",
+            ));
+        }
         let limit = wait_limit(&call);
         let (answer, rx) = oneshot::channel();
         let mut waiting = Waiting {
@@ -137,6 +144,7 @@ impl Client {
             })?;
         match time::timeout(limit, &mut waiting.rx).await {
             Ok(Ok(answer)) => answer,
+            Ok(Err(_)) if write=> Err(error(Code::ConnectionLost,"The change may have committed. Reconcile before resubmitting the same operation ID.")),
             Ok(Err(_)) => Err(lost(send)),
             Err(_) => Err(error(
                 Code::DeadlineExceeded,
@@ -158,10 +166,11 @@ async fn supervise(dir: PathBuf, client: ClientInfo, status: watch::Sender<Statu
                 result.unwrap_or_else(|_| Err(lost(false))),
         };
         match attempt {
-            Ok((stream, framer)) => {
+            Ok((stream, framer, protocol)) => {
                 let (jobs, rx) = mpsc::channel(QUEUE);
                 let cancelled = Arc::new(Notify::new());
                 status.send_replace(Some(Ok(Link {
+                    protocol,
                     jobs,
                     cancelled: cancelled.clone(),
                 })));

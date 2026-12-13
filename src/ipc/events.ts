@@ -1,6 +1,7 @@
 import { events } from "./bindings";
 import type {
   AgentPresenceChanged,
+  CatalogChanged,
   ContractUpdated,
   HistoryChanged,
   HistoryRecordFailed,
@@ -35,4 +36,8 @@ export function onHistoryRecordFailed(
   handler: (e: HistoryRecordFailed) => void,
 ): Promise<() => void> {
   return events.historyRecordFailed.listen((evt) => handler(evt.payload));
+}
+
+export function onCatalogChanged(handler: (event: CatalogChanged) => void): Promise<() => void> {
+  return events.catalogChanged.listen(evt => handler(evt.payload));
 }

@@ -89,6 +89,7 @@ describe("CollectionOverview", () => {
     fireEvent.click(screen.getAllByRole("switch")[0]);
     expect(ipc.collectionUpsert).toHaveBeenCalledWith(
       expect.objectContaining({ id: "c1", default_tls: true }),
+      expect.objectContaining({ id: "c1" }),
     );
   });
 
@@ -101,6 +102,7 @@ describe("CollectionOverview", () => {
     fireEvent.click(screen.getByText("Save"));
     expect(ipc.collectionUpsert).toHaveBeenCalledWith(
       expect.objectContaining({ id: "c1", description: "Order APIs" }),
+      expect.objectContaining({ id: "c1" }),
     );
   });
 
@@ -117,11 +119,11 @@ describe("CollectionOverview", () => {
     });
   });
 
-  it("the Variables tab persists edits via collectionSetVariables", () => {
+  it("the Variables tab preserves the base for conflict checks", () => {
     r(<CollectionOverview {...props()} />);
     fireEvent.click(screen.getByText("Variables"));
     fireEvent.change(screen.getByDisplayValue("x"), { target: { value: "y" } });
-    expect(ipc.collectionSetVariables).toHaveBeenCalledWith("c1", { base: "y" });
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({variables: {base:"y"}}), expect.objectContaining({variables: {base:"x"}}));
   });
 
   it("a stale reload of the same collection does not clobber a variable edit", () => {
@@ -235,6 +237,7 @@ describe("CollectionOverview", () => {
           id: "c1",
           links: [{ name: "Grafana", url: "https://grafana.example" }],
         }),
+      expect.objectContaining({ id: "c1" }),
       );
     });
 
@@ -272,6 +275,7 @@ describe("CollectionOverview", () => {
         expect.objectContaining({
           links: [{ name: "Dashboards", url: "https://{{host}}/d/abc" }, links[1]],
         }),
+      expect.objectContaining({ id: "c1" }),
       );
     });
 
@@ -282,6 +286,7 @@ describe("CollectionOverview", () => {
       fireEvent.click(within(dialog).getAllByLabelText("Remove link")[0]);
       expect(ipc.collectionUpsert).toHaveBeenCalledWith(
         expect.objectContaining({ links: [links[1]] }),
+      expect.objectContaining({ id: "c1" }),
       );
     });
 
@@ -290,7 +295,7 @@ describe("CollectionOverview", () => {
       fireEvent.click(screen.getByText("Add link"));
       const dialog = screen.getByRole("dialog");
       fireEvent.click(within(dialog).getByText("Add link"));
-      expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ links: [] }));
+      expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ links: [] }), expect.objectContaining({ id: "c1" }));
     });
 
     it("a ready chip opens the RESOLVED url via the opener seam", async () => {

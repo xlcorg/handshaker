@@ -16,6 +16,7 @@ import {
 import { useMcpConfig } from "@/features/mcp/McpConfigProvider";
 import { messages } from "@/lib/messages";
 import { cn } from "@/lib/cn";
+import { CatalogPermissions } from "./CatalogPermissions";
 import { SettingsGroup, SettingsRow } from "./SettingsDialog";
 
 const t = messages.settings.mcp;
@@ -272,6 +273,9 @@ export function McpPane() {
         />
       </div>
 
+      {config.catalog && (
+        <CatalogPermissions access={config.catalog} tree={tree} save={catalog => void mcp.updateConfig({ catalog })} />
+      )}
       <SettingsGroup title={t.environments}>
         {mcp.environments.length === 0 ? (
           <p className="text-[11px] text-muted-foreground">
