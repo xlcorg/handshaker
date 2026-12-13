@@ -227,6 +227,8 @@ The [MCP configuration](../crates/handshaker-core/src/mcp.rs) binds each approve
 
 ## Saving a previous version is automatic
 
+The [PR5 collection history proposal](collection-history.md) describes how desktop and agent edits could share bounded recovery, including selective restores. The behavior below describes the current release.
+
 The agent does not need to remember to export before editing. After validation and revision checks, Handshaker stores a private pre-change version of every affected root before the first persisted change. This applies to edits, moves, deletes and restores. A new root has no previous version. A no-op or preview produces none. Keep snapshots outside the live collections directory. Protect them like profile data. Return only an opaque version ID and metadata to MCP.
 
 The profile stores private backups under `agent-catalog/versions` and operation outcomes under `agent-catalog/receipts`. These files stay local and currently have no automatic expiration. Backups can contain protected values. Protect the directory like the live profile. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication, including settings and the receipt, before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
