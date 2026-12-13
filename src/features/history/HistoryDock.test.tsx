@@ -51,12 +51,16 @@ describe("HistoryDock rows", () => {
       rows: [summary({ id: "a", source: { kind: "agent", client: "cursor", session_id: "s" } })],
     });
     renderDock();
-    expect(await screen.findByTestId("history-agent-badge")).toHaveTextContent(messages.history.row.agent("cursor"));
+    const badge = await screen.findByTestId("history-agent-badge");
+    expect(badge).toHaveAttribute("title", messages.history.row.agent("cursor"));
+    expect(badge.querySelector('[data-active="false"]')).toBeInTheDocument();
+    expect(screen.getByTestId("history-row-open")).toHaveAccessibleName(/Agent .*cursor/);
   });
 
   it("lists core's rows in order with method, status and elapsed", async () => {
     renderDock();
     const rows = await rowButtons();
+    expect(screen.queryByTestId("history-agent-badge")).toBeNull();
     expect(rows.map((b) => b.getAttribute("aria-label")?.split(" from ")[0])).toEqual([
       "Open Echo.Say",
       "Open Echo.Lookup",

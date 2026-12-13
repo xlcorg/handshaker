@@ -547,9 +547,9 @@ export const messages = {
           : "Switch to top / bottom layout",
       agent: {
         connected: "Agent connected",
-        running: "Agent is running a request",
+        running: "Agent active",
         disabled: "Agent connected, MCP off",
-        finishing: "MCP off, request finishing",
+        finishing: "MCP off, agent finishing",
       },
     },
   },
@@ -707,7 +707,7 @@ export const messages = {
       headersPlaceholder: "X-Custom-Token",
       connection: "Connection",
       connectionHint:
-        "Paste this into .cursor/mcp.json. The server reads mcp_config.json on the next tool call.",
+        "Paste this into .cursor/mcp.json. Keep Handshaker open. Permission changes apply on the next call.",
       copy: "Copy MCP config",
       copied: "Copied",
       copyFailed: "Couldn't copy",

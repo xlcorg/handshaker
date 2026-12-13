@@ -1,248 +1,99 @@
-//! Shared fixture and in-memory MCP client for the server tests.
-//! Each integration-test crate compiles this module on its own, so helpers that
-//! only one of them calls are unused in the other.
-#![allow(dead_code)]
+//! Drive the actual binary using MCP over stdin/stdout. All profile data is temporary.
+use std::{path::Path, process::Stdio, time::Duration};
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use handshaker_core::collections::{
-    Collection, CollectionId, Item, ItemId, MetadataRow, RequestTemplate, SavedRequest,
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    time::timeout,
 };
-use handshaker_core::env::Environment;
-use handshaker_core::grpc::{ContractCache, GrpcTransport};
-use handshaker_core::http::HttpTransport;
-use handshaker_core::mcp::{store_mcp_config, McpConfig};
-use handshaker_core::persist::{atomic_write_json, Envelope};
-use handshaker_mcp::HandshakerServer;
-use indexmap::IndexMap;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
-use rmcp::service::{RoleClient, RunningService, ServiceExt};
-use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceError};
-use serde_json::Value;
-use uuid::Uuid;
 
-/// An `isError` tool result, or a JSON-RPC protocol error.
-#[derive(Debug)]
-pub enum CallError {
-    /// Tool result with `isError: true`. The message is the text content.
-    Tool(String),
-    /// JSON-RPC `error` object. `code` is the numeric code, such as `-32603`.
-    Protocol { code: i32, message: String },
+pub const ID: &str = "00000000-0000-4000-8000-000000000001";
+pub const ENV: &str = "00000000-0000-4000-8000-000000000002";
+pub const LIMIT: Duration = Duration::from_secs(10);
+
+pub struct Mcp {
+    process: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
 }
 
-impl std::fmt::Display for CallError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CallError::Tool(message) => write!(f, "isError: {message}"),
-            CallError::Protocol { code, message } => write!(f, "JSON-RPC {code}: {message}"),
-        }
-    }
-}
-
-impl CallError {
-    /// The tool-result text. Panics when the failure was a JSON-RPC error.
-    pub fn expect_tool(self) -> String {
-        match self {
-            CallError::Tool(message) => message,
-            CallError::Protocol { code, message } => {
-                panic!("expected an isError tool result, got JSON-RPC {code}: {message}")
-            }
+impl Mcp {
+    pub fn new(dir: &Path) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_handshaker-mcp"))
+            .arg("--data-dir")
+            .arg(dir)
+            .env("XDG_RUNTIME_DIR", dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take().unwrap();
+        let output = BufReader::new(process.stdout.take().unwrap()).lines();
+        Self {
+            process,
+            input,
+            output,
         }
     }
 
-    /// The protocol-error message when `code` matches. Panics on a tool result.
-    pub fn expect_protocol(self, code: i32) -> String {
-        match self {
-            CallError::Protocol { code: got, message } if got == code => message,
-            CallError::Protocol { code: got, message } => {
-                panic!("expected JSON-RPC {code}, got {got}: {message}")
-            }
-            CallError::Tool(message) => {
-                panic!("expected JSON-RPC {code}, got an isError tool result: {message}")
-            }
-        }
+    pub async fn send(&mut self, message: Value) {
+        let mut bytes = serde_json::to_vec(&message).unwrap();
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await.unwrap();
     }
-}
 
-pub struct Session {
-    pub client: RunningService<RoleClient, ()>,
-    server: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
-
-/// Drive `server` over rmcp's in-memory byte pipe (`tokio::io::duplex`).
-/// The client uses the legacy `initialize` handshake.
-pub async fn connect(server: HandshakerServer) -> Session {
-    connect_with(server, ClientLifecycleMode::Initialize).await
-}
-
-/// Same pipe as [`connect`], speaking `server/discover` at protocol 2026-07-28.
-pub async fn connect_discovered(server: HandshakerServer) -> Session {
-    connect_with(
-        server,
-        ClientLifecycleMode::Discover {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        },
-    )
-    .await
-}
-
-async fn connect_with(server: HandshakerServer, lifecycle: ClientLifecycleMode) -> Session {
-    let (server_io, client_io) = tokio::io::duplex(1024 * 1024);
-    let server_task = tokio::spawn(async move {
-        let running = server
-            .serve(server_io)
+    pub async fn recv(&mut self) -> Value {
+        let line = timeout(LIMIT, self.output.next_line())
             .await
-            .expect("mcp server failed to start");
-        let _ = running.waiting().await;
-    });
-    let client =
-        ().serve_with_lifecycle(client_io, lifecycle)
+            .expect("MCP timed out")
+            .unwrap()
+            .expect("MCP stdout closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    pub async fn init(&mut self) {
+        self.send(
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+                "protocolVersion":"2025-11-25","capabilities":{},
+                "clientInfo":{"name":"test-mcp","version":"1.2"}
+            }}),
+        )
+        .await;
+        let response = self.recv().await;
+        let info = &response["result"];
+        assert_eq!(info["serverInfo"]["name"], "handshaker-mcp", "{response}");
+        assert_eq!(info["serverInfo"]["title"], "Handshaker MCP");
+        assert_eq!(info["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(info["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("list_requests"));
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+    }
+
+    pub async fn call(&mut self, id: u32, name: &str, args: Value) {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}))
+            .await;
+    }
+
+    pub async fn stop(self) {
+        let Self {
+            mut process, input, ..
+        } = self;
+        drop(input);
+        assert!(timeout(LIMIT, process.wait())
             .await
-            .expect("mcp client failed to start");
-    Session {
-        client,
-        server: server_task,
+            .expect("proxy did not exit on EOF")
+            .unwrap()
+            .success());
     }
 }
 
-pub async fn call(session: &Session, name: &str, args: Value) -> Result<Value, CallError> {
-    let params = match args.as_object() {
-        Some(object) => CallToolRequestParams::new(name.to_string()).with_arguments(object.clone()),
-        None => CallToolRequestParams::new(name.to_string()),
-    };
-    match session.client.call_tool(params).await {
-        Ok(result) if result.is_error.unwrap_or(false) => Err(CallError::Tool(tool_text(&result))),
-        Ok(result) => Ok(result.structured_content.unwrap_or(Value::Null)),
-        Err(ServiceError::McpError(error)) => Err(CallError::Protocol {
-            code: error.code.0,
-            message: error.message.into_owned(),
-        }),
-        Err(err) => Err(CallError::Protocol {
-            code: 0,
-            message: err.to_string(),
-        }),
-    }
-}
-
-fn tool_text(result: &CallToolResult) -> String {
-    result
-        .content
-        .iter()
-        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub fn env(name: &str, vars: &[(&str, &str)]) -> Environment {
-    Environment {
-        name: name.into(),
-        variables: vars
-            .iter()
-            .map(|(key, value)| ((*key).into(), (*value).into()))
-            .collect::<IndexMap<_, _>>(),
-        color: None,
-    }
-}
-
-pub fn row(key: &str, value: &str) -> MetadataRow {
-    MetadataRow {
-        key: key.into(),
-        value: value.into(),
-        enabled: true,
-    }
-}
-
-pub fn collection(id: Uuid, name: &str, items: Vec<Item>) -> Collection {
-    Collection {
-        id: CollectionId(id),
-        name: name.into(),
-        items,
-        variables: IndexMap::from([("collection_secret".into(), "collection-secret-value".into())]),
-        auth: handshaker_core::auth::SavedAuthConfig::None,
-        default_tls: false,
-        skip_tls_verify: false,
-        pinned: false,
-        description: None,
-        created_at: 0.0,
-        expanded: false,
-        links: vec![],
-    }
-}
-
-pub fn request(id: Uuid, name: &str, template: RequestTemplate) -> Item {
-    Item::Request(SavedRequest {
-        id: ItemId(id),
-        name: name.into(),
-        last_used_at: None,
-        use_count: 0,
-        template,
-    })
-}
-
-pub fn write_config(dir: &Path, config: &McpConfig) {
-    store_mcp_config(dir, config).unwrap();
-}
-
-pub fn write_environments(dir: &Path, environments: &[Environment]) {
-    atomic_write_json(
-        &dir.join("environments.json"),
-        &Envelope::new(environments.to_vec()),
-    )
-    .unwrap();
-}
-
-pub fn write_collection(dir: &Path, collection: &Collection) {
-    let collections = dir.join("collections");
-    std::fs::create_dir_all(&collections).unwrap();
-    atomic_write_json(
-        &collections.join(format!("{}.json", collection.id.0)),
-        &Envelope::new(collection),
-    )
-    .unwrap();
-}
-
-pub fn write_bundle(path: &Path, collections: Vec<Collection>, environments: Vec<Environment>) {
-    handshaker_core::bundle::write_bundle(
-        path,
-        &handshaker_core::bundle::Bundle::new(collections, environments),
-    )
-    .unwrap();
-}
-
-pub fn config(
-    enabled: bool,
-    envs: &[Uuid],
-    requests: &[Uuid],
-    timeout_ms: u64,
-    max_bytes: usize,
-) -> McpConfig {
-    McpConfig {
-        enabled,
-        allowed_env_ids: envs.iter().copied().collect(),
-        allowed_request_ids: requests.iter().copied().collect(),
-        default_timeout_ms: timeout_ms,
-        max_response_bytes: max_bytes,
-        extra_redacted_headers: vec!["X-Custom".into()],
-    }
-}
-
-pub fn server(
-    dir: &Path,
-    bundle: Option<PathBuf>,
-    grpc: Arc<dyn GrpcTransport>,
-    http: Arc<dyn HttpTransport>,
-    cache: Arc<dyn ContractCache>,
-) -> HandshakerServer {
-    HandshakerServer::injected(dir.to_path_buf(), bundle, grpc, http, cache)
-}
-
-pub fn json_text(value: &Value) -> String {
-    value.to_string()
+pub fn failure(response: &Value) -> Value {
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }

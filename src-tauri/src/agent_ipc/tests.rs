@@ -44,7 +44,7 @@ use tokio::net::UnixStream as ClientStream;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::frame::{write_frame, Framer};
+use handshaker_core::agent::frame::{write_frame, Framer};
 use super::{serve, AgentHub, AgentSink, PresenceSnap, ServeStatus, SharedDeps};
 
 const GRPC_DECODE: usize = 16 * 1024 * 1024;
@@ -159,6 +159,7 @@ struct Ids {
 }
 
 struct Running {
+    hub: Arc<AgentHub>,
     sink: Arc<MemSink>,
     token: String,
     socket: std::path::PathBuf,
@@ -336,7 +337,7 @@ async fn start(deps: SharedDeps, idle: Duration, max_frame: usize) -> Running {
     hub.set_sink(sink.clone());
     hub.set_idle(idle);
     hub.set_max_frame(max_frame);
-    let task = tokio::spawn(serve(hub, deps));
+    let task = tokio::spawn(serve(hub.clone(), deps));
     let token = wait_token(&token_path(&data_dir)).await;
     let endpoint = agent_endpoint(&data_dir);
     #[cfg(unix)]
@@ -344,6 +345,7 @@ async fn start(deps: SharedDeps, idle: Duration, max_frame: usize) -> Running {
     #[cfg(windows)]
     let socket = endpoint.pipe_name.into();
     Running {
+        hub,
         sink,
         token,
         socket,
@@ -1524,3 +1526,5 @@ impl HttpTransport for Explode {
         )))
     }
 }
+
+mod proxy;

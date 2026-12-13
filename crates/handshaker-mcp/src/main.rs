@@ -1,5 +1,4 @@
-//! `handshaker-mcp` — stdio MCP server. Reads Handshaker's data directory and
-//! does not write it.
+//! Stdio MCP proxy for a running Handshaker profile.
 
 use std::process::ExitCode;
 
@@ -32,24 +31,25 @@ fn main() -> ExitCode {
 fn serve(args: handshaker_mcp::Args) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let server = HandshakerServer::production(args.data_dir, args.bundle);
-        let running = server.serve(stdio()).await?;
+        let server = HandshakerServer::production(args.data_dir);
+        let running = match server.serve(stdio()).await {
+            // A standalone discovery probe is complete before initialization.
+            Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
+            other => other?,
+        };
         running.waiting().await?;
         Ok(())
     })
 }
 
 const HELP: &str = "\
-handshaker-mcp — read-only MCP server for saved Handshaker requests
+handshaker-mcp - MCP stdio proxy for a running Handshaker profile
 
 Usage:
-  handshaker-mcp [--data-dir <path>] [--bundle <path>]
+  handshaker-mcp [--data-dir <path>]
 
 Options:
-  --data-dir <path>  Handshaker data directory. Defaults to the platform
-                     app data directory for dev.handshaker.app.
-  --bundle <path>    Read collections and environments from a
-                     handshaker-export file. mcp_config.json and history
-                     still come from --data-dir. Nothing is written.
+  --data-dir <path>  Profile directory. Defaults to the platform app data
+                     directory for dev.handshaker.app.
   -h, --help         Show this help.
 ";

@@ -60,7 +60,51 @@ describe("AgentBadge subscription", () => {
       release({ revision: 1, mcp_enabled: false, sessions: [] });
     });
 
-    expect(await screen.findByTestId("agent-badge")).toHaveTextContent(messages.shell.titlebar.agent.connected);
+    expect(await screen.findByTestId("agent-badge")).toHaveAccessibleName(messages.shell.titlebar.agent.connected);
     expect(screen.getByTestId("agent-badge")).toHaveAttribute("data-state", "connected");
+  });
+
+  it("animates only sustained activity and stays active until the last call ends", async () => {
+    let emit: (event: AgentPresenceChanged) => void = () => {};
+    api.onAgentPresenceChanged.mockImplementation(async (handler) => {
+      emit = handler;
+      return () => {};
+    });
+    api.agentPresenceGet.mockResolvedValue(connected);
+    render(<AgentBadge />);
+    const badge = await screen.findByTestId("agent-badge");
+    const active = () => badge.querySelector('[data-active="true"]');
+    const update = (revision: number, counts: number[], enabled = true) =>
+      act(() => emit({ snapshot: {
+        revision,
+        mcp_enabled: enabled,
+        sessions: counts.map((in_flight, index) => ({
+          session_id: String(index), client: "cursor", in_flight,
+        })),
+      } }));
+    vi.useFakeTimers();
+    try {
+      update(3, [1]);
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(active()).toBeNull();
+      update(4, [0]);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(active()).toBeNull();
+      update(5, [1]);
+      act(() => { vi.advanceTimersByTime(100); });
+      update(6, [1, 1]);
+      act(() => { vi.advanceTimersByTime(80); });
+      expect(active()).toBeInTheDocument();
+      update(7, [0, 1], false);
+      expect(active()).toBeInTheDocument();
+      expect(badge).toHaveAccessibleName(messages.shell.titlebar.agent.finishing);
+      update(8, [0], false);
+      expect(active()).toBeNull();
+      expect(badge).toHaveAccessibleName(messages.shell.titlebar.agent.disabled);
+      update(9, []);
+      expect(badge).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

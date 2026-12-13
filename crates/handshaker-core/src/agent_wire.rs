@@ -83,20 +83,26 @@ pub enum CallRequest {
     SendRequest(SendParams),
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendParams {
+    /// UUID from list_requests
     pub request_id: Uuid,
+    /// Environment UUID from list_requests
     pub env: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_override: Option<BodyOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_override: Option<Vec<QueryRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Milliseconds from 1 through the current max_timeout_ms in list_requests.
+    #[cfg_attr(feature = "agent-schema", schemars(range(min = 1, max = 300000)))]
     pub timeout_ms: Option<u64>,
 }
 
 /// A whole-body replacement. No string shorthand: a JSON string does not deserialize.
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BodyOverride {
@@ -107,6 +113,7 @@ pub enum BodyOverride {
 }
 
 /// One query or form row in an override. Order is the wire order.
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRow {
@@ -128,6 +135,7 @@ pub enum Outcome {
     Err { error: WireError },
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -136,6 +144,7 @@ pub struct Limits {
     pub max_response_bytes: u64,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendReport {
@@ -149,6 +158,7 @@ pub struct SendReport {
     pub elapsed_ms: u64,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutedRequest {
@@ -162,6 +172,7 @@ pub struct ExecutedRequest {
     pub timeout_ms: u64,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WireProtocol {
@@ -169,6 +180,7 @@ pub enum WireProtocol {
     Grpc,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppliedOverrides {
@@ -176,6 +188,7 @@ pub struct AppliedOverrides {
     pub query: bool,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseStatus {
@@ -185,6 +198,7 @@ pub struct ResponseStatus {
     pub message: String,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireHeader {
@@ -192,6 +206,7 @@ pub struct WireHeader {
     pub value: String,
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BodyOut {
@@ -214,6 +229,7 @@ pub enum BodyOut {
     },
 }
 
+#[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotReadReason {

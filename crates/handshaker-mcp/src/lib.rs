@@ -1,13 +1,9 @@
-//! Read-only stdio MCP server for Handshaker.
-//!
-//! An agent lists and calls saved gRPC and HTTP requests that `mcp_config.json`
-//! allows. The process reloads that file and the stores on every tool call, and
-//! it never writes collections, environments, history, contracts, or the config.
-
+//! MCP stdio adapter to the running Handshaker application's Agent IPC service.
+mod client;
 mod output;
 mod paths;
 mod server;
-mod snapshot;
+mod transport;
 
-pub use paths::{default_data_dir, fingerprint, parse_args, Args, CliError};
+pub use paths::{default_data_dir, parse_args, Args, CliError};
 pub use server::HandshakerServer;
