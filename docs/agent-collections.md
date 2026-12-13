@@ -1,14 +1,25 @@
 # MCP interface for managing Handshaker collections
 
-Design for review · December 13, 2026 · [Design review and evidence](agent-mcp-review.md) · [Argument schema](agent-catalog.schema.json) · [Agent IPC v1](agent-ipc-v1.md) · [Presence and future audit](agent-presence.md)
+Implementation and planned extensions · December 13, 2026 · [Design review and evidence](agent-mcp-review.md) · [Argument schema](agent-catalog.schema.json) · [Agent IPC v1](agent-ipc-v1.md) · [Presence and future audit](agent-presence.md)
 
 A user can ask an agent to build a collection from Swagger, reorganize existing methods by domain, or prepare a change that can be undone. The unit of work is a complete change to the saved catalog. The user can immediately open the result and press Send. The agent has no need to call the service, drive the GUI or import a file to create the collection.
 
-This is a proposed interface. It does not register new tools in the running app. PR3 supplies the connection and four v1 tools. PR4 proposes the eight catalog tools below. The last four contracts define how version history and file transfer fit in as their implementations become available. Publish only supported tools.
+The desktop app and stdio proxy expose eight catalog tools alongside the four execution tools. The four version history and file transfer contracts below are planned extensions. They are absent from discovery.
+
+## Grant access in Handshaker
+
+In **Settings → MCP**, enable MCP, then open **Collection management**. All management grants start off. For an agent building a tree from API documentation, enable **Allow agents to create collections**. The agent reads the documentation and supplies the tree in one call. Handshaker never fetches a Swagger document.
+
+- Select **New collections created by agents** to assign initial permissions. These defaults affect future roots only. To change an existing collection, select it by name and ID suffix.
+- To group methods in an existing collection, grant **Read structure** and **Organize**. Grant **Edit templates and settings** for template changes. Use **Share variable values** only for nonsecret variables.
+- To transfer items, grant **Move between collections** on both roots. Grant deletion separately on an existing root. Deletion starts with a preview.
+- Approve requests and environments for execution separately. Review any changed destination, variables and authentication before approving a request again.
+
+![Collection management in MCP settings](images/agent-catalog.png)
 
 ## Tool inventory
 
-The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments` part of MCP `tools/call`. Each named definition describes one tool's input. The wrapper is a test fixture. Publish an object input schema per tool with only its reachable local definitions. Preserve recursive references. Strip protocol metadata and normalize omitted `arguments` to `{}` before validating. Run `node scripts/preview-agent-catalog.mjs` for the proposed catalog part of `tools/list`. A question mark below means optional.
+The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments` part of MCP `tools/call`. Each named definition describes one tool's input. The wrapper is a test fixture. Publish an object input schema per tool with only its reachable local definitions. Preserve recursive references. Strip protocol metadata and normalize omitted `arguments` to `{}` before validating. Run `node scripts/preview-agent-catalog.mjs` to preview the schema, including the planned extensions to `tools/list`. A question mark below means optional.
 
 | Catalog tool | Arguments | Result |
 | --- | --- | --- |
@@ -21,7 +32,7 @@ The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments
 | `delete_collection_entries` | `collection_id, expected_revision, entries[]` | Remove explicit items, variables or links in one revision. Requires deletion rights. Returns affected counts and the previous version ID. |
 | `delete_collection` | `collection_id, expected_revision` | Requires explicit deletion rights. Returns the deletion revision and recovery version ID. |
 
-| Version and transfer tool | Arguments | Result |
+| Planned version and transfer tool | Arguments | Result |
 | --- | --- | --- |
 | `list_collection_versions` | `collection_id?, cursor?` | Authorized version metadata, including recoverable deleted collections. Each entry has a version ID, time, reason, affected IDs, counts and current target revisions. |
 | `restore_collection_version` | `version_id, targets[]` | Restores the exact authorized set of collections at their expected revisions. Returns the new revisions and a version ID for undoing the restore. |
@@ -218,7 +229,7 @@ Use the fields exposed in [Collection Overview](../src/features/catalog/overview
 
 ### Execution grants follow the approved request
 
-The current [MCP configuration](../crates/handshaker-core/src/mcp.rs) stores allowed request UUIDs. A UUID alone becomes insufficient once agents can change a saved target. Bind each approval to the collection UUID, request UUID and a server-generated execution revision. Store that revision alongside the request in the same write as its template. It is distinct from a collection's edit revision.
+The [MCP configuration](../crates/handshaker-core/src/mcp.rs) binds each approved request UUID to its collection, a generation and the execution inputs. A template change stores the new generation in the collection file. It is distinct from a collection's edit revision.
 
 - A new, copied, imported or restored request starts with a fresh execution revision and no grant. Changing a template, destination or auth rotates the affected revision. Changing shared variables, TLS or auth rotates the revisions of affected requests. When dependencies are uncertain, invalidate the whole affected collection. Moving across roots also changes the resolution context.
 - Check the grant against the same immutable snapshot used by `list_requests`, `get_request`, `describe_method` and `send_request` before reflection, OAuth or sending. An earlier grant cannot authorize a modified request. Select all captures only the IDs and revisions visible at that action.
@@ -228,6 +239,10 @@ The current [MCP configuration](../crates/handshaker-core/src/mcp.rs) stores all
 
 The agent does not need to remember to export before editing. After validation and revision checks, Handshaker stores a private pre-change version of every affected root before the first persisted change. This applies to edits, moves, deletes and restores. A new root has no previous version. A no-op or preview produces none. Keep snapshots outside the live collections directory. Protect them like profile data. Return only an opaque version ID and metadata to MCP.
 
+The profile stores private backups under `agent-catalog/versions` and operation outcomes under `agent-catalog/receipts`. These files stay local and currently have no automatic expiration. Backups can contain protected values. Protect the directory like the live profile. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication, including settings and the receipt, before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
+
+## Planned restore and file transfer
+
 A version has an exact target set, schema version, checksum and source revisions. For a cross-collection move both roots belong to one version. Restore them together. For a deleted root, keep a tombstone revision so an explicit restore can detect a conflicting recreation. Verify current permissions for the historical scope, create a backup of the current state, restore the approved structure with fresh revisions, and never resurrect execution grants. Only the app can resolve protected credential material. A restore that would change a protected binding requires user action.
 
 The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by ID and may leave newly added items in place. It cannot undo a reorganization. The [native bundle](../crates/handshaker-core/src/bundle.rs) also contains unfiltered collection fields. Keep the portable transfer path distinct from private recovery.
@@ -236,21 +251,21 @@ The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by 
 - Import accepts a designated artifact handle and digest in the same profile. A matching export or an app-approved file handoff supplies this pair. The agent cannot choose a local path. Validate the exact bytes, version, size, structure and access policy. Reject foreign handles, paths and unknown versions. Generate fresh IDs and preserve the original. Updating an existing collection uses explicit operations against its current revision.
 - The four version and transfer tools can ship later. Automatic backup, safe recovery and no partial writes are requirements for editing existing data. Until a capability is implemented, omit it from discovery.
 
-## Implementation boundaries
+## Implementation
 
-| Component | Work required |
+| Component | Responsibility |
 | --- | --- |
 | [MCP server](../crates/handshaker-mcp/src/server.rs) | Advertise typed inputs and filtered results. Route catalog calls through the shared PR3 session. No direct reads of the profile, independent authorization or execution. |
 | [Agent wire](../crates/handshaker-core/src/agent_wire.rs) | Introduce versioned call variants and `Conflict`. Current frames reject unknown variants. Negotiate v2 before sending a catalog call. The MCP tool list is independent of the IPC handshake. A v1 IPC session carries the original four methods. Return `ProtocolMismatch` locally for unsupported catalog calls. |
 | [App dispatch](../src-tauri/src/agent_ipc/dispatch.rs) | Check profile and object permissions. Resolve local references, validate the entire batch and calculate affected grants. Share this logic between preview and commit. |
 | [Core tree](../crates/handshaker-core/src/collections/tree.rs) | Apply ordered operations to a copy. Reuse add, rename, move, duplicate and delete. Enforce strict ID uniqueness and missing-target checks around helpers that intentionally treat duplicates or missing IDs as no-ops. |
 | [CollectionStore](../crates/handshaker-core/src/collections/store.rs) | Add create-only and revision-checked writes shared by MCP and GUI. Serialize validation, backup and commit. A stale writer gets `Conflict`. Include usage and expansion writes in synchronization without losing their updates. |
-| [Local persistence](../crates/handshaker-core/src/collections/file_store.rs) | One collection file is atomic today. The [current cross-root move](../src-tauri/src/commands/collection.rs) writes the destination first and can leave duplicate IDs. Require recoverable multi-file commits and reconcile unfinished writes before serving the profile. Do not expose `move_items_between_collections` until both sides can be recovered together. |
-| [CatalogProvider](../src/features/catalog/CatalogProvider.tsx) | Apply committed updates to the shared tree and preserve edits in progress. Keep source attribution for future audit. |
+| [Local persistence](../crates/handshaker-core/src/catalog/storage.rs) | Publish the affected roots, settings and outcome through a single recovery journal. |
+| [Catalog synchronization](../src/features/catalog/catalogSync.ts) | Apply committed changes to the shared tree and preserve edits in progress. |
 
-**Live updates.** Emit one `CatalogChanged { revision, changed_ids, removed_ids }` per committed batch, independently of MCP reply delivery. No request payload travels in the event. Subscribe before reading a consistent snapshot and buffer concurrent events. Fetch affected roots by ID and apply them together, preserving selection, sort, filters, focus and unsaved drafts. Ignore duplicates. On missed events, read failure, wake or reconnection, reconcile automatically using a read-only snapshot. An independent catalog revision in the presence snapshot detects a missed final change.
+Reads return up to 200 rows per page and stay within the IPC frame limit. Pass the server's `next_cursor` as `cursor` with the original filters. Changes to the visible data or permissions invalidate a cursor. Writes accept trees up to 40 folder levels and 50,000 nodes per root.
 
-[The current optimistic rollback](../src/features/catalog/useCatalogTree.ts) can replace the whole tree. Limit rollback to the local edit. Guard [delayed autosaves](../src/features/catalog/useAutosaveDraft.ts) and full collection upserts with the same revision checks as MCP. Deleting an open request must detach the draft without losing text or recreating the deleted item. Do not silently retarget a dirty draft after a cross-collection move. Regenerate Tauri bindings when the DTOs change.
+A committed change emits one `CatalogChanged { revision, changed_ids, removed_ids }` without payloads. The window subscribes before the first snapshot and fetches updated roots together. It ignores duplicates, reconciles gaps and checks the presence revision every five seconds to detect a missed final event. Focus also triggers reconciliation. The app detaches an open draft when the backing request moves to a different root, changes template or disappears. The editor keeps its text. A stale full collection save fails without overwriting newer content.
 
 ## Acceptance cases
 
@@ -260,7 +275,7 @@ The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by 
 4. Refuse direct and indirect deletion without a delete grant. Verify a nonempty folder requires explicit recursion. After deletion, recover the original tree without re-enabling grants.
 5. Try adding an ordinary variable, patching a protected value, changing an approved URL and moving an approved request into another auth context. Require a new send approval whenever execution semantics change.
 6. Interrupt backup and each write of a two-root move. After recovery there is one copy of each node. Lose the reply after a commit and check that a deliberate same-ID retry returns its original receipt.
-7. Export a collection containing synthetic secrets. Check the portable artifact and response for leaks. Import with fresh IDs. Reject tampered bytes. Compare an exact version restore with the ordinary merge behavior.
+7. **Planned extension.** Export a collection containing synthetic secrets. Check the portable artifact and response for leaks. Import with fresh IDs. Reject tampered bytes. Compare an exact version restore with the ordinary merge behavior.
 8. Combine a failed local edit, a delayed autosave and a concurrent agent batch. The UI converges with storage without refreshing the window, losing text or reviving a deleted request.
 9. Search two authorized collections with identically named methods and a third hidden collection. Verify that paths disambiguate the first two, the hidden item is absent and only explicit visible IDs are used for edits.
 10. Check deletion in a preview and an explicit commit. Reject deletion through `edit_collection`, denial after a grant change and any attempt to remove unlisted descendants without recursive intent.

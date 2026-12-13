@@ -2,7 +2,13 @@
 
 Implementation specification · December 11, 2026 · Updated December 13, 2026
 
-An agent calls four MCP tools over stdio. The `handshaker-mcp` process forwards those calls over a local connection. The running Handshaker app checks permissions, reads saved requests and uses its `AppState` to make HTTP requests, invoke gRPC methods and perform reflection. The app handles OAuth, redacts sensitive data and records requests in History.
+The v1 protocol supports four execution tools over stdio. The `handshaker-mcp` process forwards those calls over a local connection. The running Handshaker app checks permissions, reads saved requests and uses its `AppState` to make HTTP requests, invoke gRPC methods and perform reflection. The app handles OAuth, redacts sensitive data and records requests in History.
+
+## Version negotiation
+
+The current proxy starts with IPC v2. After an explicit `ProtocolMismatch` rejection it tries a v1 handshake on a fresh connection. This fallback happens before dispatch. The proxy never resends a write. The app accepts both versions. Discovery works without a live app.
+
+IPC v2 adds a call with `method` set to `catalog`, a `tool` name and an `arguments` object. The [catalog contract](agent-collections.md) defines eight tools and their permissions. A v1 connection returns `ProtocolMismatch` for these operations. The four execution methods keep the same call shape and require separate grants. The catalog has its own change revision in the presence snapshot.
 
 ## Public MCP contract
 

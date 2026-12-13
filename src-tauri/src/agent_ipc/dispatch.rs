@@ -42,6 +42,7 @@ pub struct LimitsSnap {
     pub enabled: bool,
     allowed_envs: BTreeSet<Uuid>,
     allowed_requests: BTreeSet<Uuid>,
+    collections: Vec<Collection>,
     pub default_timeout_ms: u64,
     pub max_timeout_ms: u64,
     max_response_bytes: usize,
@@ -58,16 +59,27 @@ impl LimitsSnap {
     }
 }
 
-pub fn load_limits(deps: &SharedDeps) -> Result<LimitsSnap, ()> {
+pub fn load_limits(deps: &SharedDeps, include_requests: bool) -> Result<LimitsSnap, ()> {
+    use handshaker_core::catalog::storage::{bind, execution_keys, require_ready};
     let _guard = deps.mcp_lock.lock().expect("mcp lock");
-    match load_mcp_config(&deps.data_dir) {
-        Ok(cfg) => Ok(bound(cfg)),
-        Err(_) => Err(()),
+    require_ready(&deps.data_dir.join("collections")).map_err(|_| ())?;
+    let mut cfg = load_mcp_config(&deps.data_dir).map_err(|_| ())?;
+    // The handshake and catalog calls only need limits. Catalog transactions
+    // read their own permissions and roots together under the same lock.
+    if !include_requests || !cfg.enabled || cfg.allowed_request_ids.is_empty() {
+        return Ok(bound(cfg));
     }
+    let records = deps.collections.catalog_snapshot();
+    if cfg.approvals.is_some() {
+        bind(&mut cfg, &execution_keys(&records));
+    }
+    let mut limits = bound(cfg);
+    limits.collections = records.into_iter().map(|r| r.collection).collect();
+    Ok(limits)
 }
 
 pub fn mcp_enabled(deps: &SharedDeps) -> bool {
-    load_limits(deps).map(|snap| snap.enabled).unwrap_or(false)
+    load_mcp_config(&deps.data_dir).map(|cfg|cfg.enabled).unwrap_or(false)
 }
 
 fn bound(cfg: McpConfig) -> LimitsSnap {
@@ -77,6 +89,7 @@ fn bound(cfg: McpConfig) -> LimitsSnap {
         enabled: cfg.enabled,
         allowed_envs: cfg.allowed_env_ids,
         allowed_requests: cfg.allowed_request_ids,
+        collections: vec![],
         default_timeout_ms,
         max_timeout_ms: default_timeout_ms,
         max_response_bytes: cfg.max_response_bytes,
@@ -133,13 +146,14 @@ pub async fn execute(ctx: CallCtx<'_>, call: CallRequest) -> Result<Value, CallF
             with_deadline(&ctx, describe(&ctx, request_id, env)).await
         }
         CallRequest::SendRequest(params) => send(&ctx, params).await,
+        CallRequest::Catalog { .. } => unreachable!("catalog calls use the transactional dispatcher"),
     }
 }
 
 fn list_requests(ctx: &CallCtx<'_>) -> Value {
     let mut requests = Vec::new();
-    for collection in ctx.deps.collections.list() {
-        walk_requests(&collection.items, &collection, ctx.snap, &mut requests);
+    for collection in &ctx.snap.collections {
+        walk_requests(&collection.items, collection, ctx.snap, &mut requests);
     }
     let environments: Vec<Value> = ctx
         .deps
@@ -687,7 +701,7 @@ fn require_request(ctx: &CallCtx<'_>, id: Uuid) -> Result<(Collection, SavedRequ
             "Request is not allowed",
         ));
     }
-    find_request(ctx.deps, id)
+    find_request(ctx.snap, id)
         .ok_or_else(|| CallFail::new(WireErrorCode::NotFound, "Request was not found"))
 }
 
@@ -702,15 +716,15 @@ fn require_env(ctx: &CallCtx<'_>, id: Uuid) -> Result<Environment, CallFail> {
         .ok_or_else(|| CallFail::new(WireErrorCode::NotFound, "Environment was not found"))
 }
 
-fn find_request(deps: &SharedDeps, id: Uuid) -> Option<(Collection, SavedRequest)> {
+fn find_request(snap: &LimitsSnap, id: Uuid) -> Option<(Collection, SavedRequest)> {
     let item_id = ItemId(id);
-    for collection in deps.collections.list() {
+    for collection in &snap.collections {
         let found = match find_item(&collection.items, item_id) {
             Some(Item::Request(request)) => Some(request.clone()),
             _ => None,
         };
         if let Some(request) = found {
-            return Some((collection, request));
+            return Some((collection.clone(), request));
         }
     }
     None

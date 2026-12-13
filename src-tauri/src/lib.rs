@@ -18,13 +18,13 @@ use commands::auth::{auth_effective, auth_invalidate, auth_oauth2_preview, auth_
 use commands::base64::{base64_inspect, base64_save, base64_save_encoded};
 use commands::dialog::file_save_text;
 use commands::collection::{
-    collection_add_item, collection_bump_usage, collection_delete, collection_delete_item,
+    catalog_snapshot, collection_add_item, collection_bump_usage, collection_delete, collection_delete_item,
     collection_duplicate_item, collection_get, collection_list, collection_move_item,
     collection_move_item_across, collection_rename_item, collection_restore_item, collection_set_expanded,
     collection_set_node_auth, collection_set_variables, collection_upsert,
 };
 use commands::env::{env_active_get, env_active_set, env_delete, env_list, env_reorder, env_upsert};
-use commands::events::{AgentPresenceChanged, ContractUpdated, HistoryChanged, HistoryRecordFailed};
+use commands::events::{CatalogChanged,AgentPresenceChanged, ContractUpdated, HistoryChanged, HistoryRecordFailed};
 use commands::grpc::{
     grpc_cancel, grpc_contract_read, grpc_send, stream_assemble, stream_half_close, stream_message,
     stream_open, stream_release, stream_save_messages, stream_send,
@@ -75,6 +75,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             auth_oauth2_preview,
             auth_invalidate,
             auth_effective,
+            catalog_snapshot,
             collection_list,
             collection_get,
             collection_upsert,
@@ -105,6 +106,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             ContractUpdated,
+            CatalogChanged,
             AgentPresenceChanged,
             HistoryChanged,
             HistoryRecordFailed,

@@ -4,7 +4,7 @@ use std::{io, path::Path};
 use handshaker_core::{
     agent::{
         endpoint::{agent_endpoint, token_path, AgentEndpoint},
-        frame::{write_frame, Framer, MAX_FRAME_BYTES, PROTOCOL},
+        frame::{write_frame, Framer, CATALOG_PROTOCOL, MAX_FRAME_BYTES, PROTOCOL},
     },
     agent_wire::{ClientFrame, ClientInfo, Hello, ServerFrame, WireError, WireErrorCode as Code},
 };
@@ -61,7 +61,23 @@ async fn open(endpoint: AgentEndpoint) -> Result<Stream, WireError> {
 pub(crate) async fn connect(
     dir: &Path,
     client: &ClientInfo,
-) -> Result<(Stream, Framer), WireError> {
+) -> Result<(Stream, Framer, u32), WireError> {
+    match handshake(dir, client, CATALOG_PROTOCOL).await {
+        Err(err) if err.code == Code::ProtocolMismatch => tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            handshake(dir, client, PROTOCOL),
+        )
+        .await
+        .unwrap_or_else(|_| Err(err.clone()))
+        .map_err(|_| err),
+        other => other,
+    }
+}
+async fn handshake(
+    dir: &Path,
+    client: &ClientInfo,
+    protocol: u32,
+) -> Result<(Stream, Framer, u32), WireError> {
     let mut stream = open(agent_endpoint(dir)).await?;
     let token = tokio::fs::read_to_string(token_path(dir))
         .await
@@ -70,7 +86,7 @@ pub(crate) async fn connect(
         return Err(unauthorized());
     }
     let hello = ClientFrame::Hello(Hello {
-        protocol: PROTOCOL,
+        protocol,
         client: client.clone(),
         token,
         mcp_pid: std::process::id(),
@@ -81,7 +97,9 @@ pub(crate) async fn connect(
         .map_err(|_| lost(false))?;
     let mut framer = Framer::new();
     match framer.next_frame(&mut stream, MAX_FRAME_BYTES).await {
-        Ok(Some(ServerFrame::Welcome(w))) if w.protocol == PROTOCOL => Ok((stream, framer)),
+        Ok(Some(ServerFrame::Welcome(w))) if w.protocol == protocol => {
+            Ok((stream, framer, protocol))
+        }
         Ok(Some(ServerFrame::Rejected(rejection))) => Err(rejection.error),
         Ok(Some(_)) => Err(error(
             Code::ProtocolMismatch,

@@ -32,6 +32,9 @@ async fn mcp_round_trip_through_the_live_app() {
     let built = lab(vec![], true);
     let mut deps = built.deps.clone();
     let dir = deps.data_dir.clone();
+    deps.collections = std::sync::Arc::new(
+        handshaker_core::collections::FileCollectionStore::load(dir.join("collections")).unwrap(),
+    );
     let id = built.ids.request;
     let env = built.ids.env;
     let grpc = Uuid::from_u128(0x12);
@@ -153,6 +156,44 @@ async fn mcp_round_trip_through_the_live_app() {
             client: session.client,
             session_id: session.session_id
         }
+    );
+
+    let mut cfg = handshaker_core::mcp::load_mcp_config(&dir).unwrap();
+    cfg.catalog.create = true;
+    cfg.catalog.new_roots.insert("outline".into());
+    cfg.allowed_request_ids.clear();
+    cfg.allowed_env_ids.clear();
+    handshaker_core::mcp::store_mcp_config(&dir, &cfg).unwrap();
+    let create = tool(
+        "create_collection",
+        json!({
+            "operation_id":Uuid::new_v4(),
+            "collection":{"name":"Agent draft","items":[
+                {"type":"request","protocol":"http","name":"Probe","method":"GET","url_template":"https://example.test"}
+            ]}
+        }),
+    );
+    let created = content(client.call_tool(create.clone()).await.unwrap(), false);
+    assert_eq!(
+        content(client.call_tool(create).await.unwrap(), false),
+        created
+    );
+    assert_eq!(app.hub.catalog_revision(), 1);
+    let read = tool(
+        "get_collection",
+        json!({"collection_id":created["collection_id"]}),
+    );
+    let tree = content(client.call_tool(read).await.unwrap(), false);
+    assert_eq!(tree["nodes"][0]["name"], "Probe");
+    let get_new = tool("get_request", json!({"request_id":tree["nodes"][0]["id"]}));
+    assert_eq!(
+        content(client.call_tool(get_new).await.unwrap(), true)["code"],
+        "NotAllowed"
+    );
+    let list_new = tool("list_requests", json!({}));
+    assert_eq!(
+        content(client.call_tool(list_new).await.unwrap(), false)["requests"],
+        json!([])
     );
     client.cancel().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {

@@ -43,6 +43,7 @@ impl AppState {
     /// environment is untouched. Validation happens up front, so a foreign/corrupt
     /// file changes nothing.
     pub fn bundle_import_apply_impl(&self, path: String) -> Result<ImportResultIpc, CoreError> {
+        let _guard = self.mcp_lock.lock().expect("profile lock");
         let bundle = bundle::read_bundle(Path::new(&path))?;
 
         let mut collections_added = 0u32;

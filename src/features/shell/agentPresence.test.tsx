@@ -16,23 +16,23 @@ import { agentBadgeState } from "./agentPresence";
 
 const connected: AgentPresenceSnapshot = {
   revision: 2,
-  mcp_enabled: true,
+  catalog_revision: 0, mcp_enabled: true,
   sessions: [{ session_id: "s", client: "cursor", in_flight: 0 }],
 };
 
 describe("agentBadgeState", () => {
   it("hides the badge when nobody is connected", () => {
     expect(agentBadgeState(null)).toBe("hidden");
-    expect(agentBadgeState({ revision: 1, mcp_enabled: true, sessions: [] })).toBe("hidden");
+    expect(agentBadgeState({ revision: 1, catalog_revision: 0, mcp_enabled: true, sessions: [] })).toBe("hidden");
   });
 
   it("names the four visible states", () => {
     const session = { session_id: "s", client: "cursor", in_flight: 0 };
     const busy = { ...session, in_flight: 1 };
-    expect(agentBadgeState({ revision: 1, mcp_enabled: true, sessions: [session] })).toBe("connected");
-    expect(agentBadgeState({ revision: 1, mcp_enabled: true, sessions: [busy] })).toBe("running");
-    expect(agentBadgeState({ revision: 1, mcp_enabled: false, sessions: [session] })).toBe("disabled");
-    expect(agentBadgeState({ revision: 1, mcp_enabled: false, sessions: [busy] })).toBe("finishing");
+    expect(agentBadgeState({ revision: 1, catalog_revision: 0, mcp_enabled: true, sessions: [session] })).toBe("connected");
+    expect(agentBadgeState({ revision: 1, catalog_revision: 0, mcp_enabled: true, sessions: [busy] })).toBe("running");
+    expect(agentBadgeState({ revision: 1, catalog_revision: 0, mcp_enabled: false, sessions: [session] })).toBe("disabled");
+    expect(agentBadgeState({ revision: 1, catalog_revision: 0, mcp_enabled: false, sessions: [busy] })).toBe("finishing");
   });
 });
 
@@ -57,7 +57,7 @@ describe("AgentBadge subscription", () => {
     await waitFor(() => expect(order).toEqual(["listen", "get"]));
     await act(async () => {
       handler({ snapshot: connected });
-      release({ revision: 1, mcp_enabled: false, sessions: [] });
+      release({ revision: 1, catalog_revision: 0, mcp_enabled: false, sessions: [] });
     });
 
     expect(await screen.findByTestId("agent-badge")).toHaveAccessibleName(messages.shell.titlebar.agent.connected);
@@ -77,7 +77,7 @@ describe("AgentBadge subscription", () => {
     const update = (revision: number, counts: number[], enabled = true) =>
       act(() => emit({ snapshot: {
         revision,
-        mcp_enabled: enabled,
+        catalog_revision: 0, mcp_enabled: enabled,
         sessions: counts.map((in_flight, index) => ({
           session_id: String(index), client: "cursor", in_flight,
         })),

@@ -20,10 +20,7 @@ pub fn fit_reply(mut frame: ServerFrame, max: usize) -> ServerFrame {
             return ServerFrame::Reply(Reply {
                 id,
                 outcome: Outcome::Err {
-                    error: WireError {
-                        code: WireErrorCode::ResultTooLarge,
-                        message: "Result is too large".into(),
-                    },
+                    error: WireError::new(WireErrorCode::ResultTooLarge,"Result is too large"),
                 },
             });
         }
@@ -68,10 +65,7 @@ fn shrink_body(reply: &mut Reply) -> bool {
 
 pub fn rejected(code: WireErrorCode, message: impl Into<String>) -> ServerFrame {
     ServerFrame::Rejected(handshaker_core::agent_wire::Rejected {
-        error: WireError {
-            code,
-            message: message.into(),
-        },
+        error: WireError::new(code, message),
     })
 }
 
@@ -79,10 +73,7 @@ pub fn err_reply(id: u64, code: WireErrorCode, message: impl Into<String>) -> Se
     ServerFrame::Reply(Reply {
         id,
         outcome: Outcome::Err {
-            error: WireError {
-                code,
-                message: message.into(),
-            },
+            error: WireError::new(code, message),
         },
     })
 }

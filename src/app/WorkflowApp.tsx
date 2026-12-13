@@ -98,6 +98,13 @@ export function WorkflowApp() {
 
   // Debounced autosave of an origin-bound draft on every content edit (spec §6).
   useAutosaveDraft(cat.updateItemContent);
+  // Refresh execution revisions and effective grants after either writer commits.
+  const refreshGrants = mcp?.reload;
+  useEffect(() => {
+    if (!refreshGrants) return;
+    const timer = setTimeout(() => void refreshGrants(), 120);
+    return () => clearTimeout(timer);
+  }, [cat.tree, refreshGrants]);
 
   // Зум UI: персистентный prefs.zoom → webview.setZoom + хоткеи Ctrl+=/-/0.
   useUiZoom();

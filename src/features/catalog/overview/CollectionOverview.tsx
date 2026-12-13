@@ -101,32 +101,29 @@ export function CollectionOverview({ collection, onChanged, onSelectRequest, onC
   const persistName = (name: string) => {
     const next = name.trim();
     if (!next || next === collection.name) return;
-    void ipc.collectionUpsert({ ...collection, name: next }).then(onChanged).catch(() => {});
+    void ipc.collectionUpsert({ ...collection, name: next }, collection).then(onChanged).catch(() => {});
   };
   const persistDesc = (text: string) => {
-    void ipc.collectionUpsert({ ...collection, description: text.trim() || null }).then(onChanged).catch(() => {});
+    void ipc.collectionUpsert({ ...collection, description: text.trim() || null }, collection).then(onChanged).catch(() => {});
   };
   const persistTls = (next: { enabled: boolean; skipVerify: boolean }) => {
     void ipc
-      .collectionUpsert({ ...collection, default_tls: next.enabled, skip_tls_verify: next.skipVerify })
+      .collectionUpsert({ ...collection, default_tls: next.enabled, skip_tls_verify: next.skipVerify }, collection)
       .then(onChanged)
       .catch(() => {});
   };
   const persistAuth = (config: SavedAuthConfigIpc) => {
     void ipc.collectionSetNodeAuth(collection.id, config).then(onChanged).catch(() => {});
   };
-  // Links ride the whole-collection upsert path, like description/TLS above — there is
-  // no `collection_set_links` command. The write carries this render's snapshot, so a
-  // concurrent backend-side change (e.g. a usage bump) is overwritten; same trade-off
-  // the sibling blocks already make.
+  // The backend checks the base and preserves newer usage and expansion.
   const persistLinks = (rows: LinkRow[]) => {
     void ipc
-      .collectionUpsert({ ...collection, links: rowsToLinks(rows) })
+      .collectionUpsert({ ...collection, links: rowsToLinks(rows) }, collection)
       .then(onChanged)
       .catch(() => {});
   };
   const persistVars = (rows: VarRow[]) => {
-    void ipc.collectionSetVariables(collection.id, rowsToRecord(rows)).then(onChanged).catch(() => {});
+    void ipc.collectionUpsert({ ...collection, variables: rowsToRecord(rows) }, collection).then(onChanged).catch(() => {});
   };
 
   const activeWf = useActiveWorkflow();

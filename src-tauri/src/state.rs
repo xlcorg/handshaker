@@ -141,6 +141,14 @@ impl AppState {
         let environment_file = data_dir.join("environments.json");
         let env_store = FileEnvironmentStore::load(environment_file)?;
         let collection_store = FileCollectionStore::load(data_dir.join("collections"))?;
+        // Bind legacy execution approvals before any UI or agent can change a template.
+        if let Ok(mut config) = handshaker_core::mcp::load_mcp_config(data_dir) {
+            if config.approvals.is_none() && !config.allowed_request_ids.is_empty() {
+                use handshaker_core::catalog::storage::{bind, execution_keys};
+                bind(&mut config, &execution_keys(&collection_store.catalog_snapshot()));
+                handshaker_core::mcp::store_mcp_config(data_dir, &config)?;
+            }
+        }
         let ui_state_store = FileUiStateStore::load(data_dir)?;
         let history_store = FileHistoryStore::load(&data_dir.join("history"))?;
 

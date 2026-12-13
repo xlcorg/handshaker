@@ -43,6 +43,11 @@ fn default_max_response_bytes() -> usize {
 /// What an MCP client is allowed to see and call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfig {
+    #[serde(default)]
+    pub catalog: crate::catalog::Access,
+    /// Absent only in pre-catalog profiles. An empty map grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<std::collections::BTreeMap<Uuid,String>>,
     /// `false` refuses every tool. The file is off until someone turns it on.
     #[serde(default)]
     pub enabled: bool,
@@ -85,6 +90,8 @@ impl McpConfig {
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
+            catalog: Default::default(),
+            approvals: None,
             enabled: false,
             allowed_env_ids: BTreeSet::new(),
             allowed_request_ids: BTreeSet::new(),
@@ -148,6 +155,7 @@ mod tests {
             default_timeout_ms: 4_000,
             max_response_bytes: 128,
             extra_redacted_headers: vec!["X-Custom".into()],
+            ..Default::default()
         };
         store_mcp_config(dir.path(), &cfg).unwrap();
         assert_eq!(load_mcp_config(dir.path()).unwrap(), cfg);

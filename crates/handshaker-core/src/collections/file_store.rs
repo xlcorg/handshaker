@@ -13,11 +13,12 @@ use crate::persist::{atomic_write_json, quarantine_corrupt, read_json, Envelope}
 use super::ids::CollectionId;
 use super::store::CollectionStore;
 use super::Collection;
+use crate::catalog::storage::{self, Record};
 
 #[derive(Debug)]
 pub struct FileCollectionStore {
     dir: PathBuf,
-    inner: RwLock<HashMap<CollectionId, Collection>>,
+    inner: RwLock<HashMap<CollectionId, Record>>,
     /// Files quarantined as corrupt during `load` (each moved to `<name>.corrupt`).
     recovered: Vec<PathBuf>,
 }
@@ -27,6 +28,7 @@ impl FileCollectionStore {
     pub fn load(dir: PathBuf) -> Result<Self, CoreError> {
         fs::create_dir_all(&dir)
             .map_err(|e| CoreError::Persistence(format!("create dir {}: {e}", dir.display())))?;
+        storage::recover(&dir)?;
         let mut map = HashMap::new();
         let mut recovered = Vec::new();
         for entry in fs::read_dir(&dir)
@@ -37,9 +39,9 @@ impl FileCollectionStore {
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue; // skip orphaned .tmp etc.
             }
-            match read_json::<Collection>(&path) {
+            match read_json::<Record>(&path) {
                 Ok(c) => {
-                    map.insert(c.id, c);
+                    map.insert(c.collection.id, c);
                 }
                 // A corrupt collection file is quarantined and skipped, so one bad file
                 // neither bricks startup nor drops its sibling collections.
@@ -50,7 +52,11 @@ impl FileCollectionStore {
                 }
             }
         }
-        Ok(Self { dir, inner: RwLock::new(map), recovered })
+        Ok(Self {
+            dir,
+            inner: RwLock::new(map),
+            recovered,
+        })
     }
 
     fn file_path(&self, id: CollectionId) -> PathBuf {
@@ -65,25 +71,55 @@ impl FileCollectionStore {
 }
 
 impl CollectionStore for FileCollectionStore {
+    fn catalog_snapshot(&self) -> Vec<Record> {
+        self.inner
+            .read()
+            .expect("collection store poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn commit_catalog(
+        &self,
+        batch: storage::Batch,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), crate::agent_wire::WireError> {
+        let mut guard = self.inner.write().expect("collection store poisoned");
+        storage::commit(&self.dir, &mut guard, batch, cancelled)
+    }
+
     fn list(&self) -> Vec<Collection> {
-        self.inner.read().expect("collection store poisoned").values().cloned().collect()
+        self.inner
+            .read()
+            .expect("collection store poisoned")
+            .values()
+            .map(|r| r.collection.clone())
+            .collect()
     }
 
     fn get(&self, id: CollectionId) -> Option<Collection> {
-        self.inner.read().expect("collection store poisoned").get(&id).cloned()
+        self.inner
+            .read()
+            .expect("collection store poisoned")
+            .get(&id)
+            .map(|r| r.collection.clone())
     }
 
     fn upsert(&self, collection: Collection) -> Result<(), CoreError> {
         let path = self.file_path(collection.id);
         let mut guard = self.inner.write().expect("collection store poisoned");
-        atomic_write_json(&path, &Envelope::new(collection.clone()))?;
-        guard.insert(collection.id, collection);
+        storage::require_ready(&self.dir)?;
+        let record = Record::updated(guard.get(&collection.id), collection);
+        atomic_write_json(&path, &Envelope::new(&record))?;
+        guard.insert(record.collection.id, record);
         Ok(())
     }
 
     fn delete(&self, id: CollectionId) -> Result<(), CoreError> {
         let path = self.file_path(id);
         let mut guard = self.inner.write().expect("collection store poisoned");
+        storage::require_ready(&self.dir)?;
         if path.exists() {
             fs::remove_file(&path)
                 .map_err(|e| CoreError::Persistence(format!("remove {}: {e}", path.display())))?;
@@ -128,7 +164,14 @@ mod tests {
         // Two files on disk.
         let json_count = std::fs::read_dir(dir.path())
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    == Some("json")
+            })
             .count();
         assert_eq!(json_count, 2);
 
@@ -154,8 +197,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FileCollectionStore::load(dir.path().to_path_buf()).unwrap();
         let ordered = [
-            ("zeta", "1"), ("alpha", "2"), ("mu", "3"), ("beta", "4"),
-            ("kappa", "5"), ("delta", "6"), ("iota", "7"), ("nu", "8"),
+            ("zeta", "1"),
+            ("alpha", "2"),
+            ("mu", "3"),
+            ("beta", "4"),
+            ("kappa", "5"),
+            ("delta", "6"),
+            ("iota", "7"),
+            ("nu", "8"),
         ];
         let mut c = coll(1, "c");
         for (k, v) in ordered {
@@ -171,7 +220,13 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        assert_eq!(keys, ordered.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            keys,
+            ordered
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Links are part of the persisted collection: a store reload (the app-restart
@@ -182,8 +237,14 @@ mod tests {
         let store = FileCollectionStore::load(dir.path().to_path_buf()).unwrap();
         let mut c = coll(1, "c");
         c.links = vec![
-            CollectionLink { name: "Grafana".into(), url: "https://{{host}}/d/abc".into() },
-            CollectionLink { name: "Logs".into(), url: "https://logs.example".into() },
+            CollectionLink {
+                name: "Grafana".into(),
+                url: "https://{{host}}/d/abc".into(),
+            },
+            CollectionLink {
+                name: "Logs".into(),
+                url: "https://logs.example".into(),
+            },
         ];
         store.upsert(c.clone()).unwrap();
         drop(store);
@@ -206,7 +267,10 @@ mod tests {
         let raw = std::fs::read_to_string(&path).unwrap();
         let mut doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let payload = doc.get_mut("data").expect("envelope data");
-        assert!(payload.get("links").is_some(), "links must be persisted in the first place");
+        assert!(
+            payload.get("links").is_some(),
+            "links must be persisted in the first place"
+        );
         payload.as_object_mut().unwrap().remove("links");
         std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
 
@@ -230,6 +294,10 @@ mod tests {
         let store = FileCollectionStore::load(dir.path().to_path_buf()).unwrap();
         assert_eq!(store.list().len(), 1, "the good collection still loads");
         assert!(!bad.exists(), "the corrupt file was moved aside");
-        assert_eq!(store.recovered_files().len(), 1, "the corrupt file was recorded");
+        assert_eq!(
+            store.recovered_files().len(),
+            1,
+            "the corrupt file was recorded"
+        );
     }
 }

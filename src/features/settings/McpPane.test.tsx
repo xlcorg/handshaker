@@ -9,6 +9,7 @@ import { McpPane } from "./McpPane";
 const t = messages.settings.mcp;
 
 const baseConfig = (): McpConfigIpc => ({
+  catalog: { create: false, new_roots: [], roots: {}, shared: {} },
   enabled: false,
   allowed_env_ids: [],
   allowed_request_ids: [],
@@ -167,5 +168,33 @@ describe("McpPane", () => {
     });
     renderPane();
     expect(await screen.findByText(t.environmentsEmpty)).toBeInTheDocument();
+  });
+
+  it("grants organization separately from execution and deletion", async () => {
+    const user = userEvent.setup();
+    renderPane();
+    await user.selectOptions(
+      await screen.findByLabelText(t.catalog.scope),
+      "c1",
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: t.catalog.organize }),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: t.catalog.outline }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("checkbox", { name: t.catalog.delete }),
+    ).toHaveAttribute("aria-checked", "false");
+    await waitFor(() =>
+      expect(api.mcpConfigSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          allowed_request_ids: [],
+          catalog: expect.objectContaining({
+            roots: { c1: ["organize", "outline"] },
+          }),
+        }),
+      ),
+    );
   });
 });

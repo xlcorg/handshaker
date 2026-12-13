@@ -1,16 +1,17 @@
 # MCP server
 
-The [Agent IPC contract](../../../../docs/agent-ipc-v1.md) defines the four tools and the error model. Keep the app open on the selected profile to run calls. The proxy reads the launch token after checking the endpoint. The app owns requests, environments, permissions, credentials, network calls and History.
+The [Agent IPC contract](../../../../docs/agent-ipc-v1.md) covers execution and version negotiation. The [catalog contract](../../../../docs/agent-collections.md) defines the eight management tools. Keep the app open on the selected profile to run calls. The proxy reads the launch token after checking the endpoint. The app owns requests, environments, permissions, credentials, network calls and History.
 
 ## Verify without a window
 
-Run `python3 .cursor/skills/control-app/scripts/drive-mcp.py doctor` for discovery on a closed profile. Expect `list_requests`, `get_request`, `describe_method` and `send_request`, in order. Each call returns `AppNotRunning`. Invalid arguments never echo raw values. No configuration is written.
+Run `python3 .cursor/skills/control-app/scripts/drive-mcp.py doctor` for discovery on a closed profile. Expect `list_requests`, `get_request`, `describe_method` and `send_request`, followed by the eight catalog tools in contract order. Valid calls against the closed profile return `AppNotRunning`. Invalid arguments never echo raw values. No configuration is written.
 
 Run `python3 .cursor/skills/control-app/scripts/drive-mcp.py drive` on a machine with the desktop build dependencies. The driver uses the same Rust tests as the workspace. It also supplies the freshly built executable to the app integration test.
 
 - The proxy tests drive stdio and an isolated named pipe or Unix socket. They cover both MCP startup flows, reconnects, cancellation, out-of-order replies and rejection of oversized frames.
 - The app tests cover the handshake, shared request preparation, literal overrides, server-side limits, permission changes and history writes.
-- The round trip starts with MCP off, enables it, calls all four tools, uses a cached gRPC contract and sends one loopback HTTP request. It checks the transmitted body and query, redaction, truncation, attribution and permission revocation in one session.
+- The round trip starts with MCP off, enables it, calls all four execution tools, uses a cached gRPC contract and sends one loopback HTTP request. It checks the transmitted body and query, redaction, truncation, attribution and permission revocation in one session.
+- The same client creates a catalog with empty execution grants, repeats the operation ID and verifies one catalog change. A second read finds the new request in the outline. Execution discovery stays empty and `get_request` returns `NotAllowed`.
 - Each successful response has one JSON text block equal to its structured result. The public interface exposes no History reader or bundle flag.
 
 ## Verify the desktop
@@ -34,3 +35,13 @@ the All chip selected and the search box empty.
 The script expects exactly two loopback GETs. It never retries a send.
 The saved fixture and grants remain in the isolated profile. Turn off MCP
 and clear the grants before reusing that profile for other checks.
+
+## Live catalog changes
+
+Use a fresh isolated session and the proxy built for the same checkout. Point the proxy at the session's `dataDir`. Keep both execution allowlists empty throughout.
+
+1. Open Settings → MCP, enable MCP and allow collection creation. For new agent collections select Organize and Move between collections. The prerequisite read and edit options become checked. Deletion is absent from the defaults. Capture the settings panel.
+2. Close Settings. Use `create_collection` with 100 HTTP templates pointing to loopback. Keep the window open. The root appears without a reload. Expand it and verify all IDs in `get_collection`. Repeat the original call and check for the same receipt and one root.
+3. In a second client verify empty `list_requests` and denied execution. Submit five folder creations with five moves of 20 request IDs each in one `edit_collection`. Verify five folders in the window and compare IDs. Check that an invalid final move leaves the prior tree intact.
+4. Create another root. Move one request there using both expected revisions. Check the new parent and unchanged ID. Confirm deletion fails, then grant deletion only for that root in Settings. Preview removal, confirm the row is still visible, then commit with `dry_run: false`. Delete the empty root with its latest revision. Confirm both disappear without a reload and History stays empty.
+5. Save evidence, run the session doctor and use the standard cleanup command.

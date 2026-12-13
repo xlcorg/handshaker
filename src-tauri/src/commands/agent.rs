@@ -28,6 +28,15 @@ impl AgentSink for TauriSink {
         .emit(&self.app);
     }
 
+    fn catalog_changed(&self, revision: u64, changed: Vec<uuid::Uuid>, removed: Vec<uuid::Uuid>) {
+        let _ = super::events::CatalogChanged {
+            revision,
+            changed_ids: changed.iter().map(ToString::to_string).collect(),
+            removed_ids: removed.iter().map(ToString::to_string).collect(),
+        }
+        .emit(&self.app);
+    }
+
     fn history_changed(&self, revision: u32) {
         let _ = HistoryChanged { revision }.emit(&self.app);
     }

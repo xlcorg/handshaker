@@ -32,3 +32,11 @@ pub struct HistoryChanged {
 pub struct HistoryRecordFailed {
     pub message: String,
 }
+
+/// Payload-free invalidation. The window reads one consistent catalog snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct CatalogChanged {
+    pub revision:u64,
+    pub changed_ids:Vec<String>,
+    pub removed_ids:Vec<String>,
+}

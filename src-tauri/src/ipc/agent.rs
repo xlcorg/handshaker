@@ -8,6 +8,7 @@ use crate::agent_ipc::PresenceSnap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentPresenceSnapshot {
+    pub catalog_revision:u64,
     /// Monotonic. A slower snapshot must not overwrite a newer event.
     pub revision: u64,
     pub mcp_enabled: bool,
@@ -25,6 +26,7 @@ impl From<PresenceSnap> for AgentPresenceSnapshot {
     fn from(snap: PresenceSnap) -> Self {
         Self {
             revision: snap.revision,
+            catalog_revision:snap.catalog_revision,
             mcp_enabled: snap.mcp_enabled,
             sessions: snap
                 .sessions

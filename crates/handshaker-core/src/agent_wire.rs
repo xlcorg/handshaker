@@ -81,6 +81,8 @@ pub enum CallRequest {
         env: Option<Uuid>,
     },
     SendRequest(SendParams),
+    /// Available only after a v2 handshake. Validate the named tool on both sides.
+    Catalog { tool: String, arguments: serde_json::Value },
 }
 
 #[cfg_attr(feature = "agent-schema", derive(schemars::JsonSchema))]
@@ -241,6 +243,18 @@ pub enum NotReadReason {
 pub struct WireError {
     pub code: WireErrorCode,
     pub message: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub field_path: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub next_action: Option<String>,
+}
+
+impl WireError {
+    pub fn new(code: WireErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), reason: None, field_path: None, next_action: None }
+    }
 }
 
 /// Stable `code` strings. The serde name is the PascalCase token from the spec.
@@ -261,6 +275,7 @@ pub enum WireErrorCode {
     ResultTooLarge,
     AppNotRunning,
     ConnectionLost,
+    Conflict,
     ConfigCorrupt,
     Storage,
     Internal,
