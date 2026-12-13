@@ -1,0 +1,746 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Handshaker catalog tool calls",
+  "description": "Normalized tools/call payloads for proposed Handshaker catalog tools. Omitted arguments become {}. The MCP envelope and _meta are validated separately.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "list_collections"}, "arguments": {"$ref": "#/$defs/list_collections"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "search_catalog"}, "arguments": {"$ref": "#/$defs/search_catalog"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "get_collection"}, "arguments": {"$ref": "#/$defs/get_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "create_collection"}, "arguments": {"$ref": "#/$defs/create_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "edit_collection"}, "arguments": {"$ref": "#/$defs/edit_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "move_items_between_collections"},
+        "arguments": {"$ref": "#/$defs/move_items_between_collections"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "delete_collection_entries"},
+        "arguments": {"$ref": "#/$defs/delete_collection_entries"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "delete_collection"}, "arguments": {"$ref": "#/$defs/delete_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "list_collection_versions"},
+        "arguments": {"$ref": "#/$defs/list_collection_versions"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"const": "restore_collection_version"},
+        "arguments": {"$ref": "#/$defs/restore_collection_version"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "export_collection"}, "arguments": {"$ref": "#/$defs/export_collection"}}
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {"name": {"const": "import_collection"}, "arguments": {"$ref": "#/$defs/import_collection"}}
+    }
+  ],
+  "$defs": {
+    "list_collections": {
+      "title": "List collections",
+      "description": "List accessible collection roots, permissions and revisions, including empty collections. Use search_catalog to locate a particular method or folder.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"cursor": {"$ref": "#/$defs/cursor"}}
+    },
+    "search_catalog": {
+      "title": "Search the catalog",
+      "description": "Find a collection, folder or saved request by visible name, route or method. Returns IDs, breadcrumbs and revisions. Does not reveal bodies or imply permission to send.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Literal text in visible names, HTTP methods and safe paths, or gRPC services and methods. No regular expressions or secrets."
+        },
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "kind": {"enum": ["collection", "folder", "request"]},
+        "protocol": {"enum": ["http", "grpc"], "description": "Only match requests of this protocol."},
+        "cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "get_collection": {
+      "title": "Read collection structure",
+      "description": "Read an ordered tree or subtree before editing. Start with outline for grouping. Use details for allowed templates and settings. Use get_request for an approved execution template.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collection_id"],
+      "properties": {
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "view": {
+          "enum": ["outline", "details"],
+          "default": "outline",
+          "description": "Outline includes IDs and safe routing fields. Request details only when template or settings access is needed."
+        },
+        "item_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Optional request or folder UUID to limit the read to one node and its descendants."
+        },
+        "cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "create_collection": {
+      "title": "Create a collection",
+      "description": "Create one new collection, optionally with nested folders and all requests in one call. Does not grant execution rights. Use edit_collection to change an existing tree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true to check permissions and preview the impact without writing."
+        },
+        "collection": {"$ref": "#/$defs/collection"}
+      }
+    },
+    "edit_collection": {
+      "title": "Edit one collection",
+      "description": "Apply one ordered batch inside one collection. Create folders and move existing items by ID, or change permitted templates and settings. Cannot delete. Use move_items_between_collections for transfers.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision", "operations"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true to check permissions and preview the impact without writing."
+        },
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "expected_revision": {"$ref": "#/$defs/revision"},
+        "operations": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/operation"},
+          "minItems": 1,
+          "description": "Apply in order to one tree. Use create_folder then move_items to organize existing nodes. Any failure rejects the batch."
+        }
+      }
+    },
+    "move_items_between_collections": {
+      "title": "Transfer collection items",
+      "description": "Move requests or folders between two different collections. Requires both current revisions and transfer rights. Changes inherited settings and invalidates execution grants.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "source", "destination", "item_ids", "parent"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true to check permissions and preview the impact without writing."
+        },
+        "source": {"$ref": "#/$defs/revisionCheck"},
+        "destination": {"$ref": "#/$defs/revisionCheck"},
+        "item_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/uuid"},
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Non-overlapping roots from the source collection in insertion order."
+        },
+        "parent": {
+          "oneOf": [{"$ref": "#/$defs/uuid"}, {"type": "null"}],
+          "description": "Folder in the destination collection, or null for its root."
+        },
+        "position": {"$ref": "#/$defs/position"}
+      }
+    },
+    "delete_collection_entries": {
+      "title": "Delete collection entries",
+      "description": "Remove selected requests, folders, variables or links inside one collection. Requires deletion rights. Defaults to preview. Use delete_collection for an entire root.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision", "entries"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": true,
+          "description": "Preview only by default. Pass false explicitly to apply the authorized operation."
+        },
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "expected_revision": {"$ref": "#/$defs/revision"},
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/removal"},
+          "description": "Exact targets in one revision. All removals succeed together. Preview reports descendants and affected grants."
+        }
+      }
+    },
+    "delete_collection": {
+      "title": "Delete a collection",
+      "description": "Remove an entire collection and every descendant. Requires explicit deletion rights. Defaults to preview. Use delete_collection_entries to remove selected content.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": true,
+          "description": "Preview only by default. Pass false explicitly to apply the authorized operation."
+        },
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "expected_revision": {"$ref": "#/$defs/revision"}
+      }
+    },
+    "list_collection_versions": {
+      "title": "List recovery versions",
+      "description": "Find private recovery versions, including authorized deleted roots. Returns metadata and target revisions only. Availability follows the profile retention policy.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "restore_collection_version": {
+      "title": "Restore a collection version",
+      "description": "Restore an exact previous version. May remove later changes and affect two roots. Requires current target revisions. Defaults to preview. Does not restore execution grants.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "version_id", "targets"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": true,
+          "description": "Preview only by default. Pass false explicitly to apply the authorized operation."
+        },
+        "version_id": {"$ref": "#/$defs/uuid"},
+        "targets": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/revisionCheck"},
+          "minItems": 1,
+          "description": "Every target with its current revision from list_collection_versions. Restore both sides of a transfer together."
+        }
+      }
+    },
+    "export_collection": {
+      "title": "Export a collection",
+      "description": "Create a filtered portable artifact from an authorized collection. Returns a profile-local handle and digest, valid until the artifact is removed. Use versions for rollback.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "collection_id", "expected_revision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true to check permissions and preview the impact without writing."
+        },
+        "collection_id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Collection UUID from list_collections or search_catalog."
+        },
+        "expected_revision": {"$ref": "#/$defs/revision"}
+      }
+    },
+    "import_collection": {
+      "title": "Import a collection",
+      "description": "Import an existing approved artifact into a new collection. Use its exact digest. Creates fresh IDs without grants. For Swagger, prepare a tree and call create_collection instead.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "artifact_id", "digest"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/operationId"},
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true to check permissions and preview the impact without writing."
+        },
+        "artifact_id": {"$ref": "#/$defs/artifact"},
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Copy the digest of the exact approved artifact. Changes invalidate the import."
+        },
+        "name": {"$ref": "#/$defs/name"}
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+    },
+    "name": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "revision": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Opaque revision returned by the last read. On Conflict, refresh the affected data before replanning."
+    },
+    "localRef": {
+      "type": "string",
+      "pattern": "^@[A-Za-z][A-Za-z0-9_-]*$",
+      "description": "A case-sensitive batch-local name beginning with @."
+    },
+    "node": {
+      "oneOf": [{"$ref": "#/$defs/uuid"}, {"$ref": "#/$defs/localRef"}],
+      "description": "Use the UUID from get_collection or a local @ref defined by an earlier operation."
+    },
+    "parent": {
+      "oneOf": [{"$ref": "#/$defs/node"}, {"type": "null"}],
+      "description": "Destination folder UUID, an earlier @ref or null for the collection root."
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "enabled"],
+        "properties": {
+          "key": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "value": {"type": "string"},
+          "enabled": {"type": "boolean"}
+        }
+      },
+      "description": "Keep order, duplicate keys and enabled flags. Never supply credentials."
+    },
+    "body": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {"kind": {"const": "none"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {"kind": {"enum": ["text", "json"]}, "text": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "fields"],
+          "properties": {"kind": {"const": "form"}, "fields": {"$ref": "#/$defs/rows"}}
+        }
+      ]
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "url": {"type": "string", "minLength": 1, "pattern": "\\S"}}
+    },
+    "http": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "protocol", "method", "url_template"],
+      "properties": {
+        "type": {"const": "request"},
+        "name": {"$ref": "#/$defs/name"},
+        "protocol": {"const": "http"},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]},
+        "url_template": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Absolute HTTP(S) URL after variable expansion, e.g. {{payments_base_url}}/payments/{{payment_id}}."
+        },
+        "headers": {"$ref": "#/$defs/rows"},
+        "query": {"$ref": "#/$defs/rows"},
+        "body": {"$ref": "#/$defs/body"},
+        "auth_mode": {
+          "enum": ["inherit", "off"],
+          "default": "inherit",
+          "description": "Inherit collection auth or turn it off for this request."
+        }
+      }
+    },
+    "grpc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "protocol", "address_template", "service", "method", "body_template"],
+      "properties": {
+        "type": {"const": "request"},
+        "name": {"$ref": "#/$defs/name"},
+        "protocol": {"const": "grpc"},
+        "address_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "service": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "metadata": {"$ref": "#/$defs/rows"},
+        "body_template": {"type": "string", "description": "Literal JSON template for the gRPC request."},
+        "tls_override": {"type": ["boolean", "null"]}
+      }
+    },
+    "request": {"oneOf": [{"$ref": "#/$defs/http"}, {"$ref": "#/$defs/grpc"}]},
+    "folder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "name", "items"],
+      "properties": {
+        "type": {"const": "folder"},
+        "name": {"$ref": "#/$defs/name"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      }
+    },
+    "item": {"oneOf": [{"$ref": "#/$defs/folder"}, {"$ref": "#/$defs/request"}]},
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "items"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "description": {"type": "string"},
+        "pinned": {"type": "boolean"},
+        "default_tls": {"type": "boolean"},
+        "variables": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"type": "string"},
+          "description": "Ordinary string variables only. Do not include credentials or protected values."
+        },
+        "links": {"type": "array", "items": {"$ref": "#/$defs/link"}},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      },
+      "description": "One new tree. Supply names and literal templates only. The app assigns IDs. Empty items are allowed."
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "patch"],
+          "properties": {
+            "op": {"const": "set_properties"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {"$ref": "#/$defs/name"},
+                "description": {"type": ["string", "null"]},
+                "pinned": {"type": "boolean"},
+                "default_tls": {"type": "boolean"}
+              },
+              "minProperties": 1,
+              "description": "Supply changed fields only. Omitted values survive. Arrays replace the complete visible field."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "ref", "name", "parent"],
+          "properties": {
+            "op": {"const": "create_folder"},
+            "ref": {
+              "$ref": "#/$defs/localRef",
+              "description": "Unique name for the new node, such as @billing. Usable only later in this batch."
+            },
+            "name": {"$ref": "#/$defs/name"},
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"$ref": "#/$defs/position"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "request", "parent"],
+          "properties": {
+            "op": {"const": "add_request"},
+            "ref": {
+              "$ref": "#/$defs/localRef",
+              "description": "Unique name for the new node, such as @billing. Usable only later in this batch."
+            },
+            "request": {"$ref": "#/$defs/request"},
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"$ref": "#/$defs/position"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "name"],
+          "properties": {
+            "op": {"const": "rename_item"},
+            "item": {"$ref": "#/$defs/node"},
+            "name": {"$ref": "#/$defs/name"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "items", "parent"],
+          "properties": {
+            "op": {"const": "move_items"},
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/node"},
+              "description": "Ordered nodes to move together inside this collection. Preserve IDs and templates."
+            },
+            "parent": {"$ref": "#/$defs/parent"},
+            "position": {"$ref": "#/$defs/position"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item"],
+          "properties": {
+            "op": {"const": "duplicate_item"},
+            "item": {
+              "$ref": "#/$defs/node",
+              "description": "Copy an accessible subtree. The copy receives fresh IDs and no execution grants."
+            },
+            "ref": {
+              "$ref": "#/$defs/localRef",
+              "description": "Unique name for the new node, such as @billing. Usable only later in this batch."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "protocol", "patch"],
+          "properties": {
+            "op": {"const": "patch_request"},
+            "item": {"$ref": "#/$defs/node"},
+            "protocol": {"const": "http"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]},
+                "url_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "headers": {"$ref": "#/$defs/rows"},
+                "query": {"$ref": "#/$defs/rows"},
+                "body": {"$ref": "#/$defs/body"},
+                "auth_mode": {"enum": ["inherit", "off"]}
+              },
+              "minProperties": 1,
+              "description": "Supply changed fields only. Omitted values survive. Arrays replace the complete visible field."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item", "protocol", "patch"],
+          "properties": {
+            "op": {"const": "patch_request"},
+            "item": {"$ref": "#/$defs/node"},
+            "protocol": {"const": "grpc"},
+            "patch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address_template": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "service": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "method": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                "metadata": {"$ref": "#/$defs/rows"},
+                "body_template": {"type": "string"},
+                "tls_override": {"type": ["boolean", "null"]}
+              },
+              "minProperties": 1,
+              "description": "Supply changed fields only. Omitted values survive. Arrays replace the complete visible field."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "value"],
+          "properties": {
+            "op": {"const": "set_variable"},
+            "key": {"$ref": "#/$defs/name"},
+            "value": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "new_key"],
+          "properties": {
+            "op": {"const": "rename_variable"},
+            "key": {"$ref": "#/$defs/name"},
+            "new_key": {"$ref": "#/$defs/name"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "link"],
+          "properties": {
+            "op": {"const": "add_link"},
+            "link": {"$ref": "#/$defs/link"},
+            "position": {"$ref": "#/$defs/position"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index", "link"],
+          "properties": {
+            "op": {"const": "update_link"},
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Zero-based index in the complete links list. Never use a filtered or stale list."
+            },
+            "link": {"$ref": "#/$defs/link"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index", "position"],
+          "properties": {
+            "op": {"const": "move_link"},
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Zero-based index in the complete links list. Never use a filtered or stale list."
+            },
+            "position": {"$ref": "#/$defs/position"}
+          }
+        }
+      ]
+    },
+    "revisionCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collection_id", "expected_revision"],
+      "properties": {"collection_id": {"$ref": "#/$defs/uuid"}, "expected_revision": {"$ref": "#/$defs/revision"}}
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Zero-based position after detaching the moved items. Omit to append within the appropriate group."
+    },
+    "removal": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key"],
+          "properties": {"op": {"const": "remove_variable"}, "key": {"$ref": "#/$defs/name"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "index"],
+          "properties": {
+            "op": {"const": "remove_link"},
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Zero-based index in the complete links list. Never use a filtered or stale list."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "item"],
+          "properties": {
+            "op": {"const": "delete_item"},
+            "item": {"$ref": "#/$defs/uuid"},
+            "recursive": {
+              "type": "boolean",
+              "default": false,
+              "description": "Set true only for an explicitly authorized nonempty folder removal. Includes all descendants."
+            }
+          }
+        }
+      ]
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Copy next_cursor from the previous page and keep all other filters unchanged. Omit for the first page."
+    },
+    "operationId": {
+      "$ref": "#/$defs/uuid",
+      "description": "Fresh UUID for one intended write. Retain it for an identical retry only. A preview may reuse the ID when applying the same plan."
+    },
+    "artifact": {
+      "$ref": "#/$defs/uuid",
+      "description": "Opaque app-managed artifact handle from export or approved file handoff. Never pass a file path."
+    }
+  }
+}

@@ -1,45 +1,47 @@
 # Handshaker Agent IPC v1
 
-Спецификация для реализации · 11 декабря 2026 г.
+Implementation specification · December 11, 2026 · Updated December 13, 2026
 
-Агент вызывает четыре MCP-инструмента через stdio. Процесс `handshaker-mcp` переводит их в вызовы по локальному соединению. Запущенный Handshaker проверяет разрешения, читает сохранённые запросы и выполняет HTTP, gRPC и reflection через свой `AppState`. Приложение отвечает за OAuth, маскирование данных и запись истории для GUI.
+An agent calls four MCP tools over stdio. The `handshaker-mcp` process forwards those calls over a local connection. The running Handshaker app checks permissions, reads saved requests and uses its `AppState` to make HTTP requests, invoke gRPC methods and perform reflection. The app handles OAuth, redacts sensitive data and records requests in History.
 
-## Публичный контракт MCP
+## Public MCP contract
 
-`initialize` и `tools/list` доступны при закрытом приложении. Прокси подключается к Handshaker при первом вызове инструмента. Профиль выбирается через `--data-dir` или стандартный каталог приложения. Единственный источник запросов и окружений для v1 — открытый профиль. Режим `--bundle` исключён.
+`initialize`, `server/discover` and `tools/list` work even when Handshaker is closed. The proxy answers them locally and starts the IPC handshake in the background during MCP startup. The profile comes from `--data-dir` or the default application data directory. The open profile is the sole source of requests and environments in v1. The proxy does not support `--bundle`.
 
-| Инструмент | Аргументы | Результат |
+| Tool | Arguments | Result |
 | --- | --- | --- |
-| `list_requests` | `{}` | `{requests, environments, limits}`. Только разрешённые существующие записи. Пустые списки при включённом MCP допустимы. |
-| `get_request` | `{request_id}` | Сохранённый шаблон, который агент может посмотреть перед заменой тела или query. |
-| `describe_method` | `{request_id, env?}` | `{service, method, client_streaming, server_streaming, input_schema, output_schema, skeleton}`. Для gRPC. Использует общий `ContractRead`, включая reflection при необходимости. При отсутствии `env` разрешение адреса использует только данные коллекции. |
-| `send_request` | `{request_id, env, body_override?, query_override?, timeout_ms?}` | `SendReport` для одного HTTP-запроса или унарного gRPC-вызова. Потоковый RPC отклоняется до отправки прикладного вызова. |
+| `list_requests` | `{}` | `{requests, environments, limits}`. Includes only existing entries the user has allowed. Either list can be empty when MCP is enabled. |
+| `get_request` | `{request_id}` | The saved template for the agent to inspect before overriding the body or query. |
+| `describe_method` | `{request_id, env?}` | `{service, method, client_streaming, server_streaming, input_schema, output_schema, skeleton}` for a gRPC method. Uses the shared `ContractRead`, including reflection when needed. If `env` is omitted, only collection data is used to resolve the address. |
+| `send_request` | `{request_id, env, body_override?, query_override?, timeout_ms?}` | A `SendReport` for one HTTP request or unary gRPC call. The app rejects a streaming RPC before invoking the service method. |
 
-`request_id` и `env` — UUID-строки из `list_requests`. Необязательные аргументы можно пропустить. Лишние поля в аргументах отклоняются. Активный черновик и выбранное в GUI окружение не подставляются. MCP не публикует инструмент чтения истории или идентификатор попытки отправки.
+`request_id` and `env` are UUID strings from `list_requests`. Callers may omit optional arguments. The proxy rejects extra fields. It never substitutes the active draft or the environment selected in the GUI. MCP exposes neither a history reader nor a send attempt ID.
 
-- `requests[]` содержит `{id, collection_id, collection, name, protocol, target, method}`. `protocol` принимает `http` или `grpc`. Для HTTP `method` — HTTP-метод. Для gRPC это полное имя `/package.Service/Method`.
-- `environments[]` содержит `{id, name, variable_keys}`. Агент получает имена переменных. Их значения и параметры учётных данных остаются в приложении.
-- `get_request` возвращает поля записи `requests[]` и `{body_template, query, headers, auth_kind}`. Тело сохраняет исходный тип. Для gRPC это JSON. Для JSON и текста передаётся `{kind, text}`, для формы — `{kind:"form", fields}`, для пустого тела — `{kind:"none"}`. Сохранённые строки формы, query и заголовков имеют вид `{key, value, enabled}`. `auth_kind` допускает `inherit` для унаследованной настройки.
-- Для `describe_method` схема содержит `{root, messages, enums}`. `messages[]` содержит `{full_name, fields}`, `enums[]` — `{full_name, values:[{name, number}]}`. Каждое поле содержит `proto_name, json_name, number, type_label, value_kind, repeated, optional, message_type, enum_type, oneof_group`. Последние три значения допускают `null`. `skeleton` — строка с JSON-примером входного сообщения или `null`. Флаги потоков позволяют агенту увидеть, поддерживает ли `send_request` этот метод.
+- Each entry in `requests[]` contains `{id, collection_id, collection, name, protocol, target, method}`. The `protocol` is `http` or `grpc`. The `method` is the HTTP verb or the fully qualified gRPC method name `/package.Service/Method`.
+- Each entry in `environments[]` contains `{id, name, variable_keys}`. The agent sees variable names. Values and credential settings stay in the app.
+- `get_request` returns the fields of a `requests[]` entry plus `{body_template, query, headers, auth_kind}`. The body retains its original type. A gRPC body is JSON. JSON and text use `{kind, text}`, forms use `{kind:"form", fields}` and an empty body uses `{kind:"none"}`. Saved form fields, query rows and headers have the shape `{key, value, enabled}`. An inherited auth setting has `auth_kind` set to `inherit`.
+- Each schema returned by `describe_method` contains `{root, messages, enums}`. Entries in `messages[]` contain `{full_name, fields}` and entries in `enums[]` contain `{full_name, values:[{name, number}]}`. Each field contains `proto_name, json_name, number, type_label, value_kind, repeated, optional, message_type, enum_type, oneof_group`. The last three values may be `null`. The `skeleton` is a string containing a sample JSON input message or `null`. The streaming flags tell the agent whether `send_request` supports the method.
 
-### Замена тела и query
+### Body and query overrides
 
-`body_override` заменяет тело целиком. Каждая строка ниже показывает отдельный вариант.
+`body_override` replaces the entire body. Each line shows one supported variant.
 
 ~~~ndjson
 {"kind":"json","text":"{\"title\":\"{{literal}}\"}"}
-{"kind":"text","text":"готово"}
+{"kind":"text","text":"ready"}
 {"kind":"form","fields":[{"key":"page","value":"1"}]}
 {"kind":"none"}
 ~~~
 
-Без override приложение использует сохранённый шаблон с обычной подстановкой переменных и встроенных значений. Данные override передаются буквально, включая `{{...}}` в именах и значениях query и form. JSON по-прежнему проверяется и для gRPC кодируется по protobuf-схеме. Подстановка в сохранённые поля, OAuth и обычное URL-кодирование работают как при отправке из GUI.
+Without an override, the app expands variables and built-ins in the saved template as usual. Override data is literal, including `{{...}}` in the names and values of query rows and form fields. The app still validates JSON and encodes gRPC input against the protobuf schema. Substitution in saved fields, OAuth and URL encoding work as they do for requests sent from the GUI.
 
-В `handshaker-core` пути `Sender::send` и `Sender::send_http` принимают типизированные overrides отдельно от сохранённого шаблона. При подготовке запроса ядро сначала выбирает источник для тела и списка query. Только выбранные поля из шаблона проходят разрешение переменных и `expand_builtins`. Заменённые поля пропускаются целиком, поэтому неизвестная переменная в старом теле или старой строке query не блокирует отправку. Выбранные литералы сразу поступают на проверку типа и кодирование. GUI использует тот же путь с пустыми overrides.
+In `handshaker-core`, `Sender::send` and `Sender::send_http` accept typed overrides separately from the saved template. The core selects the source of the body and the query rows before it prepares the request. Only selected template fields go through variable resolution and `expand_builtins`. Replaced fields are skipped entirely, so an unknown variable in the original body or query cannot block a send. Literal values go directly to type checking and encoding. The GUI uses the same path with empty overrides.
 
-Для gRPC допустим только `kind:"json"`. Для HTTP тип замены должен совпадать с типом сохранённого тела. При сохранённом `none` допустим любой тип. Явный `kind:"none"` очищает любое HTTP-тело. Строковый shorthand отсутствует. `query_override` допускается только для HTTP и заменяет весь список строк query шаблона. `[]` очищает список. Строки имеют вид `{key, value}`, порядок и повторяющиеся ключи сохраняются. Параметры, записанные непосредственно в сохранённом URL, остаются частью URL. Адрес, метод, заголовки, auth и TLS задаёт сохранённый запрос.
+For gRPC, only `kind:"json"` is valid. For HTTP, the override must match the saved body type, with two exceptions. A saved `none` accepts any type, and an explicit `kind:"none"` clears any HTTP body. There is no string shorthand.
 
-### Отчёт об отправке
+`query_override` applies only to HTTP and replaces all query rows in the template. An empty array `[]` clears them. Rows have the shape `{key, value}` and retain their order and duplicate keys. Parameters embedded in the saved URL remain part of that URL. The saved request determines the address, method, headers, auth and TLS settings.
+
+### Send report
 
 ~~~json
 {
@@ -58,110 +60,122 @@
 }
 ~~~
 
-`executed` описывает вызов после выбора окружения и применения overrides. `target` — отображаемый адрес: userinfo, query и fragment удалены, подстановки в пути показаны именами переменных. `query_keys` содержит имена включённых строк query без раскрытия подставленных значений в именах. `auth_kind` сообщает фактически выбранный способ авторизации. `tls_used` описывает соединение, от которого получен ответ. `elapsed_ms` отсчитывается от начала выполнения в приложении до результата. Для gRPC `status.protocol` равен `grpc`, `code` — числовой gRPC-статус, `message` — его сообщение. Ответы HTTP 4xx/5xx и полученные от сервиса non-OK gRPC входят в `SendReport`.
+`executed` describes the call after environment selection and overrides. The display address in `target` omits userinfo, the query and the fragment. Path substitutions appear as variable names. `query_keys` lists the names of enabled query rows without exposing values substituted into those names. `auth_kind` reports the auth method actually used. `tls_used` describes the connection that returned the response. `elapsed_ms` measures time from the start of execution in the app to the result.
 
-Для HTTP `ReqwestTransport` вычисляет `response.url().scheme() == "https"` на полученном `reqwest::Response` после обработки редиректов. Транспорт передаёт этот флаг вместе с ответом в `HttpSendReport`. Если `Sender` обновил OAuth-токен и получил второй ответ, `executed.tls_used` берётся из ответа, вошедшего в отчёт. При остановленном редиректе это соединение, вернувшее 3xx. Конечный URL остаётся внутри транспорта. В старых записях истории отсутствие флага означает, что способ соединения неизвестен.
+For gRPC, `status.protocol` is `grpc`, `code` is the numeric gRPC status and `message` is the status message. HTTP 4xx and 5xx responses and non-OK gRPC statuses received from the service are valid `SendReport` results.
 
-Приложение маскирует значения `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` и заголовков из `extra_redacted_headers` как `***` без учёта регистра. Это относится также к возвращаемой gRPC metadata. Маскирование выполняется до записи кадра. Ошибки содержат диагностический текст без токена IPC, OAuth-секретов и разрешённых значений параметров URL. Тело ответа разрешённого сервиса остаётся доступным агенту в пределах лимита.
+For HTTP, `ReqwestTransport` evaluates `response.url().scheme() == "https"` on the `reqwest::Response` after redirect handling. The transport passes this flag with the response to `HttpSendReport`. If `Sender` refreshes an OAuth token and receives a second response, `executed.tls_used` comes from the response included in the report. If redirect handling stops at a 3xx, the flag describes the connection that returned that 3xx. The final URL stays inside the transport. In older history records, a missing flag means the connection type is unknown.
 
-| `body.state` | Остальные поля | Значение |
+The app replaces the values of `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` and all headers in `extra_redacted_headers` with `***`. Matching is case-insensitive and also applies to returned gRPC metadata. Redaction happens before the app writes the frame. Error messages omit the IPC token, OAuth secrets and resolved URL parameter values. The agent can read the response body of an allowed service up to the configured limit.
+
+| `body.state` | Other fields | Meaning |
 | --- | --- | --- |
-| `empty` | — | Ответ получен, тело пустое. |
-| `complete` | `text, bytes` | Полное текстовое представление, размер в байтах UTF-8. |
-| `truncated` | `text, shown_bytes, total_bytes` | Префикс текста на границе UTF-8. `total_bytes` допускает `null` при неизвестном полном размере. |
-| `binary` | `bytes` | Бинарное тело. `bytes` допускает `null` при неизвестной длине. |
-| `not_read` | `reason:"read_cap", read_bytes` | Транспорт подтвердил локальное превышение предела чтения. `read_bytes` допускает `null`. |
+| `empty` | — | The response arrived with an empty body. |
+| `complete` | `text, bytes` | The full text and its size in UTF-8 bytes. |
+| `truncated` | `text, shown_bytes, total_bytes` | A prefix ending at a UTF-8 character boundary. `total_bytes` may be `null` when the full size is unknown. |
+| `binary` | `bytes` | A binary body. `bytes` may be `null` when the length is unknown. |
+| `not_read` | `reason:"read_cap", read_bytes` | The transport confirmed that the local read limit was exceeded. `read_bytes` may be `null`. |
 
-Для HTTP приложение ограничивает накопление тела во время чтения. При достижении предела сохраняет текстовый префикс либо сообщает о бинарном содержимом. Полный размер указывает только при известной длине в тех же единицах. Для gRPC предел декодирования одного сообщения равен 16 MiB. `max_response_bytes` ограничивает выдаваемый JSON. Один код `OUT_OF_RANGE` не устанавливает причину `read_cap`: при неизвестном происхождении сохраняется gRPC-статус.
+For HTTP, the app limits how much of the body it buffers while reading. At the limit, it retains a text prefix or reports binary content. It reports the full size only when the length is known in the same units. For gRPC, the decode limit is 16 MiB per message. `max_response_bytes` limits the JSON returned to the agent. An `OUT_OF_RANGE` status alone does not establish `read_cap`. If the cause is unknown, preserve the gRPC status.
 
-## Разрешения и таймауты
+## Permissions and timeouts
 
-В начале каждого `Call` приложение берёт один снимок `mcp_config.json` и проверяет `enabled`. Недостающий конфиг означает отключённый MCP. Для `get_request`, `describe_method` и `send_request` оно проверяет ID запроса. Для каждого явно переданного `env` оно также проверяет ID окружения. `list_requests` фильтрует оба списка. Приложение сверяет разрешённые ID с текущими хранилищами профиля. Проверки предшествуют reflection, OAuth и отправке.
+At the start of each `Call`, the app takes one snapshot of `mcp_config.json` and checks `enabled`. A missing file means MCP is disabled. The app checks the request ID for `get_request`, `describe_method` and `send_request`. It also checks the environment ID for every explicit `env`. `list_requests` filters both lists. The app checks allowed IDs against the current profile stores before reflection, OAuth or a send.
 
-Вызов использует этот снимок до завершения, включая таймаут, маскирование ответа и лимит выдачи. Изменения через GUI или файл учитываются при следующем чтении настроек для `Call`. Если во время отправки пользователь отключил MCP, приложение доставляет результат принятого вызова, а следующий вызов получает `Disabled`. Соединение остаётся открытым. Изменение настроек не инициирует отмену или событие отзыва.
+Each call uses its snapshot through completion, including the timeout, redaction rules and response limit. Changes made in the GUI or on disk take effect the next time a `Call` reads the settings. If the user disables MCP during a send, the app delivers the result of the accepted call and returns `Disabled` on the next call. The connection stays open. A settings change triggers neither cancellation nor a revocation event.
 
-`limits` содержит `default_timeout_ms`, `max_timeout_ms` и `max_response_bytes`. В v1 оба таймаута равны. Таймаут по умолчанию составляет 15 000 мс, лимит тела — 65 536 байт. При чтении конфигурации приложение применяет те же границы, что и GUI: 1 000–300 000 мс и 1 024–4 194 304 байта. `send_request.timeout_ms` принимает целое от 1 до текущего `max_timeout_ms`, при пропуске действует `default_timeout_ms`. Таймаут приложения охватывает разрешение шаблонов, OAuth и сетевой вызов. Для `describe_method` действует тот же таймаут по умолчанию.
+`limits` contains `default_timeout_ms`, `max_timeout_ms` and `max_response_bytes`. The two timeouts are equal in v1. The defaults are 15,000 ms and 65,536 bytes. When reading the configuration, the app enforces the same bounds as the GUI, 1,000–300,000 ms and 1,024–4,194,304 bytes. `send_request.timeout_ms` accepts an integer from 1 through the current `max_timeout_ms`. Omitting it selects `default_timeout_ms`. The app timeout covers template resolution, OAuth and the network call. The same default timeout applies to `describe_method`.
 
-## Локальный транспорт и сессия
+## Local transport and session
 
-- Клиент и приложение используют общий алгоритм поиска endpoint по каноническому `data_dir`. Идентификатор профиля — первые 12 hex-цифр UUID v5 от пути (namespace `NAMESPACE_URL`, имя — байты канонического пути Unix или UTF-16LE канонического пути Windows). На Unix приложение создаёт `handshaker/<id>.sock` в `XDG_RUNTIME_DIR` либо выбирает приватный `handshaker-<uid>` в системном временном каталоге. Если путь в `XDG_RUNTIME_DIR` не помещается в `sun_path`, обе стороны используют тот же короткий путь в приватном временном каталоге. Каталог имеет режим `0700`, сокет — `0600`. Обе стороны проверяют UID другой стороны.
-- На Windows используется `\\.\pipe\handshaker-agent-<id>`. Платформенный код живёт в отдельном внутреннем крейте `handshaker-agent-ipc-win`, который приложение и прокси подключают только для `cfg(windows)`. Крейт предоставляет безопасный Rust API для создания канала и приватного файла токена, а также для подключения с проверкой владельца. Он изолирует необходимые вызовы Win32 и `unsafe`. В `handshaker-core` и `handshaker-mcp` сохраняется `unsafe_code = "forbid"`.
-- Для каждого экземпляра pipe приложение задаёт владельцем SID текущего пользователя, устанавливает приватный DACL при создании через `create_with_security_attributes_raw` и включает `reject_remote_clients(true)`. `first_pipe_instance(true)` используется только для первого экземпляра. Такие же права с момента создания действуют для временного файла токена. Прокси сверяет SID владельца уже открытого дескриптора канала со своим SID. При несовпадении или ошибке проверки он закрывает этот дескриптор и возвращает `Unauthorized` до отправки первого байта `hello`. [Tokio ServerOptions](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/struct.ServerOptions.html) · [Права доступа к named pipe](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
-- Приложение сначала получает исключительное владение endpoint профиля, затем публикует случайный токен запуска в `<data_dir>/agent_ipc.token`. Временный файл создаётся сразу с приватными правами и заменяет файл токена атомарно. Второй процесс с тем же профилем не меняет endpoint или токен первого. После сбоя следующий владелец проверяет отсутствие действующего владельца, убирает устаревший endpoint и выпускает новый токен. Прокси читает токен при подключении. Коллекции, конфиг и историю читает только приложение.
-- Один кадр — один объект JSON в UTF-8 и завершающий LF. Максимум 8 MiB на весь сериализованный объект без LF, в обоих направлениях. Получатель ограничивает буфер до разбора. Для слишком большого исходящего результата приложение сначала сокращает текст тела, если это возможно. Если результат всё ещё велик, возвращает `ResultTooLarge` по ID этого вызова. Получение некорректного или слишком большого входного кадра закрывает соединение.
-- Listener принимает подключения и при `enabled:false`. После проверки версии и токена корректный `hello` получает `welcome` независимо от положения переключателя MCP. Значение `enabled` проверяется для каждого `call`: пока MCP выключен, все четыре инструмента возвращают `Disabled`. После включения следующий вызов использует ту же сессию. `welcome.limits` описывает настройки на момент соединения, `list_requests.limits` — на момент вызова.
+### Connecting from MCP
 
-### Кадры
+Keep MCP protocol versions separate from the local Agent IPC version. [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) supports standalone `server/discover` and direct requests. Validate the required protocol version and client capabilities in [request metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta). The [2025-11-25 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) uses `initialize`. Follow the negotiated format for discovery and responses. A live IPC connection represents profile presence only.
 
-Имена кадров на проводе имеют регистр `snake_case`. Таблица перечисляет поля помимо `frame`.
+Order `tools/list` deterministically. Keep it independent of IPC availability, active connections and previous calls. Check profile permissions at invocation. Never represent a connection as authorization. See the [catalog design review](agent-mcp-review.md) for the proposed discovery and error tests.
 
-| Направление | `frame` | Поля |
+Start a background connection after a valid `initialize` or `server/discover`, or on a direct `tools/list` or first `tools/call` if the client skipped those steps. In `rmcp 3.13.0`, `server/discover` can be a standalone probe. A client using inline metadata can issue requests without sending `notifications/initialized`. For the legacy lifecycle, read the client label from initialization. In MCP 2026-07-28, take it from the current request metadata. If omitted, use “MCP client” and a null version in the IPC hello. Never authorize by label. All MCP startup and discovery responses are independent of IPC availability.
+
+All entry points in one proxy process share a single verified connection to the selected profile. Concurrent requests join the same connection attempt. Once the app accepts `hello` and sends `welcome`, the session is connected and idle with `in_flight = 0`. Connecting requires no tool call. A real tool call can use the resulting session as soon as it is ready.
+
+If the app is absent, return `AppNotRunning` for the attempted tool call. While stdio stays open, retry only connection setup and the handshake in the background with bounded backoff. This lets Handshaker show the idle agent when the app starts later or restarts. Verify the endpoint and read the current launch token on each connection. Never queue a failed tool call for later execution or replay a transmitted `call`. When stdio closes, stop reconnecting and close the session.
+
+### Endpoint and framing
+
+- The proxy and app use the same endpoint lookup algorithm for the canonical `data_dir`. The profile ID is the first 12 hex digits of a UUID v5 in `NAMESPACE_URL`. The name is the canonical path as raw bytes on Unix or UTF-16LE on Windows. On Unix, the app creates `handshaker/<id>.sock` under `XDG_RUNTIME_DIR` or uses a private `handshaker-<uid>` directory under the system temporary directory. If the path under `XDG_RUNTIME_DIR` exceeds `sun_path`, both sides use the same shorter path in the private temporary directory. The directory mode is `0700` and the socket mode is `0600`. Each peer verifies the other's UID.
+- Windows uses `\\.\pipe\handshaker-agent-<id>`. The app and proxy depend on the internal `handshaker-agent-ipc-win` crate only under `cfg(windows)`. Its safe Rust API creates the pipe and private token file and verifies ownership when connecting. It isolates Win32 calls and `unsafe` code. Both `handshaker-core` and `handshaker-mcp` retain `unsafe_code = "forbid"`.
+- For every pipe instance, the app sets the owner to the current user's SID, applies a private DACL at creation via `create_with_security_attributes_raw` and enables `reject_remote_clients(true)`. Only the first instance uses `first_pipe_instance(true)`. The temporary token file has the same private permissions from creation. The proxy compares the owner SID on the open pipe handle with its own SID. If they differ or verification fails, the proxy closes the handle and returns `Unauthorized` before sending any byte of `hello`. See [Tokio ServerOptions](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/struct.ServerOptions.html) and [Named pipe security and access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights).
+- The app acquires exclusive ownership of the profile endpoint before publishing a random launch token in `<data_dir>/agent_ipc.token`. It creates a private temporary file and atomically replaces the token file. A second process using the same profile leaves the first process's endpoint and token intact. After a crash, the next owner checks that no live owner remains, removes the stale endpoint and issues a fresh token. The proxy reads the token when connecting. Only the app reads collections, configuration and history.
+- A frame is one UTF-8 JSON object followed by LF. In both directions the entire serialized object may occupy at most 8 MiB, excluding LF. The receiver caps its buffer before parsing. For an oversized outgoing result, the app first shortens the body text if possible. If the result still exceeds the limit, the app returns `ResultTooLarge` for that call ID. A malformed or oversized incoming frame closes the connection.
+- The listener accepts connections even with `enabled:false`. After verifying the version and token, the app responds to a valid `hello` with `welcome` regardless of the MCP switch. It checks `enabled` on each `call`. All four tools return `Disabled` while MCP is off. After the user enables MCP, the next call uses the same session. `welcome.limits` reflects settings at connection time and `list_requests.limits` reflects settings at call time.
+
+### Frames
+
+Frame names use `snake_case` on the wire. The table lists fields in addition to `frame`.
+
+| Direction | `frame` | Fields |
 | --- | --- | --- |
-| Прокси → приложение | `hello` | `protocol:1, token, client:{name, version}, mcp_pid, mcp_version`. Версия клиента может быть `null`. |
-| Приложение → прокси | `welcome` | `protocol:1, session_id, app_version, data_dir, limits`. `session_id` — внутренний UUID. |
-| Приложение → прокси | `rejected` | `error:{code, message}`. Отказ до создания сессии, после ответа соединение закрывается. |
-| Прокси → приложение | `call` | `id, call:{method, ...аргументы}`. Имена методов и аргументов совпадают с MCP. |
-| Приложение → прокси | `reply` | `id, outcome:{status:"ok", reply}` или `id, outcome:{status:"err", error:{code, message}}`. |
-| Прокси → приложение | `cancel` | `id` активного вызова. |
-| Прокси → приложение | `ping`, `bye` | Без дополнительных полей. `bye` завершает сессию. |
-| Приложение → прокси | `pong` | Без дополнительных полей. |
+| Proxy → app | `hello` | `protocol:1, token, client:{name, version}, mcp_pid, mcp_version`. The client version may be `null`. |
+| App → proxy | `welcome` | `protocol:1, session_id, app_version, data_dir, limits`. `session_id` is an internal UUID. |
+| App → proxy | `rejected` | `error:{code, message}`. The app rejects the connection before creating a session and closes it after sending the response. |
+| Proxy → app | `call` | `id, call:{method, ...arguments}`. Method and argument names match MCP. |
+| App → proxy | `reply` | `id, outcome:{status:"ok", reply}` or `id, outcome:{status:"err", error:{code, message}}`. |
+| Proxy → app | `cancel` | The `id` of an active call. |
+| Proxy → app | `ping`, `bye` | No additional fields. `bye` ends the session. |
+| App → proxy | `pong` | No additional fields. |
 
-После `welcome` обмен для пустого списка выглядит так. Каждая строка содержит один кадр.
+An empty list exchange after `welcome` uses one frame per line.
 
 ~~~ndjson
 {"frame":"call","id":7,"call":{"method":"list_requests"}}
 {"frame":"reply","id":7,"outcome":{"status":"ok","reply":{"requests":[],"environments":[],"limits":{"default_timeout_ms":15000,"max_timeout_ms":15000,"max_response_bytes":65536}}}}
 ~~~
 
-Прокси назначает возрастающий `id: u64` внутри соединения. Это технический ключ для `reply` и `cancel`. Одновременно допустимы 4 вызова на сессию и 8 на процесс приложения. Сверх лимита приложение сразу возвращает `Busy`. Ответы могут прийти в любом порядке. Для каждого корректного `call` приложение отправляет ровно один `reply`, пока сессия открыта. Повторный `hello`, дублирующийся `id` и `call` до `welcome` нарушают протокол и закрывают соединение.
+The proxy assigns increasing `id: u64` values within each connection to correlate `reply` and `cancel` frames. The app allows four concurrent calls per session and eight per app process. It immediately returns `Busy` for excess calls. Replies may arrive in any order. While the session remains open, the app sends exactly one `reply` per valid `call`. A second `hello`, a duplicate `id` or a `call` before `welcome` violates the protocol and closes the connection.
 
-Отмена MCP передаётся как `cancel` с тем же ID. Приложение прекращает локальную работу, включая ожидание reflection или отправки. Если результат уже зафиксирован, доставляется этот результат. Поздний или повторный `cancel` игнорируется. При EOF, `bye` или истечении времени жизни соединения приложение отменяет оставшиеся вызовы сессии. Прокси посылает `ping` каждые 15 с, отсутствие входящих кадров в течение 45 с завершает сессию.
+The proxy forwards MCP cancellation as `cancel` with the same ID. The app stops local work, including waits for reflection or a send. If it has already committed a result, it delivers that result. It ignores late or repeated `cancel` frames. On EOF, `bye` or session expiry, the app cancels all remaining calls in that session. The proxy sends `ping` every 15 seconds. A session ends after 45 seconds without incoming frames.
 
-Для ожидания ответа IPC прокси использует явный `timeout_ms + 5 000` при отправке с заданным таймаутом. Для отправки без таймаута и для reflection верхняя граница ожидания — 305 000 мс. Это позволяет приложению применить обновлённый таймаут даже в старой сессии. Для `list_requests` и `get_request` ожидание составляет 5 000 мс. Истечение таймера ожидания вызывает `cancel`. Поздний ответ по этому ID отбрасывается.
+For a send with an explicit timeout, the proxy waits `timeout_ms + 5000` milliseconds for the IPC reply. For a send without an explicit timeout and for reflection, it waits at most 305,000 ms. This allows the app to apply an updated timeout even in an existing session. For `list_requests` and `get_request` the wait is 5,000 ms. On expiry the proxy sends `cancel` and discards any late reply for that ID.
 
-## Ошибки и потеря связи
+## Errors and lost connections
 
-`code` — стабильная строка из таблицы, `message` — текст для человека. Для успешного вызова прокси берёт уже отфильтрованный и обрезанный `reply` и вызывает `CallToolResult::structured(value)`. В `rmcp 3.13.0` это помещает объект в `structuredContent` и его JSON-представление в один текстовый блок `content[0]`. Разбор `content[0].text` даёт тот же объект. Текстовый блок формируется на границе MCP. Через локальный IPC приложение передаёт один `reply`, к которому применяется лимит кадра 8 MiB. [Результаты инструментов MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content)
+`code` is a stable string from the table below. `message` is human-readable. On success, the proxy passes the filtered and truncated `reply` to `CallToolResult::structured(value)`. In `rmcp 3.13.0` this places the object in `structuredContent` and its JSON representation in one text block at `content[0]`. Parsing `content[0].text` yields the same object. The proxy creates the text block at the MCP boundary. The app sends one `reply` over local IPC, subject to the 8 MiB frame limit. See [MCP structured tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content).
 
-Для ошибки инструмента прокси выставляет `isError:true` и передаёт `{code,message}` как JSON в текстовом содержимом. Ошибки конфигурации, хранилища и внутренние сбои возвращаются как JSON-RPC `-32603` с кодом причины в `data.code`.
+A malformed call envelope or unknown tool produces a JSON-RPC error. For a known tool, map invalid arguments to a safe `InvalidArgument` tool error. Do not forward raw deserialization messages. For a tool error the proxy sets `isError:true` and returns `{code,message}` as JSON in the text content. Configuration, storage and internal failures use JSON-RPC error `-32603` with the reason in `data.code`.
 
-| Код | Условие |
+| Code | Condition |
 | --- | --- |
-| `Disabled`, `NotAllowed`, `NotFound` | MCP выключен, ID вне allowlist, разрешённый объект больше не существует. |
-| `InvalidArgument`, `InvalidOverride` | Неподдерживаемая операция, аргумент или тип замены. |
-| `Execution`, `DeadlineExceeded`, `Cancelled`, `Busy` | Ошибка подготовки или выполнения, истёк таймаут, отмена или лимит параллельности. |
-| `Unauthorized`, `ProtocolMismatch` | Отказ при установлении сессии. Ошибка доступа к токену или проверки владельца также означает `Unauthorized`. |
-| `FrameTooLarge`, `ResultTooLarge` | Слишком большой кадр вызова или результат. Прокси отклоняет заведомо большой исходящий вызов до отправки. |
-| `AppNotRunning`, `ConnectionLost` | Endpoint выбранного профиля отсутствует или не слушает, либо уже начатая связь оборвалась. Коды формирует прокси. |
-| `ConfigCorrupt`, `Storage`, `Internal` | Повреждённый или несовместимый конфиг, ошибка доступа к данным, внутренняя ошибка. |
+| `Disabled`, `NotAllowed`, `NotFound` | MCP is off, the ID is outside the allowlist, or an allowed object no longer exists. |
+| `InvalidArgument`, `InvalidOverride` | An operation, argument or override type is unsupported. |
+| `Execution`, `DeadlineExceeded`, `Cancelled`, `Busy` | Preparation or execution failed, the deadline expired, the call was cancelled, or the concurrency limit was reached. |
+| `Unauthorized`, `ProtocolMismatch` | The handshake failed. Token access or owner verification failures also return `Unauthorized`. |
+| `FrameTooLarge`, `ResultTooLarge` | The call frame or result is too large. The proxy rejects an oversized outgoing call before sending it. |
+| `AppNotRunning`, `ConnectionLost` | The selected profile has no listening endpoint, or an established connection dropped. The proxy generates these codes. |
+| `ConfigCorrupt`, `Storage`, `Internal` | The configuration is corrupt or incompatible, data access failed, or an internal failure occurred. |
 
-Если `hello` требует прочитать повреждённый конфиг для `welcome.limits`, приложение возвращает `rejected` с `ConfigCorrupt`. Разрыв при чтении некорректного кадра может дойти до прокси как `ConnectionLost`.
+If the app finds a corrupt configuration while reading `welcome.limits` during the handshake, it returns `rejected` with `ConfigCorrupt`. A disconnect caused by a malformed frame may surface as `ConnectionLost` at the proxy.
 
-Прокси не повторяет переданный `Call` автоматически. При потере связи после начала передачи `send_request` он возвращает `ConnectionLost` с сообщением «Связь с Handshaker потеряна. Запрос мог быть выполнен». При таймауте или отмене после отправки исход на удалённом сервисе тоже может остаться неизвестным. То же касается `ResultTooLarge` после получения ответа сервиса. Следующий вызов может открыть новую сессию.
+The proxy never automatically retries a transmitted `Call`. If the connection drops after transmission of `send_request` begins, the proxy returns `ConnectionLost` with the message “Lost connection to Handshaker. The request may have been executed.” A timeout or cancellation after transmission can also leave the remote outcome unknown. The same applies to `ResultTooLarge` after the service has responded. A later call can use a new session.
 
-## Что видно в Handshaker
+## What users see in Handshaker
 
-Приложение регистрирует сессию после `welcome` и удаляет её при закрытии. GUI при открытии получает список сессий, число выполняющихся вызовов и состояние MCP. Бейдж обновляется при изменении любого из этих значений.
+The app registers each session after `welcome` and removes it on close. The GUI subscribes to presence changes before reading the initial snapshot of sessions, calls in flight and MCP status. It ignores stale revisions. A session stays visible between tool calls. Connection setup, discovery and keepalives do not count as calls in flight.
 
-| Сессии | Состояние MCP | Что показывает GUI |
-| --- | --- | --- |
-| Нет | Любое | Бейдж скрыт. |
-| Есть, вызовов в работе нет | Выключен | Неактивный бейдж «Агент подключён, MCP выключен». |
-| Есть, вызовов в работе нет | Включён | «Агент подключён». |
-| Есть вызов в работе | Включён | «Агент выполняет запрос». |
-| Есть ранее допущенный вызов в работе | Выключен | «MCP выключен, запрос завершается». После последнего ответа бейдж становится неактивным, пока сессия открыта. |
+Use the existing title bar indicator. Hide it with no verified session. Show a quiet static mark for an idle connection. Animate only during sustained activity across all sessions. Keep the disabled and finishing states distinguishable through an accessible status. Short calls must not flash or delay the response. See [Agent presence and future audit](agent-presence.md) for the state model.
 
-Приложение записывает агентские отправки по обычным правилам истории GUI и помечает их источником `agent` с именем клиента и внутренним ID сессии. Прежние записи читаются с источником `user`. После записи GUI получает `HistoryChanged` с ревизией. Ошибка сохранения истории показывается в приложении и не превращает уже полученный результат отправки в ошибку MCP.
+The app records agent sends under the usual History rules with source `agent`, the client name and the internal session ID. Each such row shows the same static agent mark with the client name in its tooltip and accessible label. Older records default to `user`. After a write, the GUI receives `HistoryChanged` with a revision. If saving history fails, the app shows the error and preserves the MCP result already received.
 
-## Приёмка v1
+## v1 acceptance criteria
 
-1. С закрытым Handshaker клиент видит четыре инструмента. Их вызов возвращает `AppNotRunning`.
-2. Во время принятой отправки пользователь отключает MCP. Первая отправка получает свой результат, следующий вызов в той же сессии получает `Disabled`. Отзыв окружения аналогично даёт `NotAllowed` следующему вызову с этим `env`.
-3. В сохранённых теле и строках query есть `{{missing}}`. Замена этих полей позволяет выполнить запрос. В HTTP JSON, text, именах и значениях form и query, а также в строковом поле gRPC JSON агентские `{{name}}` и `{{$guid}}` доходят до сервиса буквально. При пропуске override сохранённое поле по-прежнему обрабатывается как шаблон. `query_override:[]` очищает строки query шаблона. Маскируемые заголовки приходят в IPC как `***`.
-4. Обрыв после начала отправки оставляет ровно одну передачу команды со стороны прокси. Ответ сообщает о неизвестном исходе. Публичный результат не содержит `call_id`.
-5. Слишком большая схема даёт `ResultTooLarge`. Параллельная отправка по тому же соединению получает свой ответ. Серверный `OUT_OF_RANGE` сохраняет исходный статус.
-6. Неверный токен даёт `rejected` без ID. Второй экземпляр приложения для того же профиля не нарушает уже открытую сессию. Успешная отправка появляется в истории GUI с источником `agent`.
-7. При `enabled:false` верный `hello` получает `welcome`. GUI показывает неактивный бейдж, инструмент возвращает `Disabled`. После включения вызов проходит в той же сессии. Выключение во время этого вызова показывает его завершение, затем — неактивный бейдж.
-8. На Windows проверка прав охватывает первый и последующие экземпляры pipe и файл токена. При чужом SID владельца или ошибке чтения SID прокси возвращает `Unauthorized`. Сервер не получает ни одного байта `hello`.
-9. Переход HTTP → HTTPS в пределах разрешённого хоста даёт `executed.tls_used:true`. Если HTTP-сервер вернул 3xx, а политика остановила переход на HTTPS другого хоста, в отчёте остаются 3xx и `tls_used:false`.
-10. Для каждого из четырёх успешных инструментов `content` содержит один блок `type:"text"`. Разобранный из блока JSON равен `structuredContent`, включая маскирование и обрезку. Клиенту, читающему только `content`, доступен тот же результат.
+1. With Handshaker closed, `initialize`, `server/discover` and `tools/list` return without waiting for IPC. The client sees four tools. Calling any of them returns `AppNotRunning`. Start Handshaker later and verify that the proxy connects in the background without replaying the failed call.
+2. Disable MCP during an accepted send. The send returns its result. The next call in the same session returns `Disabled`. Revoking an environment similarly causes the next call with that `env` to return `NotAllowed`.
+3. Save `{{missing}}` in the body and query rows. Overriding those fields allows the send to proceed. Verify that `{{name}}` and `{{$guid}}` from overrides reach the service literally in HTTP JSON and text, form and query names and values, and a gRPC JSON string field. Omitting an override still expands the saved template. `query_override:[]` clears the template's query rows. Redacted headers arrive over IPC as `***`.
+4. Drop the connection after a send begins. The proxy transmits the command exactly once and reports the unknown outcome. The public result contains no `call_id`.
+5. An oversized schema returns `ResultTooLarge`. A concurrent send on the same connection receives its own reply. A server-originated `OUT_OF_RANGE` retains its original status.
+6. An incorrect token produces `rejected` without an ID. A second app instance using the same profile leaves the existing session intact. A successful send appears in History with source `agent`, a static agent mark and the client name in the tooltip.
+7. With `enabled:false`, a valid `hello` receives `welcome`. The icon is muted and idle, and tool calls return `Disabled`. Enable MCP and make a call in the same session. Disable MCP while the call is running. The icon reflects the finishing state and then returns to muted idle.
+8. On Windows, verify permissions on the first and subsequent pipe instances and the token file. If the owner SID differs or cannot be read, the proxy returns `Unauthorized`. The server receives no bytes of `hello`.
+9. An HTTP to HTTPS redirect on an allowed host yields `executed.tls_used:true`. If the HTTP server returns a 3xx and policy blocks a redirect to HTTPS on another host, the report retains the 3xx and `tls_used:false`.
+10. For each of the four tools, a successful result has one `type:"text"` block in `content`. Its parsed JSON equals `structuredContent`, including redaction and truncation. A client that reads only `content` receives the same result.
+11. Test `initialize`, standalone `server/discover` and direct `tools/list` independently. Each establishes one verified idle session before any tool call. Race discovery with initialization and the first call. Verify that the proxy shares one connection and sends only the requested call once. On stdio EOF, the session closes and background attempts stop.
+12. Verify that an idle connection is visible. Short calls do not flash. Overlapping calls share one busy period. The last disconnect hides the mark. Check tooltips, accessible names and reduced motion.
