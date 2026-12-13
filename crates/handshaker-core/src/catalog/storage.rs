@@ -2,7 +2,7 @@
 //! A durable redo record is the commit point. Startup finishes it before loading
 //! any collections. Until then neither root is published through the store.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -10,11 +10,11 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::{digest, storage_error, timestamp, walk, Code, Result, WireError};
+use super::{digest, storage_error, versions, walk, Code, Result, WireError};
 use crate::{
     collections::{Collection, CollectionId, Item},
     error::CoreError,
-    mcp::{store_mcp_config, McpConfig},
+    mcp::{load_mcp_config, store_mcp_config, McpConfig},
     persist::{atomic_write_json, read_json, Envelope},
 };
 
@@ -33,6 +33,10 @@ pub struct Record {
 
 /// User navigation and usage must not invalidate an edit or a send grant.
 pub fn content(value: &Collection) -> String {
+    digest(&authored(value))
+}
+
+pub(super) fn authored(value: &Collection) -> Collection {
     fn strip(items: &mut [Item]) {
         for item in items {
             match item {
@@ -50,7 +54,7 @@ pub fn content(value: &Collection) -> String {
     let mut clean = value.clone();
     strip(&mut clean.items);
     clean.expanded = false;
-    digest(&clean)
+    clean
 }
 
 fn semantics(c: &Collection) -> BTreeMap<Uuid, String> {
@@ -161,7 +165,20 @@ pub struct Batch {
     pub reason: String,
 }
 
-fn private(dir: &Path) -> std::result::Result<(), CoreError> {
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    #[serde(flatten)]
+    batch: Batch,
+    #[serde(default)]
+    manifest: Option<versions::Version>,
+    #[serde(default)]
+    next_index: Option<versions::Index>,
+    // Legacy journals always publish their captured permission changes.
+    #[serde(default)]
+    config_unchanged: bool,
+}
+
+pub(super) fn private(dir: &Path) -> std::result::Result<(), CoreError> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -185,8 +202,8 @@ pub fn receipt(profile: &Path, id: Uuid) -> Result<Option<Receipt>> {
     }
     read_json(&path).map(Some).map_err(|_| storage_error())
 }
-fn remove(path: &Path) -> std::result::Result<(), CoreError> {
-    match fs::remove_file(path) {
+pub(super) fn remove(path: &Path) -> std::result::Result<(), CoreError> {
+    match crate::persist::retry_shared(|| fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(CoreError::Persistence("Cannot remove catalog file".into())),
@@ -195,7 +212,8 @@ fn remove(path: &Path) -> std::result::Result<(), CoreError> {
 pub fn pending(dir: &Path) -> PathBuf {
     dir.join(".catalog-commit")
 }
-fn apply(dir: &Path, batch: &Batch) -> std::result::Result<(), CoreError> {
+fn apply(dir: &Path, journal: &Journal) -> std::result::Result<(), CoreError> {
+    let batch = &journal.batch;
     let profile = dir
         .parent()
         .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
@@ -212,10 +230,20 @@ fn apply(dir: &Path, batch: &Batch) -> std::result::Result<(), CoreError> {
             remove(&file(old.collection.id))?;
         }
     }
-    store_mcp_config(profile, &batch.config)?;
-    atomic_write_json(
-        &receipt_path(profile, batch.operation_id),
-        &Envelope::new(&batch.receipt),
+    if !journal.config_unchanged {
+        store_mcp_config(profile, &batch.config)?;
+    }
+    if versions::is_agent(&batch.reason) {
+        atomic_write_json(
+            &receipt_path(profile, batch.operation_id),
+            &Envelope::new(&batch.receipt),
+        )?;
+    }
+    versions::publish(
+        profile,
+        batch,
+        journal.manifest.as_ref(),
+        journal.next_index.as_ref(),
     )?;
     remove(&pending(dir))
 }
@@ -235,8 +263,25 @@ pub fn recover(dir: &Path) -> std::result::Result<(), CoreError> {
         .try_exists()
         .map_err(|_| CoreError::Persistence("Cannot check pending catalog change".into()))?
     {
-        let batch: Batch = read_json(&path)?;
-        apply(dir, &batch)?;
+        let journal: Journal = read_json(&path)?;
+        let profile = dir
+            .parent()
+            .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
+        versions::recover_payload(
+            profile,
+            &journal.batch,
+            journal.manifest.as_ref(),
+            journal.next_index.as_ref(),
+        )?;
+        apply(dir, &journal)?;
+    }
+    // A temp journal was never committed and may contain private templates.
+    let temp = dir.join(".catalog-commit.tmp");
+    if temp.is_file() {
+        remove(&temp)?;
+    }
+    if let Some(profile) = dir.parent() {
+        versions::clean_staged(profile)?;
     }
     Ok(())
 }
@@ -249,6 +294,7 @@ pub fn commit(
 ) -> Result<()> {
     let profile = dir.parent().ok_or_else(storage_error)?;
     require_ready(dir).map_err(|_| storage_error())?;
+    versions::clean_staged(profile).map_err(|_| storage_error())?;
     for r in &batch.before {
         if map.get(&r.collection.id) != Some(r) {
             return Err(super::conflict("stale_revision", "/expected_revision"));
@@ -264,24 +310,46 @@ pub fn commit(
             return Err(super::conflict("stale_revision", "/collection_id"));
         }
     }
-    let root = profile.join("agent-catalog");
-    private(&root.join("receipts")).map_err(|_| storage_error())?;
-    if let Some(id) = batch.version {
-        private(&root.join("versions")).map_err(|_| storage_error())?;
-        let backup = json!({"version_id":id,"created_at_ms":timestamp(),"reason":batch.reason,
-            "revisions":batch.before.iter().map(Record::revision).collect::<Vec<_>>(),
-            "checksum":digest(&batch.before),"roots":batch.before,"targets":batch.receipt.reply});
-        atomic_write_json(
-            &root.join("versions").join(format!("{id}.json")),
-            &Envelope::new(backup),
-        )
-        .map_err(|_| storage_error())?;
+    if versions::is_agent(&batch.reason) {
+        let root = profile.join("agent-catalog");
+        private(&root).map_err(|_| storage_error())?;
+        private(&root.join("receipts")).map_err(|_| storage_error())?;
     }
+    let mut current = load_mcp_config(profile).map_err(|_| storage_error())?;
+    // Resolving an empty allowlist can materialize an empty approvals map.
+    // Leave an untouched disabled profile on disk exactly as it was.
+    if !current.enabled
+        && current.allowed_request_ids.is_empty()
+        && current.approvals.is_none()
+        && batch
+            .config
+            .approvals
+            .as_ref()
+            .is_some_and(BTreeMap::is_empty)
+    {
+        current.approvals = Some(BTreeMap::new());
+    }
+    let config_unchanged = current == batch.config;
+    let next_index = versions::prepare(profile, &batch, map).map_err(|_| {
+        let _ = versions::clean_staged(profile);
+        storage_error()
+    })?;
     if cancelled() {
+        let _ = versions::clean_staged(profile);
         return Err(WireError::new(Code::Cancelled, "Cancelled"));
     }
-    atomic_write_json(&pending(dir), &Envelope::new(&batch)).map_err(|_| storage_error())?;
-    apply(dir, &batch).map_err(|_| storage_error())?;
+    let journal = Journal {
+        batch,
+        manifest: None,
+        next_index,
+        config_unchanged,
+    };
+    atomic_write_json(&pending(dir), &Envelope::new(&journal)).map_err(|_| {
+        let _ = versions::clean_staged(profile);
+        storage_error()
+    })?;
+    apply(dir, &journal).map_err(|_| storage_error())?;
+    let batch = journal.batch;
     for old in batch.before {
         map.remove(&old.collection.id);
     }

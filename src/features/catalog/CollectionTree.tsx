@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { CollectionIpc, SavedRequestIpc } from "@/ipc/bindings";
 import { CollectionNode } from "./CollectionNode";
+import { messages } from "@/lib/messages";
 import { ConfirmDeleteDialog } from "./ConfirmDeleteDialog";
 import { allContainerIds, expandedIds, flattenVisible, pathToItem } from "./treeNav";
 import { planDrop, type DragData, type DropTarget, type DropZone } from "./dnd";
@@ -359,8 +360,12 @@ export const CollectionTree = forwardRef<CollectionTreeHandle, CollectionTreePro
 
       <ConfirmDeleteDialog
         open={delTarget !== null}
-        title={delTarget?.kind === "collection" ? "Delete collection?" : "Delete request?"}
-        description="This cannot be undone."
+        title={delTarget?.kind === "collection"
+          ? messages.catalog.versions.deleteCollection
+          : delTarget && allContainerIds(collections).includes(delTarget.itemId)
+            ? messages.catalog.versions.deleteFolder
+            : messages.catalog.versions.deleteRequest}
+        description={messages.catalog.versions.deleteHint}
         onConfirm={confirmDelete}
         onOpenChange={(o) => {
           if (!o) setDelTarget(null);

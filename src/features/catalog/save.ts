@@ -1,19 +1,43 @@
-import type { ItemIpc, RequestTemplateIpc } from "@/ipc/bindings";
+import type { ItemIpc, RequestTemplateIpc, SavedRequestIpc } from "@/ipc/bindings";
 import type { Draft } from "@/features/workflow/model";
 import type { DraftOrigin } from "@/features/workflow/store";
 import { newId } from "@/lib/ids";
 import { templateOf } from "./mapping";
+import type { UseCatalogTree } from "./useCatalogTree";
 
-/** Persist an unbound draft as a NEW saved request. Returns the new request id so the
- *  caller can bind the draft origin. `addItem` is `useCatalogTree.addItem`. */
+export interface SaveDestination {
+  collectionId: string;
+  parentId: string | null;
+  newCollection?: string;
+  newFolders?: string[];
+}
+
+type CatalogWriter = Pick<UseCatalogTree, "createCollection" | "addItem">;
+
+/** Build pending ancestors in memory so Save publishes a single subtree. */
+export async function addRequestTree(
+  catalog: CatalogWriter,
+  dest: SaveDestination,
+  request: SavedRequestIpc,
+): Promise<void> {
+  const item = (dest.newFolders ?? []).reduceRight<ItemIpc>(
+    (child, name) => ({ type: "folder", id: newId(), name, items: [child], expanded: false }),
+    { type: "request", ...request },
+  );
+  if (dest.newCollection) {
+    await catalog.createCollection(dest.newCollection, { id: dest.collectionId, item });
+  } else {
+    await catalog.addItem(dest.collectionId, dest.parentId, item);
+  }
+}
+
 export async function saveNewRequest(
-  addItem: (collectionId: string, parentId: string | null, item: ItemIpc) => Promise<void>,
+  catalog: CatalogWriter,
   draft: Draft,
-  dest: { collectionId: string; parentId: string | null; name: string },
+  dest: SaveDestination & { name: string },
 ): Promise<string> {
   const id = newId();
-  await addItem(dest.collectionId, dest.parentId, {
-    type: "request",
+  await addRequestTree(catalog, dest, {
     id,
     name: dest.name,
     last_used_at: null,

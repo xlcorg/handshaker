@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, MoreHorizontal, Plus, Upload } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, History, MoreHorizontal, Plus, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,6 +19,7 @@ import { SortControl } from "./SortControl";
 import { CollectionTree, type CollectionTreeHandle } from "./CollectionTree";
 import { exportBundle } from "./transfer";
 import { useImportFlow } from "./useImportFlow";
+import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
 import { ImportSummaryDialog } from "./ImportSummaryDialog";
 import { loadUiState, patchUiState } from "./uiState";
 
@@ -55,6 +56,7 @@ export function SidebarShell({
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("alpha");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const treeRef = useRef<CollectionTreeHandle>(null);
 
   // Restore the persisted sort key once on mount (via the shared uiState cache).
@@ -158,6 +160,10 @@ export function SidebarShell({
                   <Upload />
                   {m.import}
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setHistoryOpen(true)}>
+                  <History />
+                  {messages.catalog.versions.title}
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -193,6 +199,9 @@ export function SidebarShell({
           onSetExpanded={cat.setExpanded}
         />
       </SidebarContent>
+      {historyOpen && (
+        <CollectionHistoryDialog collections={cat.tree} onClose={() => setHistoryOpen(false)} />
+      )}
       <ImportSummaryDialog
         open={importFlow.pending !== null}
         summary={importFlow.pending?.summary ?? null}

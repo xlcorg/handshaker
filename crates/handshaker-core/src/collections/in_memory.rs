@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use crate::error::CoreError;
+use crate::catalog::storage::{Batch, Record};
+use crate::agent_wire::{WireError, WireErrorCode};
 
 use super::ids::CollectionId;
 use super::store::CollectionStore;
 use super::Collection;
 
 pub struct InMemoryCollectionStore {
-    inner: RwLock<HashMap<CollectionId, Collection>>,
+    inner: RwLock<HashMap<CollectionId, Record>>,
 }
 
 impl InMemoryCollectionStore {
@@ -26,16 +28,37 @@ impl Default for InMemoryCollectionStore {
 }
 
 impl CollectionStore for InMemoryCollectionStore {
-    fn list(&self) -> Vec<Collection> {
+    fn catalog_snapshot(&self) -> Vec<Record> {
         self.inner.read().expect("collection store poisoned").values().cloned().collect()
     }
 
+    fn commit_catalog(&self, batch: Batch, cancelled: &dyn Fn() -> bool) -> Result<(), WireError> {
+        let mut map = self.inner.write().expect("collection store poisoned");
+        if cancelled() {
+            return Err(WireError::new(WireErrorCode::Cancelled, "Cancelled"));
+        }
+        if batch.before.iter().any(|r| map.get(&r.collection.id) != Some(r))
+            || batch.after.iter().any(|r| map.contains_key(&r.collection.id)
+                && !batch.before.iter().any(|b| b.collection.id == r.collection.id)) {
+            return Err(WireError::new(WireErrorCode::Conflict, "The collection changed."));
+        }
+        for r in batch.before { map.remove(&r.collection.id); }
+        for r in batch.after { map.insert(r.collection.id, r); }
+        Ok(())
+    }
+
+    fn list(&self) -> Vec<Collection> {
+        self.inner.read().expect("collection store poisoned").values().map(|r| r.collection.clone()).collect()
+    }
+
     fn get(&self, id: CollectionId) -> Option<Collection> {
-        self.inner.read().expect("collection store poisoned").get(&id).cloned()
+        self.inner.read().expect("collection store poisoned").get(&id).map(|r| r.collection.clone())
     }
 
     fn upsert(&self, collection: Collection) -> Result<(), CoreError> {
-        self.inner.write().expect("collection store poisoned").insert(collection.id, collection);
+        let mut map = self.inner.write().expect("collection store poisoned");
+        let record = Record::updated(map.get(&collection.id), collection);
+        map.insert(record.collection.id, record);
         Ok(())
     }
 

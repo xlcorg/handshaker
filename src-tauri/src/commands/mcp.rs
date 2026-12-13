@@ -295,21 +295,18 @@ mod tests {
     }
 
     fn ipc(
+        state: &AppState,
         timeout_ms: u32,
         bytes: u32,
         envs: &[&str],
         requests: &[Uuid],
         headers: &[&str],
     ) -> McpConfigIpc {
-        let record = handshaker_core::catalog::storage::Record::legacy(collection_with(vec![
-            request(10, "Get"),
-            request(11, "List"),
-        ]));
         McpConfigIpc {
             allow_deletion: false,
             catalog_revision: None,
             execution_revisions: Some(
-                execution_keys(&[record])
+                execution_keys(&state.collection_store.catalog_snapshot())
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
                     .collect(),
@@ -335,6 +332,7 @@ mod tests {
 
         let saved = state
             .mcp_config_set_impl(ipc(
+                &state,
                 50,
                 10,
                 &[
@@ -400,7 +398,7 @@ mod tests {
     fn mcp_config_set_clamps_the_upper_bounds() {
         let state = AppState::default();
         let saved = state
-            .mcp_config_set_impl(ipc(500_000, 10_000_000, &[], &[], &[]))
+            .mcp_config_set_impl(ipc(&state, 500_000, 10_000_000, &[], &[], &[]))
             .unwrap();
         assert_eq!(saved.default_timeout_ms, 300_000);
         assert_eq!(saved.max_response_bytes, 4_194_304);
@@ -426,6 +424,7 @@ mod tests {
         let request_id = Uuid::from_u128(11);
         state
             .mcp_config_set_impl(ipc(
+                &state,
                 15_000,
                 65_536,
                 &[&prod.to_string()],

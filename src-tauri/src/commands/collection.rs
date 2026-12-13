@@ -5,8 +5,9 @@
 
 use indexmap::IndexMap;
 
+use handshaker_core::catalog::{history, versions};
 use handshaker_core::collections::ids::{CollectionId, ItemId};
-use handshaker_core::collections::{tree, Item};
+use handshaker_core::collections::{tree, Collection, Item};
 use handshaker_core::error::CoreError;
 use tauri::State;
 
@@ -22,10 +23,22 @@ fn parse_opt_item_id(s: Option<String>) -> Result<Option<ItemId>, CoreError> {
 }
 
 impl AppState {
-    fn require_collection(&self, id: CollectionId) -> Result<handshaker_core::collections::Collection, CoreError> {
+    fn require_collection(&self, id: CollectionId) -> Result<Collection, CoreError> {
         self.collection_store
             .get(id)
             .ok_or_else(|| CoreError::InvalidTarget(format!("no collection {id:?}")))
+    }
+
+    /// Recheck the empty state under the same lock as agent edits and checkouts.
+    /// An empty catalog can be a deliberate choice, even after clearing history.
+    fn catalog_initialize_impl(&self, initial: CollectionIpc) -> Result<Vec<CollectionIpc>, CoreError> {
+        let _guard = self.mcp_lock.lock().expect("profile lock");
+        let mut live = self.collection_store.list();
+        if live.is_empty() && !versions::initialized(&self.data_dir)? {
+            checked_upsert(self, initial, None, false)?;
+            live = self.collection_store.list();
+        }
+        Ok(live.into_iter().map(CollectionIpc::from_core).collect())
     }
 
     pub fn collection_list_impl(&self) -> Vec<CollectionMetaIpc> {
@@ -41,48 +54,85 @@ impl AppState {
         Ok(CollectionIpc::from_core(self.require_collection(cid)?))
     }
 
+    /// Desktop commands hold the profile lock through publication and notification.
+    pub(super) fn commit_collections(
+        &self,
+        before: Vec<Collection>,
+        after: Vec<Collection>,
+        reason: &str,
+    ) -> Result<(), CoreError> {
+        let result = history::commit(
+            &self.data_dir,
+            self.collection_store.as_ref(),
+            before,
+            after,
+            reason,
+        )?;
+        if !result.changed.is_empty() || !result.removed.is_empty() {
+            self.agent.catalog_changed(result.changed, result.removed);
+        }
+        Ok(())
+    }
+
+    fn edit_collection<T>(
+        &self,
+        id: CollectionId,
+        reason: &str,
+        edit: impl FnOnce(&mut Collection) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let before = self.require_collection(id)?;
+        let mut after = before.clone();
+        let result = edit(&mut after)?;
+        self.commit_collections(vec![before], vec![after], reason)?;
+        Ok(result)
+    }
+
     #[cfg(test)]
     pub fn collection_upsert_impl(&self, collection: CollectionIpc) -> Result<(), CoreError> {
-        let core = collection.into_core()?;
-        self.collection_store.upsert(core)
+        let previous = self.collection_store.get(parse_collection_id(&collection.id)?);
+        checked_upsert(self, collection, previous.map(CollectionIpc::from_core), false)
     }
 
     pub fn collection_delete_impl(&self, id: &str) -> Result<(), CoreError> {
         let cid = parse_collection_id(id)?;
-        self.collection_store.delete(cid)
+        if let Some(before) = self.collection_store.get(cid) {
+            self.commit_collections(vec![before], vec![], "edit")?;
+        }
+        Ok(())
     }
 
     pub fn collection_set_variables_impl(&self, id: &str, vars: IndexMap<String, String>) -> Result<(), CoreError> {
         let cid = parse_collection_id(id)?;
-        let mut c = self.require_collection(cid)?;
-        c.variables = vars;
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "edit", |c| {
+            c.variables = vars;
+            Ok(())
+        })
     }
 
     pub fn collection_add_item_impl(&self, collection_id: &str, parent_id: Option<String>, item: ItemIpc) -> Result<(), CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let parent = parse_opt_item_id(parent_id)?;
         let core_item = item.into_core()?;
-        let mut c = self.require_collection(cid)?;
-        tree::add_item(&mut c.items, parent, core_item)?;
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "edit", |c| {
+            tree::add_item(&mut c.items, parent, core_item)
+        })
     }
 
     pub fn collection_rename_item_impl(&self, collection_id: &str, item_id: &str, name: String) -> Result<(), CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let iid = parse_item_id(item_id)?;
-        let mut c = self.require_collection(cid)?;
-        tree::rename_item(&mut c.items, iid, name)?;
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "edit", |c| {
+            tree::rename_item(&mut c.items, iid, name)
+        })
     }
 
     pub fn collection_move_item_impl(&self, collection_id: &str, item_id: &str, new_parent_id: Option<String>, position: u32) -> Result<(), CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let iid = parse_item_id(item_id)?;
         let new_parent = parse_opt_item_id(new_parent_id)?;
-        let mut c = self.require_collection(cid)?;
-        tree::move_item(&mut c.items, iid, new_parent, position as usize)?;
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "edit", |c| {
+            tree::move_item(&mut c.items, iid, new_parent, position as usize)
+        })
     }
 
     /// Move an item subtree from one collection into another. When source == target this is an
@@ -97,63 +147,44 @@ impl AppState {
     ) -> Result<(), CoreError> {
         let scid = parse_collection_id(source_collection_id)?;
         let tcid = parse_collection_id(target_collection_id)?;
+        if scid == tcid {
+            return self.collection_move_item_impl(source_collection_id, item_id, new_parent_id, position);
+        }
         let iid = parse_item_id(item_id)?;
         let new_parent = parse_opt_item_id(new_parent_id)?;
-
-        if scid == tcid {
-            let mut c = self.require_collection(scid)?;
-            tree::move_item(&mut c.items, iid, new_parent, position as usize)?;
-            return self.collection_store.upsert(c);
-        }
-
-        let mut src = self.require_collection(scid)?;
-        let mut tgt = self.require_collection(tcid)?;
-
-        // Detach from source (operates on loaded copies; nothing is persisted yet).
+        let source = self.require_collection(scid)?;
+        let target = self.require_collection(tcid)?;
+        let mut src = source.clone();
+        let mut tgt = target.clone();
         let snap = tree::delete_item(&mut src.items, iid)
             .ok_or_else(|| CoreError::InvalidTarget(format!("item {iid:?} not found in source")))?;
-        // Insert into target; `restore_item` validates the new parent is a folder and clamps the
-        // position. On error we return before either upsert, so stored state is untouched.
         tree::restore_item(&mut tgt.items, snap.item, new_parent, position as usize)?;
-
-        // No cross-store transaction primitive exists (the store is per-collection atomic only),
-        // so persist target-first: the target (with the item inserted) is written before the
-        // source (with the item removed). If the second write fails the item is duplicated across
-        // both collections rather than lost; if the first write fails we return before touching
-        // the source, so the item stays put. Either failure is recoverable — loss is not.
-        self.collection_store.upsert(tgt)?;
-        self.collection_store.upsert(src)
+        self.commit_collections(vec![source, target], vec![src, tgt], "transfer")
     }
 
     pub fn collection_duplicate_item_impl(&self, collection_id: &str, item_id: &str) -> Result<String, CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let iid = parse_item_id(item_id)?;
-        let mut c = self.require_collection(cid)?;
-        let new_id = tree::duplicate_item(&mut c.items, iid)?;
-        self.collection_store.upsert(c)?;
-        Ok(new_id.0.to_string())
+        self.edit_collection(cid, "edit", |c| {
+            Ok(tree::duplicate_item(&mut c.items, iid)?.0.to_string())
+        })
     }
 
     pub fn collection_delete_item_impl(&self, collection_id: &str, item_id: &str) -> Result<Option<ItemSnapshotIpc>, CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let iid = parse_item_id(item_id)?;
-        let mut c = self.require_collection(cid)?;
-        match tree::delete_item(&mut c.items, iid) {
-            Some(snap) => {
-                self.collection_store.upsert(c)?;
-                Ok(Some(ItemSnapshotIpc::from_core(snap)))
-            }
-            None => Ok(None), // idempotent: nothing to delete
-        }
+        self.edit_collection(cid, "edit", |c| {
+            Ok(tree::delete_item(&mut c.items, iid).map(ItemSnapshotIpc::from_core))
+        })
     }
 
     pub fn collection_restore_item_impl(&self, collection_id: &str, snapshot: ItemSnapshotIpc, parent_id: Option<String>, position: u32) -> Result<(), CoreError> {
         let cid = parse_collection_id(collection_id)?;
         let parent = parse_opt_item_id(parent_id)?;
         let item = snapshot.item.into_core()?;
-        let mut c = self.require_collection(cid)?;
-        tree::restore_item(&mut c.items, item, parent, position as usize)?;
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "restore", |c| {
+            tree::restore_item(&mut c.items, item, parent, position as usize)
+        })
     }
 
     pub fn collection_set_node_auth_impl(
@@ -162,9 +193,10 @@ impl AppState {
         config: SavedAuthConfigIpc,
     ) -> Result<(), CoreError> {
         let cid = parse_collection_id(collection_id)?;
-        let mut c = self.require_collection(cid)?;
-        c.auth = config.into_core();
-        self.collection_store.upsert(c)
+        self.edit_collection(cid, "edit", |c| {
+            c.auth = config.into_core();
+            Ok(())
+        })
     }
 
     pub fn collection_bump_usage_impl(
@@ -252,12 +284,15 @@ fn checked_upsert(
     state: &AppState,
     next: CollectionIpc,
     previous: Option<CollectionIpc>,
+    explicit_delete: bool,
 ) -> Result<(), CoreError> {
     use handshaker_core::catalog::storage::content;
     let mut next = next.into_core()?;
-    match (previous, state.collection_store.get(next.id)) {
+    let saved = state.collection_store.get(next.id);
+    let base = previous.map(CollectionIpc::into_core).transpose()?;
+    match (base, saved.as_ref()) {
         (None, None) => {}
-        (Some(base), Some(latest)) if content(&base.clone().into_core()?) == content(&latest) => {
+        (Some(base), Some(latest)) if content(&base) == content(latest) => {
             next.expanded = latest.expanded;
             fn preserve(items: &mut [Item], old: &[Item]) {
                 for item in items {
@@ -285,7 +320,22 @@ fn checked_upsert(
             ))
         }
     }
-    state.collection_store.upsert(next)
+    // A row's key can change while typing. A checkpoint requires a delete
+    // action and fewer persisted rows, so removing an empty draft stays free.
+    let removed = explicit_delete && saved.as_ref().is_some_and(|old| {
+        old.variables.len() > next.variables.len() || old.links.len() > next.links.len()
+    });
+    let reason = if removed { "delete_entries" } else { "edit" };
+    state.commit_collections(saved.into_iter().collect(), vec![next], reason)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn catalog_initialize(
+    state: State<'_, AppState>,
+    initial: CollectionIpc,
+) -> Result<Vec<CollectionIpc>, IpcError> {
+    state.catalog_initialize_impl(initial).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -302,9 +352,14 @@ pub async fn collection_get(state: State<'_, AppState>, id: String) -> Result<Co
 
 #[tauri::command]
 #[specta::specta]
-pub async fn collection_upsert(state: State<'_, AppState>, collection: CollectionIpc, previous: Option<CollectionIpc>) -> Result<(), IpcError> {
+pub async fn collection_upsert(
+    state: State<'_, AppState>,
+    collection: CollectionIpc,
+    previous: Option<CollectionIpc>,
+    explicit_delete: Option<bool>,
+) -> Result<(), IpcError> {
     let _guard = state.mcp_lock.lock().expect("profile lock");
-    checked_upsert(&state, collection, previous).map_err(IpcError::from)
+    checked_upsert(&state, collection, previous, explicit_delete.unwrap_or_default()).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -409,7 +464,6 @@ pub async fn collection_set_expanded(
 mod tests {
     use super::*;
     use crate::ipc::collection::{FolderIpc, GrpcTemplateIpc, RequestTemplateIpc, SavedRequestIpc};
-    use handshaker_core::collections::CollectionStore;
     use uuid::Uuid;
 
     fn empty_collection_ipc(id: u128, name: &str) -> CollectionIpc {
@@ -634,65 +688,125 @@ mod tests {
         assert!(matches!(err, CoreError::InvalidTarget(_)));
     }
 
-    // --- cross-collection move: partial-persistence failure must not lose the item ---
+    #[test]
+    fn starter_collection_is_only_created_for_a_new_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let first = state.catalog_initialize_impl(empty_collection_ipc(1, "starter")).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, cid(1));
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].current);
+        assert_eq!(entries[0].parent_id, Some(entries[1].id));
+        assert_eq!(entries[1].kind, "baseline");
+        assert!(versions::load(dir.path(), entries[1].id).unwrap().1.is_empty());
+        assert_eq!(versions::load(dir.path(), entries[0].id).unwrap().1.len(), 1);
 
-    /// Test double: an in-memory store whose `upsert` fails for one specific collection
-    /// id, simulating a partial-persistence failure (e.g. disk full) mid move.
-    struct FailUpsertOf {
-        inner: handshaker_core::collections::InMemoryCollectionStore,
-        fail_id: handshaker_core::collections::ids::CollectionId,
-    }
+        // A root created between the list and the seed command wins the race.
+        let again = state.catalog_initialize_impl(empty_collection_ipc(2, "other")).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id, cid(1));
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 2);
+        state.collection_delete_impl(&cid(1)).unwrap();
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(versions::load(dir.path(), entries[0].id).unwrap().1.is_empty());
+        drop(state);
 
-    impl handshaker_core::collections::CollectionStore for FailUpsertOf {
-        fn list(&self) -> Vec<handshaker_core::collections::Collection> {
-            self.inner.list()
-        }
-        fn get(&self, id: CollectionId) -> Option<handshaker_core::collections::Collection> {
-            self.inner.get(id)
-        }
-        fn upsert(&self, c: handshaker_core::collections::Collection) -> Result<(), CoreError> {
-            if c.id == self.fail_id {
-                return Err(CoreError::Persistence("simulated disk failure".into()));
+        for clear in [false, true] {
+            if clear {
+                versions::clear(dir.path()).unwrap();
             }
-            self.inner.upsert(c)
+            let state = AppState::load(dir.path()).unwrap();
+            let revision = state.agent.catalog_revision();
+            let reopened = state.catalog_initialize_impl(empty_collection_ipc(3, "new")).unwrap();
+            assert!(reopened.is_empty());
+            assert_eq!(state.agent.catalog_revision(), revision);
+            assert_eq!(versions::list(dir.path()).unwrap().len(), if clear { 0 } else { 3 });
         }
-        fn delete(&self, id: CollectionId) -> Result<(), CoreError> {
-            self.inner.delete(id)
-        }
-    }
-
-    fn state_with_collection_store(
-        store: std::sync::Arc<dyn handshaker_core::collections::CollectionStore>,
-    ) -> AppState {
-        AppState { collection_store: store, ..AppState::default() }
     }
 
     #[test]
-    fn move_across_target_first_keeps_item_when_persist_fails() {
-        // Seed a source (id=1) holding the request and an empty target (id=2) directly
-        // into the inner store, then wrap it so persisting the *target* fails.
-        let inner = handshaker_core::collections::InMemoryCollectionStore::new();
-        let mut src_ipc = empty_collection_ipc(1, "src");
-        src_ipc.items = vec![request_ipc(20, "r")];
-        inner.upsert(src_ipc.into_core().unwrap()).unwrap();
-        inner.upsert(empty_collection_ipc(2, "dst").into_core().unwrap()).unwrap();
+    fn desktop_transfer_publishes_one_version_and_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let mut src = empty_collection_ipc(1, "src");
+        src.items = vec![request_ipc(20, "r")];
+        state.collection_upsert_impl(src).unwrap();
+        state.collection_upsert_impl(empty_collection_ipc(2, "dst")).unwrap();
+        let revision = state.agent.catalog_revision();
 
-        let store = std::sync::Arc::new(FailUpsertOf {
-            inner,
-            fail_id: CollectionId(Uuid::from_u128(2)),
-        });
-        let state = state_with_collection_store(store);
+        state.collection_move_item_across_impl(&cid(1), &cid(20), &cid(2), None, 0).unwrap();
+        assert_eq!(state.agent.catalog_revision(), revision + 1);
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].targets.len(), 2);
+        for (index, owner) in [(0, 2), (1, 1)] {
+            let (_, roots) = versions::load(dir.path(), entries[index].id).unwrap();
+            assert_eq!(roots.len(), 2);
+            let owners: Vec<_> = roots.iter()
+                .filter(|root| !root.collection.items.is_empty())
+                .map(|root| root.collection.id.0)
+                .collect();
+            assert_eq!(owners, vec![Uuid::from_u128(owner)]);
+        }
+    }
 
-        // Move 20 from src(1) → dst(2). The target upsert fails.
-        let err = state
-            .collection_move_item_across_impl(&cid(1), &cid(20), &cid(2), None, 0)
-            .unwrap_err();
-        assert!(matches!(err, CoreError::Persistence(_)));
+    #[test]
+    fn only_removing_a_saved_row_creates_a_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let mut base = empty_collection_ipc(1, "api");
+        base.variables.insert("host".into(), "localhost".into());
+        state.collection_upsert_impl(base.clone()).unwrap();
+        let mut renamed = base.clone();
+        renamed.variables.clear();
+        renamed.variables.insert("server".into(), "localhost".into());
+        checked_upsert(&state, renamed.clone(), Some(base.clone()), false).unwrap();
+        let revision = state.agent.catalog_revision();
 
-        // The item must NOT be lost: target-first means the source removal was never
-        // persisted, so the request is still recoverable from the source collection.
+        // Removing a blank draft row sends unchanged persisted data.
+        checked_upsert(&state, renamed.clone(), Some(renamed.clone()), true).unwrap();
+        assert_eq!(state.agent.catalog_revision(), revision);
+        let mut removed = renamed.clone();
+        removed.variables.clear();
+        assert!(checked_upsert(&state, removed.clone(), Some(base), true).is_err());
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 2);
+
+        checked_upsert(&state, removed, Some(renamed), true).unwrap();
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        let (_, roots) = versions::load(dir.path(), entries[0].id).unwrap();
+        assert!(roots[0].collection.variables.is_empty());
+        // The rename stays on the preceding version as a working change.
+        let (_, previous) = versions::load(dir.path(), entries[1].id).unwrap();
+        assert_eq!(previous[0].collection.variables["server"], "localhost");
+        let (_, saved) = versions::load_snapshot(dir.path(), entries[1].id).unwrap();
+        assert_eq!(saved[0].collection.variables["host"], "localhost");
+        assert_eq!(state.agent.catalog_revision(), revision + 1);
+    }
+
+    #[test]
+    fn failed_transfer_backup_changes_neither_root_and_publishes_no_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let mut src = empty_collection_ipc(1, "src");
+        src.items = vec![request_ipc(20, "r")];
+        state.collection_upsert_impl(src).unwrap();
+        state.collection_upsert_impl(empty_collection_ipc(2, "dst")).unwrap();
+        let revision = state.agent.catalog_revision();
+
+        let marker = dir.path().join("agent-catalog/.staged-version.tmp");
+        std::fs::create_dir(&marker).unwrap();
+        assert!(state.collection_move_item_across_impl(&cid(1), &cid(20), &cid(2), None, 0).is_err());
+        assert_eq!(state.agent.catalog_revision(), revision);
+        std::fs::remove_dir(marker).unwrap();
+        drop(state);
+        let state = AppState::load(dir.path()).unwrap();
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 3);
         let src = state.collection_get_impl(&cid(1)).unwrap();
-        assert_eq!(src.items.len(), 1);
-        assert!(matches!(&src.items[0], ItemIpc::Request(r) if r.id == cid(20)));
+        assert!(matches!(&src.items[..], [ItemIpc::Request(r)] if r.id == cid(20)));
+        assert!(state.collection_get_impl(&cid(2)).unwrap().items.is_empty());
     }
 }

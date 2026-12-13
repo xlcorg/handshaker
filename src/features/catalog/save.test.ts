@@ -21,9 +21,37 @@ const template = {
 };
 
 describe("saveNewRequest", () => {
+  it("publishes pending parents and the request in a single add", async () => {
+    const catalog = { addItem: vi.fn(), createCollection: vi.fn() };
+    const id = await saveNewRequest(catalog, draft, {
+      collectionId: "c1", parentId: "f1", name: "My call", newFolders: ["Outer", "Inner"],
+    });
+    expect(catalog.addItem).toHaveBeenCalledTimes(1);
+    expect(catalog.addItem).toHaveBeenCalledWith("c1", "f1", expect.objectContaining({
+      name: "Outer", items: [expect.objectContaining({
+        name: "Inner", items: [expect.objectContaining({ type: "request", name: "My call", id, template })],
+      })],
+    }));
+    expect(catalog.createCollection).not.toHaveBeenCalled();
+  });
+
+  it("creates a complete new collection without a second write", async () => {
+    const catalog = { addItem: vi.fn(), createCollection: vi.fn() };
+    const id = await saveNewRequest(catalog, draft, {
+      collectionId: "c2", parentId: null, name: "Query", newCollection: "API", newFolders: ["Data"],
+    });
+    expect(catalog.createCollection).toHaveBeenCalledTimes(1);
+    expect(catalog.createCollection).toHaveBeenCalledWith("API", {
+      id: "c2", item: expect.objectContaining({
+        name: "Data", items: [expect.objectContaining({ id, name: "Query", template })],
+      }),
+    });
+    expect(catalog.addItem).not.toHaveBeenCalled();
+  });
+
   it("mints an id, builds a request item, adds it, and returns the id", async () => {
     const addItem = vi.fn().mockResolvedValue(undefined);
-    const id = await saveNewRequest(addItem, draft, { collectionId: "c1", parentId: "f1", name: "My call" });
+    const id = await saveNewRequest({ addItem, createCollection: vi.fn() }, draft, { collectionId: "c1", parentId: "f1", name: "My call" });
     expect(typeof id).toBe("string");
     expect(addItem.mock.calls).toEqual([
       ["c1", "f1", { type: "request", id, name: "My call", last_used_at: null, use_count: 0, template }],
@@ -65,7 +93,7 @@ describe("HTTP drafts", () => {
 
   it("saves an HTTP draft as a request whose template carries protocol http and no run state", async () => {
     const addItem = vi.fn().mockResolvedValue(undefined);
-    const id = await saveNewRequest(addItem, httpDraft, { collectionId: "c1", parentId: null, name: "POST users" });
+    const id = await saveNewRequest({ addItem, createCollection: vi.fn() }, httpDraft, { collectionId: "c1", parentId: null, name: "POST users" });
     expect(addItem.mock.calls).toEqual([
       ["c1", null, { type: "request", id, name: "POST users", last_used_at: null, use_count: 0, template: httpTemplate }],
     ]);

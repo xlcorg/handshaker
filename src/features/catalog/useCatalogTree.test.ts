@@ -5,6 +5,7 @@ import type { ItemIpc, RequestTemplateIpc } from "@/ipc/bindings";
 vi.mock("@/ipc/client", () => ({
   ipc: {
     collectionList: vi.fn(),
+    catalogInitialize: vi.fn(),
     collectionGet: vi.fn(),
     collectionUpsert: vi.fn(),
     collectionDelete: vi.fn(),
@@ -44,14 +45,48 @@ describe("useCatalogTree.reload", () => {
     expect(result.current.tree.map((c) => c.id)).toEqual(["c1"]);
   });
 
-  it("auto-creates 'My Collection' on first run (empty list)", async () => {
+  it("offers a starter collection once on an empty first load", async () => {
     vi.mocked(ipc.collectionList).mockResolvedValue([]);
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.catalogInitialize).mockImplementation(async (seed) => [seed]);
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.tree).toHaveLength(1);
     expect(result.current.tree[0].name).toBe("My Collection");
-    expect(ipc.collectionUpsert).toHaveBeenCalledTimes(1);
+    expect(ipc.catalogInitialize).toHaveBeenCalledTimes(1);
+    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+  });
+
+  it("keeps an empty version empty after restart and subsequent reloads", async () => {
+    vi.mocked(ipc.collectionList).mockResolvedValue([]);
+    vi.mocked(ipc.catalogInitialize).mockResolvedValue([]);
+    const { result } = renderHook(() => useCatalogTree());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.tree).toEqual([]);
+    await act(() => result.current.reload());
+    expect(result.current.tree).toEqual([]);
+    expect(ipc.catalogInitialize).toHaveBeenCalledTimes(1);
+    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+  });
+
+  it("does not seed on reload after the last collection disappears", async () => {
+    vi.mocked(ipc.collectionList).mockResolvedValueOnce([{ id: "c1", name: "c1" }]).mockResolvedValue([]);
+    vi.mocked(ipc.collectionGet).mockResolvedValue(col("c1"));
+    const { result } = renderHook(() => useCatalogTree());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.tree).toHaveLength(1);
+    await act(() => result.current.reload());
+    expect(result.current.tree).toEqual([]);
+    expect(ipc.catalogInitialize).not.toHaveBeenCalled();
+    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+  });
+
+  it("uses the actual catalog when an agent creates a root during startup", async () => {
+    vi.mocked(ipc.collectionList).mockResolvedValue([]);
+    vi.mocked(ipc.catalogInitialize).mockResolvedValue([col("agent")]);
+    const { result } = renderHook(() => useCatalogTree());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.tree).toEqual([col("agent")]);
+    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
   });
 
   it("currentTree from an earlier render returns the tree a later reload applied", async () => {
@@ -90,6 +125,22 @@ describe("optimistic mutations + rollback", () => {
     await waitFor(() => expect(hook.result.current.loading).toBe(false));
     return hook;
   }
+
+  it("publishes an initial subtree and collection with one write", async () => {
+    const { result } = await loaded();
+    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    const item = { ...result.current.tree[0].items[0], id: "r2" };
+    const folder: ItemIpc = { type: "folder", id: "f2", name: "Group", items: [item], expanded: false };
+    await act(async () => {
+      expect(await result.current.createCollection("Fresh", { id: "c2", item: folder })).toBe("c2");
+    });
+    expect(ipc.collectionUpsert).toHaveBeenCalledTimes(1);
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c2", name: "Fresh", items: [folder] }),
+    );
+    expect(ipc.collectionAddItem).not.toHaveBeenCalled();
+    expect(result.current.currentTree()[1].items).toEqual([folder]);
+  });
 
   it("renameItem applies immediately and persists", async () => {
     const { result } = await loaded();

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CatalogChanged, CollectionIpc } from "@/ipc/bindings";
 import { workflowStore } from "@/features/workflow/store";
 import { newHttpStep } from "@/features/http/model";
-import { reconcileDraft, watchCatalog } from "./catalogSync";
+import { notifyCollectionRestore, reconcileDraft, watchCatalog } from "./catalogSync";
 
 const events = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -110,4 +110,41 @@ it("preserves text and detaches a moved or deleted draft without retargeting it"
     draftDirty: true,
     draft: { collectionId: null, template: draft.template },
   });
+});
+
+it("reseeds settings only after an authoritative post-restore snapshot", async () => {
+  let change!: (event: CatalogChanged) => void;
+  events.changed.mockImplementation(async (fn) => {
+    change = fn;
+    return vi.fn();
+  });
+  events.presence.mockResolvedValue(vi.fn());
+  const old = root("one");
+  const restored = { ...old, variables: { host: "recovered" } };
+  let release!: () => void;
+  events.snapshot
+    .mockResolvedValueOnce({ revision: 1, collections: [old] })
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ revision: 2, collections: [old] });
+    }))
+    .mockResolvedValueOnce({ revision: 3, collections: [restored] });
+  let tree: CollectionIpc[] = [];
+  const reseed = vi.fn((_ids: string[]) => tree[0].variables);
+  const stop = watchCatalog(() => tree, (next) => { tree = next; }, async () => {}, reseed);
+  try {
+    await vi.waitFor(() => expect(tree).toEqual([old]));
+    change({ revision: 2, changed_ids: ["one"], removed_ids: [] });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const refresh = notifyCollectionRestore(["one"]);
+    change({ revision: 3, changed_ids: ["one"], removed_ids: [] });
+    expect(reseed).not.toHaveBeenCalled();
+    release();
+    await refresh;
+    expect(reseed).toHaveReturnedWith({ host: "recovered" });
+    expect(reseed).toHaveBeenCalledTimes(1);
+    expect(reseed).toHaveBeenCalledWith(["one"]);
+    expect(events.snapshot).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+  }
 });

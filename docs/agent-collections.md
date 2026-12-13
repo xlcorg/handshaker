@@ -36,7 +36,7 @@ The [JSON Schema](agent-catalog.schema.json) validates the `name` and `arguments
 | Planned version and transfer tool | Arguments | Result |
 | --- | --- | --- |
 | `list_collection_versions` | `collection_id?, cursor?` | Authorized version metadata, including recoverable deleted collections. Each entry has a version ID, time, reason, affected IDs, counts and current target revisions. |
-| `restore_collection_version` | `version_id, targets[]` | Restores the exact authorized set of collections at their expected revisions. Returns the new revisions and a version ID for undoing the restore. |
+| `restore_collection_version` | `version_id, targets[]` | Switches to a complete catalog version after checking all affected revisions. Returning to the prior point uses the same operation. |
 | `export_collection` | `collection_id, expected_revision` | Creates a portable, filtered artifact. Returns `artifact_id, digest, format, counts, omitted_fields`. |
 | `import_collection` | `artifact_id, digest, name?` | Imports the validated artifact as a new collection with fresh IDs. Returns its ID, revision, counts and fields the user must fill. |
 
@@ -65,7 +65,7 @@ The four [v1 tools](agent-ipc-v1.md#public-mcp-contract) remain separate. `list_
 | Correct the body and add paging parameters | Read the filtered request details, patch its template and set ordinary variables in one edit. |
 | Move a folder to another collection | Read both revisions and call `move_items_between_collections` once. Never simulate this by copying and deleting. |
 | Remove obsolete methods | Preview `delete_collection_entries` and check the affected counts. Apply only with a delete grant. |
-| Revert the last reorganization | Find its previous version and restore it using the current revision. No file export is needed. |
+| Revert the last reorganization | Use the desktop timeline to switch back to the prior catalog version. Preview changes to all collections first. |
 | Share or import a collection | Export a filtered artifact or import a designated artifact. Keep the original collection intact. |
 
 ### Discover the structure without sending anything
@@ -227,13 +227,15 @@ The [MCP configuration](../crates/handshaker-core/src/mcp.rs) binds each approve
 
 ## Saving a previous version is automatic
 
-The agent does not need to remember to export before editing. After validation and revision checks, Handshaker stores a private pre-change version of every affected root before the first persisted change. This applies to edits, moves, deletes and restores. A new root has no previous version. A no-op or preview produces none. Keep snapshots outside the live collections directory. Protect them like profile data. Return only an opaque version ID and metadata to MCP.
+[Catalog version history](collection-history.md) works locally even when MCP is disabled. Choose **Collections → … → Version history** to see a single timeline. Each structural change creates one version of the entire catalog, including creation or deletion of a collection. An agent reorganization or transfer is one action. A preview or an unchanged result adds nothing. The `previous_version_id` on an edit of existing collections identifies the prior point or a temporary recovery copy.
 
-The profile stores private backups under `agent-catalog/versions` and operation outcomes under `agent-catalog/receipts`. These files stay local and currently have no automatic expiration. Backups can contain protected values. Protect the directory like the live profile. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication, including settings and the receipt, before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
+An agent edit limited to fields, names or sibling order keeps a single recovery copy per affected collection outside the timeline. The next agent change to that collection replaces the copy. A user can choose **Save version** before asking for several edits. Recovery IDs expire when their snapshots are replaced, cleared or pruned. A retry of the original operation can still return its original receipt.
 
-## Planned restore and file transfer
+Private snapshots under `agent-catalog/versions` may contain credentials. The profile keeps a metadata index in `agent-catalog/history.json` and MCP outcomes under `agent-catalog/receipts`. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
 
-A version has an exact target set, schema version, checksum and source revisions. For a cross-collection move both roots belong to one version. Restore them together. For a deleted root, keep a tombstone revision so an explicit restore can detect a conflicting recreation. Verify current permissions for the historical scope, create a backup of the current state, restore the approved structure with fresh revisions, and never resurrect execution grants. Only the app can resolve protected credential material. A restore that would change a protected binding requires user action.
+## Planned MCP restore and file transfer
+
+The planned MCP switch must verify the live catalog and the destination, including added or deleted collections. A transfer always includes both sides. Show every affected collection in preview. Check the current permissions, preserve the working state of the point being left and publish fresh execution generations where required. Navigate without appending a version. Never resurrect grants. Only the app can resolve credential material. A switch that would change a protected binding requires user action.
 
 The existing [GUI bundle import](../src-tauri/src/commands/bundle.rs) merges by ID and may leave newly added items in place. It cannot undo a reorganization. The [native bundle](../crates/handshaker-core/src/bundle.rs) also contains unfiltered collection fields. Keep the portable transfer path distinct from private recovery.
 

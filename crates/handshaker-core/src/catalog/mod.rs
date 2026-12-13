@@ -1,9 +1,11 @@
 //! Profile-local catalog management. No network, reflection or secret resolution.
 mod edit;
+pub mod history;
 mod policy;
 mod read;
 pub mod schema;
 pub mod storage;
+pub mod versions;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -165,21 +167,8 @@ pub fn execute(
         .map(|r| r.collection.id.0)
         .collect();
     let noop = changed.is_empty() && removed.is_empty();
-    let approvals = storage::execution_keys(&records);
-    let next = storage::execution_keys(&after);
-    let prior = storage::execution_keys(&before);
-    let invalidated = prior
-        .iter()
-        .filter(|(k, v)| config.allowed_request_ids.contains(k) && next.get(k) != Some(*v))
-        .map(|(k, _)| *k)
-        .collect::<Vec<_>>();
-    for req in &invalidated {
-        config.allowed_request_ids.remove(req);
-    }
-    // Never inherit a grant through a copy, import or relocation.
-    storage::bind(&mut config, &approvals);
-    plan.counts
-        .insert("send_grants_invalidated", invalidated.len());
+    let invalidated = reconcile_grants(&mut config, &records, &before, &after);
+    plan.counts.insert("send_grants_invalidated", invalidated);
     let mut reply = json!({"status":if preview {"preview"}else if noop {"unchanged"}else{"committed"},
         "operation_id":op,"counts":plan.counts,"warnings":plan.warnings});
     if !plan.missing.is_empty() {
@@ -188,9 +177,18 @@ pub fn execute(
     if !preview && !plan.refs.is_empty() {
         reply["refs"] = json!(plan.refs);
     }
-    let version = (!preview && !noop && !before.is_empty()).then(Uuid::new_v4);
-    if let Some(v) = version {
-        reply["previous_version_id"] = json!(v);
+    let version = (!preview && !noop).then(Uuid::new_v4);
+    if let Some(new_id) = version.filter(|_| !before.is_empty()) {
+        // Field edits have a separate, replaceable recovery copy. A structural
+        // change creates a child, and its previous ID refers to the parent.
+        let prior = if tool == "edit_collection" && !history::structural(&before, &after) {
+            new_id
+        } else {
+            versions::current_id(dir)
+                .map_err(|_| storage_error())?
+                .unwrap_or_else(Uuid::new_v4)
+        };
+        reply["previous_version_id"] = json!(prior);
     }
     let tombstone = Uuid::new_v4().to_string();
     let targets = if preview { &before } else { &after };
@@ -239,6 +237,26 @@ pub fn execute(
         changed,
         removed,
     })
+}
+/// Bind legacy approvals to the live state before considering any replacements.
+/// A recovered request must never inherit an approval by reusing its UUID.
+fn reconcile_grants(
+    config: &mut McpConfig,
+    live: &[Record],
+    before: &[Record],
+    after: &[Record],
+) -> usize {
+    storage::bind(config, &storage::execution_keys(live));
+    let prior = storage::execution_keys(before);
+    let next = storage::execution_keys(after);
+    let granted = config.allowed_request_ids.len();
+    config
+        .allowed_request_ids
+        .retain(|id| prior.get(id) == next.get(id));
+    if let Some(approvals) = &mut config.approvals {
+        approvals.retain(|id, _| config.allowed_request_ids.contains(id));
+    }
+    granted - config.allowed_request_ids.len()
 }
 #[cfg(test)]
 mod tests;

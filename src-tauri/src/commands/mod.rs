@@ -4,6 +4,7 @@ pub mod base64;
 pub mod bundle;
 pub mod call;
 pub mod collection;
+pub mod collection_history;
 pub mod dialog;
 pub mod env;
 pub mod events;

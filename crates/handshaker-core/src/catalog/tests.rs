@@ -100,11 +100,9 @@ fn organize_one_hundred_without_reading_bodies_or_granting_execution() {
     assert_eq!(lab.store.list()[0].items.len(), 5);
     assert!(lab.cfg().allowed_request_ids.contains(&req));
     let version = result["previous_version_id"].as_str().unwrap();
-    assert!(lab
-        .dir
-        .path()
-        .join(format!("agent-catalog/versions/{version}.json"))
-        .is_file());
+    let (_, prior) = versions::load(lab.dir.path(), version.parse().unwrap()).unwrap();
+    assert_eq!(prior.len(), 1);
+    assert_eq!(prior[0].collection.items.len(), 100);
     assert_eq!(
         lab.edit(&root, json!([{"op":"rename_item","item":req,"name":"x"}]))
             .unwrap_err()
@@ -374,7 +372,7 @@ fn backup_failure_and_cancellation_leave_the_saved_tree_intact() {
     let lab = Lab::new();
     let root = lab.create("Start", 1);
     let args = json!({"operation_id":Uuid::new_v4(),"collection_id":root["collection_id"],
-        "expected_revision":root["revision"],"operations":[{"op":"set_properties","patch":{"name":"Next"}}]});
+        "expected_revision":root["revision"],"operations":[{"op":"create_folder","ref":"@next","name":"Next","parent":null}]});
     let profile = lab.dir.path();
     assert_eq!(
         execute(
@@ -389,7 +387,7 @@ fn backup_failure_and_cancellation_leave_the_saved_tree_intact() {
         .code,
         Code::Cancelled
     );
-    std::fs::write(profile.join("agent-catalog/versions"), b"occupied").unwrap();
+    std::fs::create_dir(profile.join("agent-catalog/.staged-version.tmp")).unwrap();
     assert_eq!(
         lab.call("edit_collection", args.clone()).unwrap_err().code,
         Code::Storage
@@ -509,3 +507,6 @@ fn disabling_mcp_blocks_management_even_when_deletion_was_allowed() {
         id(&root["collection_id"]).unwrap()
     );
 }
+
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

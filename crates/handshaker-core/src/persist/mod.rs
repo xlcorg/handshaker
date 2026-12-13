@@ -49,6 +49,21 @@ pub fn to_json_bytes<T: Serialize>(path: &Path, value: &Envelope<T>) -> Result<V
     serde_json::to_vec_pretty(value).map_err(|e| CoreError::Persistence(format!("serialize {}: {e}", path.display())))
 }
 
+// A Windows reader can briefly keep a just-renamed file locked. Retry only
+// sharing and lock violations. A full disk or missing permission fails immediately.
+pub(crate) fn retry_shared<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    #[cfg(windows)]
+    for ms in [5, 10, 20, 40, 80] {
+        match op() {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            result => return result,
+        }
+    }
+    op()
+}
+
 /// Atomically replace `path` with `bytes` (tmp + fsync + rename). Creates parent dirs.
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     if let Some(parent) = path.parent() {
@@ -57,14 +72,14 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     }
     let tmp = tmp_path(path);
     {
-        let mut f = fs::File::create(&tmp)
+        let mut f = retry_shared(|| fs::File::create(&tmp))
             .map_err(|e| CoreError::Persistence(format!("create tmp {}: {e}", tmp.display())))?;
         f.write_all(bytes)
             .map_err(|e| CoreError::Persistence(format!("write tmp {}: {e}", tmp.display())))?;
         f.sync_all()
             .map_err(|e| CoreError::Persistence(format!("fsync tmp {}: {e}", tmp.display())))?;
     }
-    fs::rename(&tmp, path)
+    retry_shared(|| fs::rename(&tmp, path))
         .map_err(|e| CoreError::Persistence(format!("rename {} -> {}: {e}", tmp.display(), path.display())))?;
     Ok(())
 }

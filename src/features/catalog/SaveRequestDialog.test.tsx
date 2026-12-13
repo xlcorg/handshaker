@@ -27,8 +27,6 @@ function props(over = {}) {
     draftService: "notes.v1.NotesApiService",
     draftMethod: "Create",
     onSave: vi.fn().mockResolvedValue(undefined),
-    onCreateCollection: vi.fn().mockResolvedValue("c-new"),
-    onCreateFolder: vi.fn().mockResolvedValue("f-new"),
     existingLocations: [],
     draftAddress: "",
     ...over,
@@ -103,9 +101,8 @@ describe("SaveRequestDialog — recommendation chip", () => {
     render(<SaveRequestDialog {...p} />);
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.addToRecommended }));
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
-    await waitFor(() => expect(p.onCreateFolder).toHaveBeenCalledWith("c1", null, "NotesApi"));
     await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: "f-new", name: "Create" }),
+      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: null, newFolders: ["NotesApi"], name: "Create" }),
     );
   });
 
@@ -119,10 +116,8 @@ describe("SaveRequestDialog — recommendation chip", () => {
     render(<SaveRequestDialog {...p} />);
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.addToRecommended }));
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
-    await waitFor(() => expect(p.onCreateCollection).toHaveBeenCalledWith("New Collection"));
-    await waitFor(() => expect(p.onCreateFolder).toHaveBeenCalledWith("c-new", null, "NotesApi"));
     await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c-new", parentId: "f-new", name: "Create" }),
+      expect(p.onSave).toHaveBeenCalledWith({ collectionId: expect.any(String), newCollection: "New Collection", parentId: null, newFolders: ["NotesApi"], name: "Create" }),
     );
   });
 
@@ -135,7 +130,6 @@ describe("SaveRequestDialog — recommendation chip", () => {
     await waitFor(() =>
       expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: "nf", name: "Create" }),
     );
-    expect(p.onCreateFolder).not.toHaveBeenCalled();
   });
 });
 
@@ -152,9 +146,8 @@ describe("SaveRequestDialog — contextual New", () => {
     fireEvent.change(screen.getByLabelText("New node name"), { target: { value: "Billing" } });
     fireEvent.click(within(screen.getByLabelText("New node name").parentElement!).getByRole("button", { name: messages.catalog.saveDialog.add }));
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
-    await waitFor(() => expect(p.onCreateFolder).toHaveBeenCalledWith("c1", null, "Billing"));
     await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: "f-new", name: "Create" }),
+      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: null, newFolders: ["Billing"], name: "Create" }),
     );
   });
 
@@ -170,9 +163,8 @@ describe("SaveRequestDialog — contextual New", () => {
     fireEvent.change(screen.getByLabelText("New node name"), { target: { value: "Fresh" } });
     fireEvent.click(within(screen.getByLabelText("New node name").parentElement!).getByRole("button", { name: messages.catalog.saveDialog.add }));
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
-    await waitFor(() => expect(p.onCreateCollection).toHaveBeenCalledWith("Fresh"));
     await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c-new", parentId: null, name: "Create" }),
+      expect(p.onSave).toHaveBeenCalledWith({ collectionId: expect.any(String), newCollection: "Fresh", parentId: null, name: "Create" }),
     );
   });
 
@@ -190,11 +182,9 @@ describe("SaveRequestDialog — contextual New", () => {
     fireEvent.change(screen.getByLabelText("New node name"), { target: { value: "Fresh" } });
     fireEvent.click(within(screen.getByLabelText("New node name").parentElement!).getByRole("button", { name: messages.catalog.saveDialog.add }));
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
-    await waitFor(() => expect(p.onCreateCollection).toHaveBeenCalledWith("Fresh"));
     await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c-new", parentId: null, name: "Create" }),
+      expect(p.onSave).toHaveBeenCalledWith({ collectionId: expect.any(String), newCollection: "Fresh", parentId: null, name: "Create" }),
     );
-    expect(p.onCreateFolder).not.toHaveBeenCalled();
   });
 
   it("hides 'New folder' but keeps 'New collection' when there are no collections", () => {
@@ -216,15 +206,12 @@ describe("SaveRequestDialog — contextual New", () => {
     await waitFor(() =>
       expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c2", parentId: null, name: "Create" }),
     );
-    expect(p.onCreateFolder).not.toHaveBeenCalled();
   });
 });
 
 describe("SaveRequestDialog — pending materialization order", () => {
-  it("creates a pending collection, then a folder inside it, then saves with real ids", async () => {
-    const onCreateCollection = vi.fn().mockResolvedValue("real-col");
-    const onCreateFolder = vi.fn().mockResolvedValue("real-folder");
-    const p = props({ collections: [], onCreateCollection, onCreateFolder });
+  it("submits a pending collection and folder with the request", async () => {
+    const p = props({ collections: [] });
     render(<SaveRequestDialog {...p} />);
 
     // New collection
@@ -239,24 +226,18 @@ describe("SaveRequestDialog — pending materialization order", () => {
 
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
 
-    await waitFor(() => expect(onCreateCollection).toHaveBeenCalledWith("Acme"));
-    await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("real-col", null, "NotesApi"));
-    await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({
-        collectionId: "real-col",
-        parentId: "real-folder",
-        name: "Create",
-      }),
-    );
+    await waitFor(() => expect(p.onSave).toHaveBeenCalledTimes(1));
+    expect(p.onSave).toHaveBeenCalledWith({
+      collectionId: expect.any(String),
+      newCollection: "Acme",
+      parentId: null,
+      newFolders: ["NotesApi"],
+      name: "Create",
+    });
   });
 
-  it("materializes two nested pending folders under a real collection in parent-before-child order", async () => {
-    const calls: Array<[string, string | null, string]> = [];
-    const onCreateFolder = vi.fn(async (collectionId: string, parentId: string | null, name: string) => {
-      calls.push([collectionId, parentId, name]);
-      return name === "Outer" ? "real-outer" : "real-inner";
-    });
-    const p = props({ onCreateFolder });
+  it("submits pending folders in parent-before-child order", async () => {
+    const p = props();
     render(<SaveRequestDialog {...p} />);
 
     // First collection "My APIs" is selected by default → create "Outer" under it
@@ -271,14 +252,10 @@ describe("SaveRequestDialog — pending materialization order", () => {
 
     fireEvent.click(screen.getByRole("button", { name: messages.catalog.saveDialog.save }));
 
-    await waitFor(() =>
-      expect(p.onSave).toHaveBeenCalledWith({ collectionId: "c1", parentId: "real-inner", name: "Create" }),
-    );
-    // Outer created before Inner; Inner's parent is Outer's real id
-    expect(calls).toEqual([
-      ["c1", null, "Outer"],
-      ["c1", "real-outer", "Inner"],
-    ]);
+    await waitFor(() => expect(p.onSave).toHaveBeenCalledTimes(1));
+    expect(p.onSave).toHaveBeenCalledWith({
+      collectionId: "c1", parentId: null, newFolders: ["Outer", "Inner"], name: "Create",
+    });
   });
 });
 

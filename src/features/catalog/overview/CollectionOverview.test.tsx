@@ -106,24 +106,41 @@ describe("CollectionOverview", () => {
     );
   });
 
-  it("the Authorization tab persists a chosen auth via collectionSetNodeAuth", async () => {
+  it("the Authorization tab checks the saved base before replacing auth", async () => {
     r(<CollectionOverview {...props()} />);
     fireEvent.click(screen.getByText("Authorization"));
     // SavedAuthEditor mounts here and fetches env names in an effect; let that
     // microtask settle inside act() before asserting.
     await act(async () => {});
     fireEvent.click(screen.getByText("Bearer"));
-    expect(ipc.collectionSetNodeAuth).toHaveBeenCalledWith("c1", {
-      kind: "env_var", env_var: "", header_name: "authorization", prefix: "Bearer ",
-      environments: [],
-    });
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ auth: {
+        kind: "env_var", env_var: "", header_name: "authorization", prefix: "Bearer ",
+        environments: [],
+      } }),
+      expect.objectContaining({ auth: { kind: "none" } }),
+    );
   });
 
   it("the Variables tab preserves the base for conflict checks", () => {
     r(<CollectionOverview {...props()} />);
     fireEvent.click(screen.getByText("Variables"));
     fireEvent.change(screen.getByDisplayValue("x"), { target: { value: "y" } });
-    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({variables: {base:"y"}}), expect.objectContaining({variables: {base:"x"}}));
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({variables: {base:"y"}}), expect.objectContaining({variables: {base:"x"}}), false);
+  });
+
+  it("distinguishes removing a variable row from clearing its name", () => {
+    r(<CollectionOverview {...props()} />);
+    fireEvent.click(screen.getByText("Variables"));
+    fireEvent.change(screen.getByDisplayValue("base"), { target: { value: "" } });
+    expect(ipc.collectionUpsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ variables: {} }), expect.anything(), false,
+    );
+    fireEvent.change(screen.getByPlaceholderText("name"), { target: { value: "base" } });
+    fireEvent.click(screen.getByLabelText("Remove variable"));
+    expect(ipc.collectionUpsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ variables: {} }), expect.anything(), true,
+    );
   });
 
   it("a stale reload of the same collection does not clobber a variable edit", () => {
@@ -136,6 +153,24 @@ describe("CollectionOverview", () => {
       </TooltipProvider>,
     );
     expect(screen.getByDisplayValue("edited")).toBeInTheDocument();
+  });
+
+  it("reseeds a restored collection without dropping pending variable edits", async () => {
+    const view = r(<CollectionOverview {...props()} />);
+    fireEvent.click(screen.getByText("Variables"));
+    const restore = (value: string, revision: number) => view.rerender(
+      <TooltipProvider>
+        <CollectionOverview {...props({ collection: collection({ variables: { base: value } }) })} restoreRevision={revision} />
+      </TooltipProvider>,
+    );
+    restore("restored", 1);
+    expect(screen.getByDisplayValue("restored")).toBeInTheDocument();
+
+    vi.mocked(ipc.collectionUpsert).mockRejectedValueOnce(new Error("conflict"));
+    fireEvent.change(screen.getByDisplayValue("restored"), { target: { value: "my edit" } });
+    await act(async () => {});
+    restore("new version", 2);
+    expect(screen.getByDisplayValue("my edit")).toBeInTheDocument();
   });
 
   it("switching collections reseeds variable rows", () => {
@@ -237,7 +272,8 @@ describe("CollectionOverview", () => {
           id: "c1",
           links: [{ name: "Grafana", url: "https://grafana.example" }],
         }),
-      expect.objectContaining({ id: "c1" }),
+        expect.objectContaining({ id: "c1" }),
+        false,
       );
     });
 
@@ -275,7 +311,8 @@ describe("CollectionOverview", () => {
         expect.objectContaining({
           links: [{ name: "Dashboards", url: "https://{{host}}/d/abc" }, links[1]],
         }),
-      expect.objectContaining({ id: "c1" }),
+        expect.objectContaining({ id: "c1" }),
+        false,
       );
     });
 
@@ -286,7 +323,8 @@ describe("CollectionOverview", () => {
       fireEvent.click(within(dialog).getAllByLabelText("Remove link")[0]);
       expect(ipc.collectionUpsert).toHaveBeenCalledWith(
         expect.objectContaining({ links: [links[1]] }),
-      expect.objectContaining({ id: "c1" }),
+        expect.objectContaining({ id: "c1" }),
+        true,
       );
     });
 
@@ -295,7 +333,7 @@ describe("CollectionOverview", () => {
       fireEvent.click(screen.getByText("Add link"));
       const dialog = screen.getByRole("dialog");
       fireEvent.click(within(dialog).getByText("Add link"));
-      expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ links: [] }), expect.objectContaining({ id: "c1" }));
+      expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ links: [] }), expect.objectContaining({ id: "c1" }), false);
     });
 
     it("a ready chip opens the RESOLVED url via the opener seam", async () => {

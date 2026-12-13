@@ -30,7 +30,7 @@ import { loadUiState, patchUiState } from "@/features/catalog/uiState";
 import { SaveRequestDialog } from "@/features/catalog/SaveRequestDialog";
 import { DiscardDraftDialog } from "@/features/catalog/DiscardDraftDialog";
 import { needsDiscardConfirm } from "@/features/catalog/discardGuard";
-import { saveNewRequest } from "@/features/catalog/save";
+import { addRequestTree, saveNewRequest, type SaveDestination } from "@/features/catalog/save";
 import { useAutosaveDraft } from "@/features/catalog/useAutosaveDraft";
 import { findSavedLocations } from "@/features/catalog/grouping";
 import { planQuickAdd } from "@/features/catalog/quickAdd";
@@ -221,15 +221,11 @@ export function WorkflowApp() {
     : null;
 
   // Save the current unbound draft as a new request, bind its origin, then run any pending open.
-  async function handleSave(dest: {
-    collectionId: string;
-    parentId: string | null;
-    name: string;
-  }) {
+  async function handleSave(dest: SaveDestination & { name: string }) {
     const current = workflowStore.getState().draft;
     if (!current) return;
-    const id = await saveNewRequest(cat.addItem, current, dest);
-    const collectionName = cat.tree.find(
+    const id = await saveNewRequest(cat, current, dest);
+    const collectionName = dest.newCollection ?? cat.tree.find(
       (c) => c.id === dest.collectionId,
     )?.name;
     workflowStore.setDraftOrigin({
@@ -254,22 +250,6 @@ export function WorkflowApp() {
     draft?.protocol === "http"
       ? draft.template.url_template
       : (grpcDraft?.address ?? "");
-
-  const createFolder = async (
-    collectionId: string,
-    parentId: string | null,
-    name: string,
-  ) => {
-    const id = newId();
-    await cat.addItem(collectionId, parentId, {
-      type: "folder",
-      id,
-      name,
-      items: [],
-      expanded: false,
-    });
-    return id;
-  };
 
   // Opening a request / starting a new draft must reveal Focus — close any open overview first.
   const openRequest = (collectionId: string, req: SavedRequestIpc) =>
@@ -315,11 +295,7 @@ export function WorkflowApp() {
       }
       return;
     }
-    const collectionId =
-      plan.collectionId ?? (await cat.createCollection(plan.collectionName));
-    const folderId =
-      plan.folderId ??
-      (await createFolder(collectionId, null, plan.folderName));
+    const collectionId = plan.collectionId ?? newId();
     const saved: SavedRequestIpc = {
       id: newId(),
       name: plan.requestName,
@@ -336,7 +312,12 @@ export function WorkflowApp() {
         auth: { kind: "none" },
       },
     };
-    await cat.addItem(collectionId, folderId, { type: "request", ...saved });
+    await addRequestTree(cat, {
+      collectionId,
+      parentId: plan.folderId,
+      newCollection: plan.collectionId ? undefined : plan.collectionName,
+      newFolders: plan.folderId ? [] : [plan.folderName],
+    }, saved);
     toast.success(
       messages.workflow.toast.savedTo(plan.collectionName, plan.folderName),
     );
@@ -411,6 +392,7 @@ export function WorkflowApp() {
                   {panelCollection ? (
                     <CollectionOverview
                       collection={panelCollection}
+                      restoreRevision={cat.restored[panelCollection.id]}
                       onChanged={() => void cat.reload()}
                       onSelectRequest={openRequest}
                       onClose={() => setPanelCollectionId(null)}
@@ -445,8 +427,6 @@ export function WorkflowApp() {
           draftMethod={draftMethod}
           draftAddress={draftAddress}
           onSave={handleSave}
-          onCreateCollection={cat.createCollection}
-          onCreateFolder={createFolder}
           existingLocations={
             grpcDraft
               ? findSavedLocations(cat.tree, {

@@ -515,7 +515,7 @@ fn remove(c: &mut Collection, cfg: &McpConfig, args: &Value, p: &mut Plan) -> Re
     }
     Ok(())
 }
-fn validate_size(items: &[Item], depth: usize, left: &mut usize) -> Result<()> {
+pub(super) fn validate_size(items: &[Item], depth: usize, left: &mut usize) -> Result<()> {
     if depth > 40 || items.len() > *left {
         return Err(invalid("/operations"));
     }

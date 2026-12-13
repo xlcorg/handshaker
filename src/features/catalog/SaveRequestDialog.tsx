@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { CollectionIpc, ItemIpc } from "@/ipc/bindings";
+import type { SaveDestination } from "./save";
 import type { SaveLocation } from "./grouping";
 import { suggestSaveTarget } from "./grouping";
 import { CollectionPicker, type PickTarget } from "./CollectionPicker";
@@ -43,10 +44,7 @@ export interface SaveRequestDialogProps {
   draftService: string;
   draftMethod: string;
   draftAddress: string;
-  onSave: (args: { collectionId: string; parentId: string | null; name: string }) => Promise<void>;
-  onCreateCollection: (name: string) => Promise<string>;
-  /** Create a folder; returns its new id. */
-  onCreateFolder: (collectionId: string, parentId: string | null, name: string) => Promise<string>;
+  onSave: (args: SaveDestination & { name: string }) => Promise<void>;
   /** When true the request already belongs to a collection; only the Name field is shown. */
   originBound?: boolean;
   /** Existing saved copies of this call (display-only "already saved in" hint). */
@@ -54,7 +52,7 @@ export interface SaveRequestDialogProps {
 }
 
 export function SaveRequestDialog(props: SaveRequestDialogProps) {
-  const { open, onOpenChange, collections, defaultName, onSave, onCreateFolder, onCreateCollection, draftService, draftMethod, draftAddress, originBound, existingLocations } = props;
+  const { open, onOpenChange, collections, defaultName, onSave, draftService, draftMethod, draftAddress, originBound, existingLocations } = props;
   const [name, setName] = useState(defaultName);
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<PickTarget | null>(null);
@@ -160,48 +158,23 @@ export function SaveRequestDialog(props: SaveRequestDialogProps) {
     if (!target) return;
     setBusy(true);
     try {
-      const idMap = new Map<string, string>();
-
-      // Walk the target's pending-folder ancestor chain to find which pending folders
-      // are actually needed; stop at the first real (non-pending) id.
-      const neededFolderIds = new Set<string>();
-      let cursor: string | null = target.parentId;
-      while (cursor) {
-        const pf = pendingFolders.find((f) => f.tempId === cursor);
-        if (!pf) break;
-        neededFolderIds.add(pf.tempId);
-        cursor = pf.parentId;
+      const pendingRoot = pendingCollections.find((c) => c.tempId === target.collectionId);
+      const folders: string[] = [];
+      let parentId = target.parentId;
+      // Only include ancestors of the selected folder. Never persist abandoned branches.
+      while (parentId) {
+        const pending = pendingFolders.find((f) => f.tempId === parentId);
+        if (!pending) break;
+        folders.unshift(pending.name);
+        parentId = pending.parentId;
       }
-
-      // The target's collection is needed if it (or a needed folder) references a pending collection.
-      const neededCollectionIds = new Set<string>();
-      if (pendingCollections.some((c) => c.tempId === target.collectionId)) {
-        neededCollectionIds.add(target.collectionId);
-      }
-      for (const pf of pendingFolders) {
-        if (neededFolderIds.has(pf.tempId) && pendingCollections.some((c) => c.tempId === pf.collectionId)) {
-          neededCollectionIds.add(pf.collectionId);
-        }
-      }
-
-      // Materialize needed pending collections first.
-      for (const pc of pendingCollections) {
-        if (!neededCollectionIds.has(pc.tempId)) continue;
-        const realId = await onCreateCollection(pc.name);
-        idMap.set(pc.tempId, realId);
-      }
-      // Then needed pending folders, in array order (parents precede children).
-      for (const pf of pendingFolders) {
-        if (!neededFolderIds.has(pf.tempId)) continue;
-        const realCollectionId = idMap.get(pf.collectionId) ?? pf.collectionId;
-        const realParentId = pf.parentId ? idMap.get(pf.parentId) ?? pf.parentId : null;
-        const newRealId = await onCreateFolder(realCollectionId, realParentId, pf.name);
-        idMap.set(pf.tempId, newRealId);
-      }
-
-      const finalCollectionId = idMap.get(target.collectionId) ?? target.collectionId;
-      const finalParentId = target.parentId ? idMap.get(target.parentId) ?? target.parentId : null;
-      await onSave({ collectionId: finalCollectionId, parentId: finalParentId, name: name.trim() });
+      await onSave({
+        collectionId: target.collectionId,
+        parentId,
+        name: name.trim(),
+        ...(pendingRoot && { newCollection: pendingRoot.name }),
+        ...(folders.length > 0 && { newFolders: folders }),
+      });
       onOpenChange(false);
     } finally {
       setBusy(false);
