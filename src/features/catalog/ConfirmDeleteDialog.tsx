@@ -19,8 +19,7 @@ export interface ConfirmDeleteDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-/** Always-confirm, no-undo delete dialog (spec §5). The real delete is `onConfirm`
- *  (the optimistic hook mutation); rollback/errors are handled there. */
+/** The catalog mutation handles recovery, rollback and errors after confirmation. */
 export function ConfirmDeleteDialog({
   open,
   title,

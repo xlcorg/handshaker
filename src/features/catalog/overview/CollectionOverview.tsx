@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import { Layers, X, AlignLeft, Lock, KeyRound, Braces, Bookmark, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -70,8 +70,29 @@ function rowsToLinks(rows: LinkRow[]): CollectionLinkIpc[] {
     .map((r) => ({ name: r.name, url: r.url }));
 }
 
+/** A full restore explicitly replaces saved settings. An editor with an
+ * unacknowledged write keeps its text until the user resolves that edit. */
+function useSettingSeed(id: string, restored: number, onChanged: () => void) {
+  const [seed, setSeed] = useState(restored);
+  const pending = useRef<{ id: string; write: Promise<void> } | null>(null);
+  useEffect(() => {
+    if (pending.current?.id !== id) setSeed(restored);
+  }, [id, restored]);
+
+  function persist(write: Promise<void>) {
+    pending.current = { id, write };
+    void write.then(() => {
+      if (pending.current?.write === write) pending.current = null;
+      onChanged();
+    }).catch(() => {});
+  }
+
+  return { key: id + "/" + seed, persist };
+}
+
 export interface CollectionOverviewProps {
   collection: CollectionIpc;
+  restoreRevision?: number;
   /** Reload the tree after a persisted change. */
   onChanged: () => void;
   /** Open a saved request in Focus (caller binds origin + handles dirty-confirm). */
@@ -80,12 +101,13 @@ export interface CollectionOverviewProps {
 }
 
 /** Main-area collection panel: Overview / Authorization / Variables (spec §8, single-auth). */
-export function CollectionOverview({ collection, onChanged, onSelectRequest, onClose }: CollectionOverviewProps) {
+export function CollectionOverview({ collection, restoreRevision = 0, onChanged, onSelectRequest, onClose }: CollectionOverviewProps) {
   const [tab, setTab] = useState("overview");
-  // Reseed variable and link rows only when the collection identity changes, so a
-  // persist→reload of the same collection does not clobber an in-progress edit.
-  const [varRows, setVarRows] = useEditBuffer(collection.id, collection.variables, entriesToRows);
-  const [linkRows, setLinkRows] = useEditBuffer(collection.id, collection.links, linksToRows);
+  const variables = useSettingSeed(collection.id, restoreRevision, onChanged);
+  const links = useSettingSeed(collection.id, restoreRevision, onChanged);
+  const auth = useSettingSeed(collection.id, restoreRevision, onChanged);
+  const [varRows, setVarRows] = useEditBuffer(variables.key, collection.variables, entriesToRows);
+  const [linkRows, setLinkRows] = useEditBuffer(links.key, collection.links, linksToRows);
 
   const hits = useMemo(() => flattenRequests([collection]), [collection]);
   const total = hits.length;
@@ -113,17 +135,19 @@ export function CollectionOverview({ collection, onChanged, onSelectRequest, onC
       .catch(() => {});
   };
   const persistAuth = (config: SavedAuthConfigIpc) => {
-    void ipc.collectionSetNodeAuth(collection.id, config).then(onChanged).catch(() => {});
+    auth.persist(ipc.collectionUpsert({ ...collection, auth: config }, collection));
   };
-  // The backend checks the base and preserves newer usage and expansion.
+  // Only removing a UI row indicates delete intent. Renaming a variable
+  // can remove a persisted key while leaving the number of UI rows intact.
   const persistLinks = (rows: LinkRow[]) => {
-    void ipc
-      .collectionUpsert({ ...collection, links: rowsToLinks(rows) }, collection)
-      .then(onChanged)
-      .catch(() => {});
+    links.persist(ipc.collectionUpsert(
+      { ...collection, links: rowsToLinks(rows) }, collection, rows.length < linkRows.length,
+    ));
   };
   const persistVars = (rows: VarRow[]) => {
-    void ipc.collectionUpsert({ ...collection, variables: rowsToRecord(rows) }, collection).then(onChanged).catch(() => {});
+    variables.persist(ipc.collectionUpsert(
+      { ...collection, variables: rowsToRecord(rows) }, collection, rows.length < varRows.length,
+    ));
   };
 
   const activeWf = useActiveWorkflow();
@@ -294,7 +318,7 @@ export function CollectionOverview({ collection, onChanged, onSelectRequest, onC
               <SavedAuthEditor
                 value={collection.auth}
                 onChange={persistAuth}
-                seedKey={collection.id}
+                seedKey={auth.key}
                 resolver={resolveRow}
                 resolveKey={previewKey}
                 variables={varCandidates}

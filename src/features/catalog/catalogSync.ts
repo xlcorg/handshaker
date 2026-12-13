@@ -46,16 +46,26 @@ export function mergeRoots(
   return result.concat(Array.from(roots.values()));
 }
 
+const restoreListeners = new Set<(ids: string[]) => Promise<void>>();
+
+/** Called only after the user confirms a full replacement. The IPC result
+ * can arrive on either side of CatalogChanged, so refresh on the same queue. */
+export async function notifyCollectionRestore(ids: string[]) {
+  await Promise.all(Array.from(restoreListeners, (listener) => listener(ids)));
+}
+
 /** The subscription precedes the snapshot. One reader serializes application
  * of roots, even if a notification arrives while the previous fetch is pending. */
 export function watchCatalog(
   current: () => CollectionIpc[],
   apply: (roots: CollectionIpc[]) => void,
   initial: () => Promise<void>,
+  onRestored?: (ids: string[]) => void,
 ) {
   let stopped = false;
   let revision = -1;
   let dirty = false;
+  const pendingRestores = new Set<string>();
   const unlisten: Array<() => void> = [];
   let queue = Promise.resolve();
   function enqueue(work: () => Promise<void>) {
@@ -66,6 +76,7 @@ export function watchCatalog(
       .catch(() => {
         dirty = true;
       });
+    return queue;
   }
   async function reconcile(event?: CatalogChanged) {
     if (event && !dirty && revision >= event.revision) return;
@@ -85,6 +96,10 @@ export function watchCatalog(
         : snapshot.collections;
     reconcileDraft(before, next);
     apply(next);
+    if (pendingRestores.size) {
+      onRestored?.([...pendingRestores]);
+      pendingRestores.clear();
+    }
     revision = snapshot.revision;
     dirty = false;
   }
@@ -115,6 +130,13 @@ export function watchCatalog(
     if (!stopped) await initial();
     if (!stopped) await reconcile();
   });
+  const refreshAfterRestore = (ids: string[]) => enqueue(async () => {
+    // Mark these only once older reads finish. A failed read is retried
+    // through the normal gap reconciliation path.
+    for (const id of ids) pendingRestores.add(id);
+    await reconcile();
+  });
+  restoreListeners.add(refreshAfterRestore);
   const wake = () => enqueue(() => reconcile());
   window.addEventListener("focus", wake);
   // A dropped final event is invisible until the next activity. Compare only
@@ -128,6 +150,7 @@ export function watchCatalog(
   }, 5000);
   return () => {
     stopped = true;
+    restoreListeners.delete(refreshAfterRestore);
     window.clearInterval(timer);
     window.removeEventListener("focus", wake);
     unlisten.forEach((fn) => fn());

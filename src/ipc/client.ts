@@ -272,8 +272,9 @@ export async function collectionGet(id: string): Promise<CollectionIpc> {
 export async function collectionUpsert(
   collection: CollectionIpc,
   previous: CollectionIpc | null = null,
+  explicitDelete = false,
 ): Promise<void> {
-  const r = await commands.collectionUpsert(collection, previous);
+  const r = await commands.collectionUpsert(collection, previous, explicitDelete);
   if (r.status === "error") throw r.error;
 }
 

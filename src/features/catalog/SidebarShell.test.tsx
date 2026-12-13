@@ -20,6 +20,7 @@ function makeTreeHook() {
     duplicateItem: vi.fn(),
   };
 }
+vi.mock("@/ipc/collectionHistory", () => ({ collectionHistory: { list: vi.fn().mockResolvedValue([]) } }));
 vi.mock("./CatalogProvider", () => ({ useCatalog: () => tree.current }));
 vi.mock("./actions", () => ({ openSavedRequest: vi.fn(), newRequestDraft: vi.fn(), newHttpRequestDraft: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn().mockResolvedValue(null) }));
@@ -132,6 +133,23 @@ describe("SidebarShell", () => {
     await user.click(screen.getByRole("button", { name: /collection actions/i }));
     expect(await screen.findByRole("menuitem", { name: /^export$/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /^import$/i })).toBeInTheDocument();
+  });
+
+  it("opens Deleted collections even when no collection remains", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderShell();
+    await user.click(screen.getByRole("button", { name: /collection actions/i }));
+    await user.click(await screen.findByRole("menuitem", { name: "Deleted collections" }));
+    expect(await screen.findByText(/No deleted collections/)).toBeInTheDocument();
+  });
+
+  it("opens a collection's version history from its row menu", async () => {
+    tree.current.tree = [col("c1", "Payments")];
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderShell();
+    await user.click(screen.getByLabelText("More options"));
+    await user.click(await screen.findByRole("menuitem", { name: "Version history" }));
+    expect(await screen.findByRole("dialog", { name: "Version history" })).toHaveTextContent("Payments");
   });
 
   it("filters the visible collections by name", () => {

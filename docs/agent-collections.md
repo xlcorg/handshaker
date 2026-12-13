@@ -227,13 +227,13 @@ The [MCP configuration](../crates/handshaker-core/src/mcp.rs) binds each approve
 
 ## Saving a previous version is automatic
 
-The [PR5 collection history proposal](collection-history.md) describes how desktop and agent edits could share bounded recovery, including selective restores. The behavior below describes the current release.
+[Collection version history](collection-history.md) works locally even when MCP is disabled. A changed agent batch on an existing collection returns a private snapshot ID as `previous_version_id`. An entire reorganization is one version. A transfer covers both collections. A preview, an unchanged result or creation of a new collection produces no previous version.
 
-The agent does not need to remember to export before editing. After validation and revision checks, Handshaker stores a private pre-change version of every affected root before the first persisted change. This applies to edits, moves, deletes and restores. A new root has no previous version. A no-op or preview produces none. Keep snapshots outside the live collections directory. Protect them like profile data. Return only an opaque version ID and metadata to MCP.
+An agent edit limited to fields, names or sibling order keeps a single recovery copy per collection. The next agent change to that collection replaces the copy. A user can choose **Save version** before asking for several edits. Recovery IDs expire when their snapshots are replaced, cleared or pruned. A retry of the original operation can still return its original receipt.
 
-The profile stores private backups under `agent-catalog/versions` and operation outcomes under `agent-catalog/receipts`. These files stay local and currently have no automatic expiration. Backups can contain protected values. Protect the directory like the live profile. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication, including settings and the receipt, before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
+Private snapshots under `agent-catalog/versions` may contain credentials. The profile keeps a metadata index in `agent-catalog/history.json` and MCP outcomes under `agent-catalog/receipts`. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
 
-## Planned restore and file transfer
+## Planned MCP restore and file transfer
 
 A version has an exact target set, schema version, checksum and source revisions. For a cross-collection move both roots belong to one version. Restore them together. For a deleted root, keep a tombstone revision so an explicit restore can detect a conflicting recreation. Verify current permissions for the historical scope, create a backup of the current state, restore the approved structure with fresh revisions, and never resurrect execution grants. Only the app can resolve protected credential material. A restore that would change a protected binding requires user action.
 

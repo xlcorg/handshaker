@@ -128,6 +128,7 @@ vi.mock("@/features/catalog/DiscardDraftDialog", () => ({
 vi.mock("@/features/catalog/CatalogProvider", () => ({
   useCatalog: () => ({
     tree: switcherFixtures.tree,
+    restored: {},
     currentTree: () => switcherFixtures.tree,
     bumpUsage: vi.fn().mockResolvedValue(undefined),
     loading: false,

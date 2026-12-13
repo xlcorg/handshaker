@@ -4,6 +4,8 @@ mod policy;
 mod read;
 pub mod schema;
 pub mod storage;
+pub mod history;
+pub mod versions;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -165,21 +167,8 @@ pub fn execute(
         .map(|r| r.collection.id.0)
         .collect();
     let noop = changed.is_empty() && removed.is_empty();
-    let approvals = storage::execution_keys(&records);
-    let next = storage::execution_keys(&after);
-    let prior = storage::execution_keys(&before);
-    let invalidated = prior
-        .iter()
-        .filter(|(k, v)| config.allowed_request_ids.contains(k) && next.get(k) != Some(*v))
-        .map(|(k, _)| *k)
-        .collect::<Vec<_>>();
-    for req in &invalidated {
-        config.allowed_request_ids.remove(req);
-    }
-    // Never inherit a grant through a copy, import or relocation.
-    storage::bind(&mut config, &approvals);
-    plan.counts
-        .insert("send_grants_invalidated", invalidated.len());
+    let invalidated = reconcile_grants(&mut config, &records, &before, &after);
+    plan.counts.insert("send_grants_invalidated", invalidated);
     let mut reply = json!({"status":if preview {"preview"}else if noop {"unchanged"}else{"committed"},
         "operation_id":op,"counts":plan.counts,"warnings":plan.warnings});
     if !plan.missing.is_empty() {
@@ -239,6 +228,24 @@ pub fn execute(
         changed,
         removed,
     })
+}
+/// Bind legacy approvals to the live state before considering any replacements.
+/// A recovered request must never inherit an approval by reusing its UUID.
+fn reconcile_grants(
+    config: &mut McpConfig,
+    live: &[Record],
+    before: &[Record],
+    after: &[Record],
+) -> usize {
+    storage::bind(config, &storage::execution_keys(live));
+    let prior = storage::execution_keys(before);
+    let next = storage::execution_keys(after);
+    let granted = config.allowed_request_ids.len();
+    config.allowed_request_ids.retain(|id| prior.get(id) == next.get(id));
+    if let Some(approvals) = &mut config.approvals {
+        approvals.retain(|id, _| config.allowed_request_ids.contains(id));
+    }
+    granted - config.allowed_request_ids.len()
 }
 #[cfg(test)]
 mod tests;

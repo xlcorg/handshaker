@@ -475,6 +475,83 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async collectionVersions(
+    collectionId: string | null,
+  ): Promise<Result<CollectionVersionIpc[], IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("collection_versions", { collectionId }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  async saveCollectionVersion(
+    collectionId: string,
+    label: string | null,
+  ): Promise<Result<string, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("save_collection_version", {
+          collectionId,
+          label,
+        }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  async clearCollectionVersions(
+    collectionId: string,
+    versionIds: string[],
+  ): Promise<Result<null, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("clear_collection_versions", {
+          collectionId,
+          versionIds,
+        }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  async previewCollectionRestore(
+    selection: RestoreSelectionIpc,
+  ): Promise<Result<RestorePreviewIpc, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("preview_collection_restore", { selection }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  async restoreCollectionVersion(
+    selection: RestoreSelectionIpc,
+    token: string,
+  ): Promise<Result<null, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("restore_collection_version", {
+          selection,
+          token,
+        }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async collectionList(): Promise<Result<CollectionMetaIpc[], IpcError>> {
     try {
       return { status: "ok", data: await TAURI_INVOKE("collection_list") };
@@ -497,11 +574,16 @@ export const commands = {
   async collectionUpsert(
     collection: CollectionIpc,
     previous: CollectionIpc | null,
+    explicitDelete: boolean | null,
   ): Promise<Result<null, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("collection_upsert", { collection, previous }),
+        data: await TAURI_INVOKE("collection_upsert", {
+          collection,
+          previous,
+          explicitDelete,
+        }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -1038,6 +1120,18 @@ export type CollectionLinkIpc = {
  * Lightweight list entry (id + name only) for `collection_list`.
  */
 export type CollectionMetaIpc = { id: string; name: string };
+export type CollectionVersionIpc = {
+  id: string;
+  created_at_ms: number;
+  actor: string;
+  reason: string;
+  label: string | null;
+  kind: string;
+  bytes: number;
+  targets: VersionTargetIpc[];
+  counts: Partial<{ [key in string]: number }>;
+  deleted: DeletedItemIpc[];
+};
 /**
  * One contract-read query. The probe target is resolved once per call.
  */
@@ -1054,6 +1148,14 @@ export type ContractUpdated = {
    * Stable key identifying the target whose contract just refreshed.
    */
   target_key: string;
+};
+export type DeletedItemIpc = {
+  collection_id: string;
+  id: string;
+  name: string;
+  folder: boolean;
+  parent_id: string | null;
+  position: number;
 };
 export type EnumNodeIpc = { full_name: string; values: EnumValueIpc[] };
 export type EnumValueIpc = { name: string; number: number };
@@ -1411,6 +1513,20 @@ export type ResponseBodyIpc =
   | { type: "binary" }
   | { type: "too_large"; limit_bytes: number }
   | { type: "omitted" };
+export type RestorePreviewIpc = {
+  token: string;
+  targets: VersionTargetIpc[];
+  counts: Partial<{ [key in string]: number }>;
+  changes: VersionChangeIpc[];
+  missing_variables: string[];
+  protected_changes: boolean;
+  unchanged: boolean;
+};
+export type RestoreSelectionIpc = {
+  version_id: string;
+  item_id: string | null;
+  parent_id: string | null;
+};
 export type SavedAuthConfigIpc =
   | { kind: "none" }
   | {
@@ -1575,6 +1691,8 @@ export type VarsResolveCtxIpc = {
   collection_vars: Partial<{ [key in string]: string }> | null;
   env_vars: Partial<{ [key in string]: string }> | null;
 };
+export type VersionChangeIpc = { kind: string; name: string };
+export type VersionTargetIpc = { id: string; name: string; missing: boolean };
 
 /** tauri-specta globals **/
 

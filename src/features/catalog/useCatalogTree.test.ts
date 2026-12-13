@@ -91,6 +91,22 @@ describe("optimistic mutations + rollback", () => {
     return hook;
   }
 
+  it("publishes an initial subtree and collection with one write", async () => {
+    const { result } = await loaded();
+    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    const item = { ...result.current.tree[0].items[0], id: "r2" };
+    const folder: ItemIpc = { type: "folder", id: "f2", name: "Group", items: [item], expanded: false };
+    await act(async () => {
+      expect(await result.current.createCollection("Fresh", { id: "c2", item: folder })).toBe("c2");
+    });
+    expect(ipc.collectionUpsert).toHaveBeenCalledTimes(1);
+    expect(ipc.collectionUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c2", name: "Fresh", items: [folder] }),
+    );
+    expect(ipc.collectionAddItem).not.toHaveBeenCalled();
+    expect(result.current.currentTree()[1].items).toEqual([folder]);
+  });
+
   it("renameItem applies immediately and persists", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockResolvedValue(undefined);

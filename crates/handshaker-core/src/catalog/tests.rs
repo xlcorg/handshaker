@@ -509,3 +509,6 @@ fn disabling_mcp_blocks_management_even_when_deletion_was_allowed() {
         id(&root["collection_id"]).unwrap()
     );
 }
+
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

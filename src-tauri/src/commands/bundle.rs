@@ -48,14 +48,27 @@ impl AppState {
 
         let mut collections_added = 0u32;
         let mut collections_updated = 0u32;
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for imported in bundle.collections {
+            if !seen.insert(imported.id) {
+                return Err(CoreError::InvalidTarget("Duplicate collection in bundle".into()));
+            }
             if let Some(existing) = self.collection_store.get(imported.id) {
                 collections_updated += 1;
-                self.collection_store.upsert(bundle::merge_collection(existing, imported))?;
+                let merged = bundle::merge_collection(existing.clone(), imported);
+                if merged != existing || merged.variables.keys().ne(existing.variables.keys()) {
+                    before.push(existing);
+                    after.push(merged);
+                }
             } else {
                 collections_added += 1;
-                self.collection_store.upsert(imported)?;
+                after.push(imported);
             }
+        }
+        if !after.is_empty() {
+            self.commit_collections(before, after, "import")?;
         }
 
         let mut environments_added = 0u32;
@@ -242,6 +255,29 @@ mod tests {
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
         }
+    }
+
+    #[test]
+    fn bundle_merge_publishes_all_changed_roots_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.json");
+        let roots = [(1, "updated"), (2, "added"), (3, "unchanged")]
+            .into_iter()
+            .map(|(id, name)| empty_collection_ipc(id, name).into_core().unwrap())
+            .collect();
+        bundle::write_bundle(&path, &Bundle::new(roots, vec![])).unwrap();
+        let target = AppState::load(dir.path()).unwrap();
+        target.collection_upsert_impl(empty_collection_ipc(1, "old")).unwrap();
+        target.collection_upsert_impl(empty_collection_ipc(3, "unchanged")).unwrap();
+        let revision = target.agent.catalog_revision();
+
+        target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
+        target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(target.agent.catalog_revision(), revision + 1);
+        let versions = handshaker_core::catalog::versions::list(dir.path()).unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].targets.len(), 2);
+        assert!(versions[0].targets.iter().all(|t| t.id != Uuid::from_u128(3)));
     }
 
     #[test]

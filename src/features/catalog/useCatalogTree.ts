@@ -23,9 +23,10 @@ export interface UseCatalogTree {
   /** The tree as of the last applied change, before React re-renders. An action deferred
    *  behind `reload()` reads this, because `tree` in its closure is the stale render. */
   currentTree: () => CollectionIpc[];
+  restored: Record<string, number>;
   loading: boolean;
   reload: () => Promise<void>;
-  createCollection: (name: string) => Promise<string>;
+  createCollection: (name: string, initial?: { id: string; item: ItemIpc }) => Promise<string>;
   deleteCollection: (collectionId: string) => Promise<void>;
   renameCollection: (collectionId: string, name: string) => Promise<void>;
   setPinned: (collectionId: string, pinned: boolean) => Promise<void>;
@@ -47,11 +48,11 @@ export interface UseCatalogTree {
   ) => Promise<void>;
 }
 
-function emptyCollection(name: string): CollectionIpc {
+function buildCollection(name: string, initial?: { id: string; item: ItemIpc }): CollectionIpc {
   return {
-    id: newId(),
+    id: initial?.id ?? newId(),
     name,
-    items: [],
+    items: initial ? [initial.item] : [],
     variables: {},
     auth: { kind: "none" },
     default_tls: false,
@@ -108,7 +109,7 @@ export function useCatalogTree(): UseCatalogTree {
     try {
       const metas = await ipc.collectionList();
       if (metas.length === 0) {
-        const def = emptyCollection("My Collection");
+        const def = buildCollection("My Collection");
         await ipc.collectionUpsert(def);
         apply([def]);
       } else {
@@ -122,7 +123,14 @@ export function useCatalogTree(): UseCatalogTree {
     }
   }, [apply]);
 
-  useEffect(() => watchCatalog(currentTree, apply, reload), [currentTree, apply, reload]);
+  const [restored, setRestored] = useState<Record<string, number>>({});
+  useEffect(() => watchCatalog(currentTree, apply, reload, (ids) => {
+    setRestored((old) => {
+      const next = { ...old };
+      for (const id of ids) next[id] = (old[id] ?? 0) + 1;
+      return next;
+    });
+  }), [currentTree, apply, reload]);
 
   /** Apply a local transform, run the IPC call, toast the result, roll back on rejection. */
   const optimistic = useCallback(
@@ -157,8 +165,8 @@ export function useCatalogTree(): UseCatalogTree {
   );
 
   const createCollection = useCallback(
-    async (name: string) => {
-      const c = emptyCollection(name);
+    async (name: string, initial?: { id: string; item: ItemIpc }) => {
+      const c = buildCollection(name, initial);
       await optimistic((prev) => [...prev, c], () => ipc.collectionUpsert(c), {
         err: `Couldn't create "${name}"`,
       });
@@ -326,6 +334,7 @@ export function useCatalogTree(): UseCatalogTree {
   return {
     tree,
     currentTree,
+    restored,
     loading,
     reload,
     createCollection,
