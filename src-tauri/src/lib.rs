@@ -22,7 +22,7 @@ use commands::collection_history::{
     restore_collection_version, save_collection_version,
 };
 use commands::collection::{
-    catalog_snapshot, collection_add_item, collection_bump_usage, collection_delete, collection_delete_item,
+    catalog_initialize, catalog_snapshot, collection_add_item, collection_bump_usage, collection_delete, collection_delete_item,
     collection_duplicate_item, collection_get, collection_list, collection_move_item,
     collection_move_item_across, collection_rename_item, collection_restore_item, collection_set_expanded,
     collection_set_node_auth, collection_set_variables, collection_upsert,
@@ -79,6 +79,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             auth_oauth2_preview,
             auth_invalidate,
             auth_effective,
+            catalog_initialize,
             catalog_snapshot,
             collection_versions,
             save_collection_version,

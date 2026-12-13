@@ -3,10 +3,9 @@
 use super::{
     digest, history, schema,
     storage::{self, Batch, Record},
-    timestamp, walk,
+    timestamp,
 };
 use crate::{
-    collections::Item,
     error::CoreError,
     persist::{atomic_write_json, read_json, Envelope},
 };
@@ -20,12 +19,22 @@ use std::{
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, CoreError>;
-const PER_COLLECTION: usize = 50;
+const CATALOG_LIMIT: usize = 50;
 const PROFILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Version {
     pub id: Uuid,
+    #[serde(default)]
+    pub parent_id: Option<Uuid>,
+    #[serde(skip)]
+    pub current: bool,
+    #[serde(skip)]
+    pub working_changes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    working: Option<Snapshot>,
     pub operation_id: Uuid,
     pub created_at_ms: u64,
     pub actor: String,
@@ -35,7 +44,9 @@ pub struct Version {
     pub bytes: u64,
     pub targets: Vec<Target>,
     pub counts: BTreeMap<String, usize>,
-    pub deleted: Vec<Deleted>,
+    // Required to verify checksums of older, partial backups only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<Deleted>,
     checksum: String,
 }
 
@@ -49,7 +60,7 @@ pub struct Target {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Deleted {
+struct Deleted {
     pub collection_id: Uuid,
     pub id: Uuid,
     pub name: String,
@@ -62,6 +73,8 @@ pub struct Deleted {
 pub(super) struct Index {
     // Newest first. Order transactions even when their timestamps are identical.
     versions: Vec<Version>,
+    #[serde(default)]
+    head: Option<Uuid>,
     tombstones: BTreeMap<Uuid, String>,
     // Retry an interrupted prune without bringing the evicted entries back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,48 +99,125 @@ fn staged(profile: &Path) -> PathBuf {
     profile.join("agent-catalog/.staged-version")
 }
 
-// Only this profile's single writer can own the marker. Never enumerate
-// backups to find an orphan, since older releases share the directory.
+type Snapshot = BTreeMap<Uuid, Object>;
+
+/// Many catalog states can share the same immutable collection file.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Object {
+    id: Uuid,
+    checksum: String,
+    bytes: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Staged {
+    Single(Uuid), // pre-catalog checkpoints
+    Catalog(Vec<Uuid>),
+}
+
+fn staged_ids(profile: &Path) -> Result<Vec<Uuid>> {
+    let path = staged(profile);
+    if !path.try_exists().map_err(|_| invalid())? {
+        return Ok(vec![]);
+    }
+    Ok(match read_json(&path).map_err(|_| invalid())? {
+        Staged::Single(id) => vec![id],
+        Staged::Catalog(ids) => ids,
+    })
+}
+
+// A profile has one writer. Never infer ownership by scanning the directory,
+// since older releases keep private backups alongside these objects.
 pub(super) fn clean_staged(profile: &Path) -> Result<()> {
-    let marker = staged(profile);
-    if !marker.try_exists().map_err(|_| invalid())? {
+    let ids = staged_ids(profile)?;
+    if ids.is_empty() {
         return Ok(());
     }
     storage::require_ready(&profile.join("collections"))?;
-    let id: Uuid = read_json(&marker).map_err(|_| invalid())?;
     let index: Index = crate::persist::read_json_or_default(&index_path(profile))?;
-    let path = payload(profile, id);
-    if !index.versions.iter().any(|entry| entry.id == id)
-        && path.try_exists().map_err(|_| invalid())?
-    {
-        // Only modern snapshots contain a plain list of records.
-        read_json::<Vec<Record>>(&path).map_err(|_| invalid())?;
-        storage::remove(&path)?;
+    let files = index.files();
+    for id in ids {
+        let path = payload(profile, id);
+        if !files.contains(&id) && path.try_exists().map_err(|_| invalid())? {
+            read_json::<Vec<Record>>(&path).map_err(|_| invalid())?;
+            storage::remove(&path)?;
+        }
+        storage::remove(&path.with_extension("json.tmp"))?;
     }
-    storage::remove(&path.with_extension("json.tmp"))?;
-    storage::remove(&marker)
+    storage::remove(&staged(profile))
 }
 
 impl Version {
-    fn touches(&self, id: Uuid) -> bool {
-        self.targets.iter().any(|target| target.id == id)
+    /// Compare against the manifest without opening every payload to list the timeline.
+    pub fn has_working_changes(&self, live: &[Record]) -> bool {
+        if !self.current {
+            return self.working_changes;
+        }
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.len() != live.len()
+                || live.iter().any(|r| {
+                    snapshot
+                        .get(&r.collection.id.0)
+                        .map_or(true, |object| object.checksum != digest(&normalized(r)))
+                })
+        })
     }
 
-    fn checksum(&self, roots: &[Record]) -> String {
-        if self.kind == "legacy" {
-            return digest(&roots);
-        }
-        // Bind absence markers and selectable deleted subtrees to this payload too.
+    fn objects(&self) -> impl Iterator<Item = &Object> {
+        self.snapshot
+            .iter()
+            .chain(&self.working)
+            .flat_map(|s| s.values())
+    }
+
+    fn digest(&self) -> String {
         digest(&(
             self.id,
             self.operation_id,
+            self.parent_id,
+            &self.kind,
+            &self.snapshot,
+            &self.working,
             &self.targets,
             &self.deleted,
-            roots,
         ))
     }
 
-    fn verify(&self, roots: &[Record]) -> Result<()> {
+    fn seal(&mut self) {
+        self.checksum = self.digest();
+    }
+
+    fn display(mut self, head: Option<Uuid>) -> Self {
+        self.current = head == Some(self.id);
+        self.working_changes = self.working.is_some();
+        if self.snapshot.is_none() {
+            self.kind = "legacy".into();
+        }
+        self
+    }
+
+    fn state(&self, saved: bool) -> Result<&Snapshot> {
+        let base = self.snapshot.as_ref().ok_or_else(invalid)?;
+        Ok(if saved {
+            base
+        } else {
+            self.working.as_ref().unwrap_or(base)
+        })
+    }
+
+    fn verify_partial(&self, roots: &[Record]) -> Result<()> {
+        let checksum = if self.kind == "legacy" {
+            digest(&roots)
+        } else {
+            digest(&(
+                self.id,
+                self.operation_id,
+                &self.targets,
+                &self.deleted,
+                roots,
+            ))
+        };
         let targets = self.targets.iter().map(|t| t.id).collect::<HashSet<_>>();
         let mut revisions = self
             .targets
@@ -140,7 +230,7 @@ impl Version {
             || roots
                 .iter()
                 .any(|r| revisions.remove(&r.collection.id.0) != Some(&r.revision()))
-            || self.checksum != self.checksum(roots)
+            || self.checksum != checksum
         {
             return Err(invalid());
         }
@@ -149,17 +239,43 @@ impl Version {
 }
 
 impl Index {
+    fn files(&self) -> HashSet<Uuid> {
+        self.versions
+            .iter()
+            .filter(|v| v.snapshot.is_none())
+            .map(|v| v.id)
+            .chain(self.versions.iter().flat_map(|v| v.objects().map(|o| o.id)))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut ids = HashSet::new();
+        for v in &self.versions {
+            if !ids.insert(v.id) || (v.snapshot.is_some() && v.checksum != v.digest()) {
+                return Err(invalid());
+            }
+        }
+        if let Some(head) = self.head {
+            if !self
+                .versions
+                .iter()
+                .any(|v| v.id == head && v.snapshot.is_some() && v.kind != "agent")
+            {
+                return Err(invalid());
+            }
+        }
+        let files = self.files();
+        if self.retired.iter().any(|id| files.contains(id)) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn read(profile: &Path) -> Result<Self> {
         let path = index_path(profile);
         if path.try_exists().map_err(|_| invalid())? {
             let mut index: Self = read_json(&path).map_err(|_| invalid())?;
-            if index
-                .retired
-                .iter()
-                .any(|id| index.versions.iter().any(|v| v.id == *id))
-            {
-                return Err(invalid());
-            }
+            index.validate()?;
             index.collect_retired(profile);
             return Ok(index);
         }
@@ -196,42 +312,55 @@ impl Index {
         atomic_write_json(&index_path(profile), &Envelope::new(self))
     }
 
-    fn prune(&mut self, max_count: usize, max_bytes: u64) -> Vec<Uuid> {
-        let mut evicted = vec![];
-        let mut counts = BTreeMap::<Uuid, usize>::new();
+    fn prune(&mut self, max_count: usize, max_bytes: u64) {
+        // The parent may be the only copy of a just-deleted collection.
+        // Keep it recoverable even if it alone exceeds the byte target.
+        let parent = self
+            .versions
+            .iter()
+            .find(|v| Some(v.id) == self.head)
+            .and_then(|v| v.parent_id);
+        let mut keep = HashSet::new();
+        let mut files = HashSet::new();
         let mut bytes = 0u64;
-        let mut over_budget = false;
-        let mut agents = HashSet::new();
-        self.versions.retain(|version| {
-            if version.kind == "legacy" {
-                return true;
+        let mut count = 0;
+        let mut candidates: Vec<_> = self
+            .versions
+            .iter()
+            .filter(|v| v.snapshot.is_some())
+            .collect();
+        candidates.sort_by_key(|v| (Some(v.id) != self.head, Some(v.id) != parent));
+        for v in candidates {
+            let required = Some(v.id) == self.head
+                || Some(v.id) == parent
+                || (v.kind == "agent"
+                    && self
+                        .versions
+                        .first()
+                        .is_some_and(|latest| latest.id == v.id));
+            let mut extra = BTreeMap::new();
+            for object in v.objects().filter(|o| !files.contains(&o.id)) {
+                extra.insert(object.id, object.bytes);
             }
-            let slot = version.kind == "agent";
-            let superseded = slot && version.targets.iter().any(|t| agents.contains(&t.id));
-            if version.actor == "agent" {
-                agents.extend(version.targets.iter().map(|target| target.id));
+            let size = extra.values().fold(bytes, |sum, n| sum.saturating_add(*n));
+            if !required && (size > max_bytes || (count >= max_count && v.kind != "agent")) {
+                continue;
             }
-            let full = !slot
-                && version
-                    .targets
-                    .iter()
-                    .any(|t| counts.get(&t.id).copied().unwrap_or_default() >= max_count);
-            if !superseded && !full && bytes > 0 {
-                over_budget |= bytes.saturating_add(version.bytes) > max_bytes;
+            files.extend(extra.into_keys());
+            bytes = size;
+            keep.insert(v.id);
+            if v.kind != "agent" {
+                count += 1;
             }
-            if superseded || full || over_budget {
-                evicted.push(version.id);
-                return false;
+        }
+        self.versions
+            .retain(|v| v.snapshot.is_none() || keep.contains(&v.id));
+        for v in &mut self.versions {
+            if v.parent_id.is_some_and(|id| !keep.contains(&id)) {
+                v.parent_id = None;
+                v.seal();
             }
-            bytes = bytes.saturating_add(version.bytes);
-            if !slot {
-                for t in &version.targets {
-                    *counts.entry(t.id).or_default() += 1;
-                }
-            }
-            true
-        });
-        evicted
+        }
     }
 
     fn collect_retired(&mut self, profile: &Path) {
@@ -239,19 +368,38 @@ impl Index {
             .retain(|id| storage::remove(&payload(profile, *id)).is_err());
     }
 
-    fn commit(&mut self, profile: &Path, removed: Vec<Uuid>) -> Result<()> {
-        let targets = self
+    fn commit(&self, profile: &Path) -> Result<()> {
+        self.validate()?;
+        self.write(profile)?;
+        let _ = storage::remove(&staged(profile));
+        // Retired IDs stay in the durable index until the next successful
+        // write, so startup can finish cleanup after a crash.
+        for id in &self.retired {
+            let _ = storage::remove(&payload(profile, *id));
+        }
+        Ok(())
+    }
+
+    fn tombstones(&mut self, batch: &Batch) {
+        for r in &batch.after {
+            self.tombstones.remove(&r.collection.id.0);
+        }
+        for r in &batch.before {
+            let id = r.collection.id;
+            if !batch.after.iter().any(|a| a.collection.id == id) {
+                let revision = batch.receipt.reply["revision"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| batch.operation_id.to_string());
+                self.tombstones.insert(id.0, revision);
+            }
+        }
+        let tracked = self
             .versions
             .iter()
             .flat_map(|v| v.targets.iter().map(|t| t.id))
             .collect::<HashSet<_>>();
-        self.tombstones.retain(|id, _| targets.contains(id));
-        self.retired.extend(removed);
-        self.write(profile)?;
-        // A crash here leaves an indexed snapshot. Cleanup preserves it.
-        let _ = storage::remove(&staged(profile));
-        self.collect_retired(profile);
-        Ok(())
+        self.tombstones.retain(|id, _| tracked.contains(id));
     }
 }
 
@@ -284,210 +432,349 @@ fn targets(before: &[Record], after: &[Record]) -> Vec<Target> {
     by_id.into_values().collect()
 }
 
-// Only list the outermost removed nodes. Checking all surviving roots first
-// prevents a transfer from looking like a deletion in the source collection.
-fn deleted(before: &[Record], after: &[Record]) -> Vec<Deleted> {
-    fn visit(
-        items: &[Item],
-        collection_id: Uuid,
-        parent_id: Option<Uuid>,
-        live: &HashSet<Uuid>,
-        result: &mut Vec<Deleted>,
-    ) {
-        for (position, item) in items.iter().enumerate() {
-            let id = item.id().0;
-            if !live.contains(&id) {
-                result.push(Deleted {
-                    collection_id,
-                    id,
-                    name: item.name().into(),
-                    folder: matches!(item, Item::Folder(_)),
-                    parent_id,
-                    position,
-                });
-            } else if let Item::Folder(folder) = item {
-                visit(&folder.items, collection_id, Some(id), live, result);
-            }
-        }
-    }
-    let mut live = HashSet::new();
-    let mut roots = HashSet::new();
-    for r in after {
-        roots.insert(r.collection.id);
-        walk(&r.collection.items, &mut |i| {
-            live.insert(i.id().0);
-        });
-    }
-    let mut result = vec![];
-    for r in before {
-        if roots.contains(&r.collection.id) {
-            visit(
-                &r.collection.items,
-                r.collection.id.0,
-                None,
-                &live,
-                &mut result,
-            );
-        }
-    }
-    result
-}
-
 pub(super) fn is_agent(reason: &str) -> bool {
     schema::TOOLS.contains(&reason)
 }
+// UI state, counters and execution generations never participate in a
+// snapshot. Re-entering a version can regenerate grants' keys independently.
+fn normalized(record: &Record) -> Record {
+    let mut c = storage::authored(&record.collection);
+    c.pinned = false;
+    Record::legacy(c)
+}
 
-fn stage(
-    profile: &Path,
-    id: Uuid,
-    operation_id: Uuid,
-    reason: &str,
-    before: &[Record],
-    after: &[Record],
-    label: Option<String>,
-) -> Result<Version> {
-    let agent = is_agent(reason);
-    let kind = if reason == "manual" {
-        "manual"
-    } else if reason == "edit_collection" && !history::structural(before, after) {
-        "agent"
-    } else {
-        "automatic"
-    };
-    storage::private(&profile.join("agent-catalog"))?;
-    storage::private(&profile.join("agent-catalog/versions"))?;
-    let path = payload(profile, id);
-    if path.try_exists().map_err(|_| invalid())?
-        || path
-            .with_extension("json.tmp")
-            .try_exists()
-            .map_err(|_| invalid())?
-    {
+fn load_object(profile: &Path, id: Uuid, object: &Object) -> Result<Record> {
+    let mut records: Vec<Record> =
+        read_json(&payload(profile, object.id)).map_err(|_| invalid())?;
+    let record = records.pop().ok_or_else(invalid)?;
+    if !records.is_empty() || record.collection.id.0 != id || digest(&record) != object.checksum {
         return Err(invalid());
     }
-    atomic_write_json(&staged(profile), &Envelope::new(id))?;
-    atomic_write_json(&path, &Envelope::new(before))?;
-    let mut entry = Version {
+    Ok(record)
+}
+
+/// A proposed transaction is built entirely in memory. Only new collection
+/// payloads need staging, and no catalog metadata is visible until publish.
+struct Plan {
+    index: Index,
+    previous: HashSet<Uuid>,
+    known: BTreeMap<String, Object>,
+    pending: Vec<(Uuid, Vec<u8>)>,
+}
+
+impl Plan {
+    fn new(profile: &Path) -> Result<Self> {
+        let index = current(profile)?;
+        let previous = index.files();
+        let known = index
+            .versions
+            .iter()
+            .flat_map(Version::objects)
+            .map(|o| (o.checksum.clone(), o.clone()))
+            .collect();
+        Ok(Self {
+            index,
+            previous,
+            known,
+            pending: vec![],
+        })
+    }
+
+    fn capture<'a>(
+        &mut self,
+        profile: &Path,
+        records: impl IntoIterator<Item = &'a Record>,
+        verify: bool,
+    ) -> Result<Snapshot> {
+        let mut state = Snapshot::new();
+        for r in records {
+            let record = normalized(r);
+            let checksum = digest(&record);
+            let object = match self.known.get(&checksum) {
+                Some(object) => {
+                    // A known digest alone does not prove a reusable backup
+                    // survived. Check affected payloads before overwriting live data.
+                    if verify && self.previous.contains(&object.id) {
+                        load_object(profile, r.collection.id.0, object)?;
+                    }
+                    object.clone()
+                }
+                None => {
+                    let id = Uuid::new_v4();
+                    let data = crate::persist::to_json_bytes(
+                        &payload(profile, id),
+                        &Envelope::new([record]),
+                    )?;
+                    let object = Object {
+                        id,
+                        bytes: data.len() as u64,
+                        checksum: checksum.clone(),
+                    };
+                    self.pending.push((id, data));
+                    self.known.insert(checksum, object.clone());
+                    object
+                }
+            };
+            if state.insert(r.collection.id.0, object).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(state)
+    }
+
+    fn add(&mut self, mut v: Version) {
+        v.seal();
+        if v.kind != "agent" {
+            self.index.head = Some(v.id);
+        }
+        self.index.versions.insert(0, v);
+    }
+
+    // Only the unsaved work on a version follows its pointer. Its original
+    // snapshot and every existing descendant remain immutable.
+    fn leave(&mut self, live: &Snapshot) -> Result<()> {
+        if let Some(head) = self.index.head {
+            let parent = self
+                .index
+                .versions
+                .iter_mut()
+                .find(|v| v.id == head)
+                .ok_or_else(invalid)?;
+            parent.working = (parent.snapshot.as_ref() != Some(live)).then(|| live.clone());
+            parent.seal();
+        }
+        Ok(())
+    }
+
+    fn checkout(&mut self, id: Uuid, live: &Snapshot, after: &Snapshot) -> Result<()> {
+        let reset = self.index.head == Some(id);
+        if !reset {
+            self.leave(live)?;
+        }
+        let destination = self
+            .index
+            .versions
+            .iter_mut()
+            .find(|v| v.id == id)
+            .ok_or_else(invalid)?;
+        if destination.kind == "agent" || destination.state(reset)? != after {
+            return Err(invalid());
+        }
+        destination.working = None;
+        destination.seal();
+        self.index.head = Some(id);
+        Ok(())
+    }
+
+    fn stage(mut self, profile: &Path) -> Result<Index> {
+        self.index.prune(CATALOG_LIMIT, PROFILE_BYTES);
+        let files = self.index.files();
+        self.index
+            .retired
+            .extend(self.previous.difference(&files).copied());
+        self.index.validate()?;
+        self.pending.retain(|(id, _)| files.contains(id));
+        storage::private(&profile.join("agent-catalog"))?;
+        if !self.pending.is_empty() {
+            storage::private(&profile.join("agent-catalog/versions"))?;
+            let mut ids = vec![];
+            for (id, _) in &self.pending {
+                let path = payload(profile, *id);
+                if path.try_exists().map_err(|_| invalid())?
+                    || path
+                        .with_extension("json.tmp")
+                        .try_exists()
+                        .map_err(|_| invalid())?
+                {
+                    return Err(invalid());
+                }
+                ids.push(*id);
+            }
+            atomic_write_json(&staged(profile), &Envelope::new(ids))?;
+            for (id, bytes) in self.pending {
+                crate::persist::atomic_write_bytes(&payload(profile, id), &bytes)?;
+            }
+        }
+        Ok(self.index)
+    }
+}
+
+fn entry(
+    id: Uuid,
+    operation_id: Uuid,
+    parent_id: Option<Uuid>,
+    kind: &str,
+    reason: &str,
+    state: Snapshot,
+) -> Version {
+    Version {
         id,
         operation_id,
+        parent_id,
         created_at_ms: timestamp(),
-        actor: if agent { "agent" } else { "user" }.into(),
+        current: false,
+        working_changes: false,
+        actor: if is_agent(reason) { "agent" } else { "user" }.into(),
         reason: reason.into(),
-        label,
+        label: None,
         kind: kind.into(),
-        bytes: fs::metadata(path).map_err(|_| invalid())?.len(),
-        targets: targets(before, after),
-        counts: history::counts(before, after),
-        // Undoing a restore replaces the whole state. A folder may have
-        // disappeared while its children survived under a different parent.
-        deleted: if reason == "restore" {
-            Vec::new()
-        } else {
-            deleted(before, after)
-        },
+        bytes: state.values().map(|o| o.bytes).sum(),
+        targets: vec![],
+        counts: Default::default(),
+        deleted: vec![],
+        snapshot: Some(state),
+        working: None,
         checksum: String::new(),
+    }
+}
+
+pub(super) fn prepare(
+    profile: &Path,
+    batch: &Batch,
+    map: &std::collections::HashMap<crate::collections::CollectionId, Record>,
+) -> Result<Option<Index>> {
+    let Some(id) = batch.version else {
+        return Ok(None);
     };
-    entry.checksum = entry.checksum(before);
-    Ok(entry)
-}
-
-// Read once under the profile lock before the journal commit. This way
-// a corrupt index cannot strand a new transaction in recovery.
-pub(super) fn begin(profile: &Path, batch: &Batch) -> Result<Option<Index>> {
-    if batch.version.is_some() || batch.before.len() != batch.after.len() {
-        return Index::read(profile).map(Some);
+    let mut plan = Plan::new(profile)?;
+    let agent_only =
+        batch.reason == "edit_collection" && !history::structural(&batch.before, &batch.after);
+    let affected = plan.capture(profile, &batch.before, true)?;
+    let mut after = if !agent_only || plan.index.head.is_none() {
+        plan.capture(
+            profile,
+            map.values()
+                .filter(|r| !affected.contains_key(&r.collection.id.0)),
+            false,
+        )?
+    } else {
+        Snapshot::new()
+    };
+    let mut live = after.clone();
+    live.extend(affected.clone());
+    if !agent_only {
+        after.extend(plan.capture(profile, &batch.after, true)?);
     }
-    Ok(None)
-}
 
-pub(super) fn prepare(profile: &Path, batch: &Batch) -> Result<Option<Version>> {
-    batch
-        .version
-        .map(|id| {
-            stage(
-                profile,
-                id,
-                batch.operation_id,
-                &batch.reason,
-                &batch.before,
-                &batch.after,
+    if batch.reason == "checkout" {
+        plan.checkout(id, &live, &after)?;
+    } else {
+        let op = batch.operation_id;
+        if plan.index.head.is_none() {
+            let baseline = if agent_only {
+                None
+            } else {
+                batch.receipt.reply["previous_version_id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+            }
+            .unwrap_or_else(Uuid::new_v4);
+            plan.add(entry(
+                baseline,
+                op,
                 None,
-            )
-        })
-        .transpose()
-}
-
-pub(super) fn discard(profile: &Path, id: Option<Uuid>) {
-    if let Some(id) = id {
-        if storage::remove(&payload(profile, id)).is_ok() {
-            let _ = storage::remove(&staged(profile));
+                "baseline",
+                "baseline",
+                live.clone(),
+            ));
         }
+        if is_agent(&batch.reason) {
+            // Each affected root has at most one safety copy. A structural
+            // operation on it supersedes its old slot too.
+            plan.index.versions.retain(|v| {
+                v.snapshot.is_none()
+                    || v.kind != "agent"
+                    || !batch
+                        .before
+                        .iter()
+                        .any(|r| v.targets.iter().any(|t| t.id == r.collection.id.0))
+            });
+        }
+        let (kind, state) = if agent_only {
+            ("agent", affected)
+        } else {
+            plan.leave(&live)?;
+            ("automatic", after)
+        };
+        let mut version = entry(id, op, plan.index.head, kind, &batch.reason, state);
+        version.targets = targets(&batch.before, &batch.after);
+        version.counts = history::counts(&batch.before, &batch.after);
+        plan.add(version);
     }
+    plan.index.tombstones(batch);
+    plan.stage(profile).map(Some)
 }
 
-// Apply only after the transaction journal is durable. Replaying a journal after
-// the index write is safe because each entry has an immutable version ID.
+// Publication of a pre-catalog journal must retain its partial recovery entry.
 pub(super) fn publish(
     profile: &Path,
     batch: &Batch,
-    version: Option<&Version>,
-    index: Option<Index>,
+    partial: Option<&Version>,
+    next: Option<&Index>,
 ) -> Result<()> {
-    // During startup, read the index after publishing any legacy receipt.
-    let mut index = match index {
-        Some(i) => i,
-        None => {
-            let Some(recovered) = begin(profile, batch)? else {
-                return Ok(());
-            };
-            recovered
-        }
-    };
-    let live = batch
-        .after
-        .iter()
-        .map(|r| r.collection.id.0)
-        .collect::<HashSet<_>>();
-    let mut dirty = false;
-    for id in &live {
-        dirty |= index.tombstones.remove(id).is_some();
+    if let Some(index) = next {
+        return index.commit(profile);
     }
-    for old in &batch.before {
-        let id = old.collection.id.0;
-        if !live.contains(&id) {
-            let revision = batch.receipt.reply["revision"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| batch.operation_id.to_string());
-            index.tombstones.insert(id, revision);
-            dirty = true;
-        }
-    }
-    if let Some(v) = version {
+    if let Some(v) = partial {
+        let mut index = Index::read(profile)?;
         if !index.versions.iter().any(|entry| entry.id == v.id) {
             index.versions.insert(0, v.clone());
-            dirty = true;
         }
-    }
-    if dirty {
-        let removed = index.prune(PER_COLLECTION, PROFILE_BYTES);
-        index.commit(profile, removed)?;
+        index.tombstones(batch);
+        index.commit(profile)?;
     }
     Ok(())
 }
 
-pub(super) fn recover_payload(profile: &Path, batch: &Batch, version: &Version) -> Result<()> {
-    if batch.version != Some(version.id) || version.operation_id != batch.operation_id {
-        return Err(invalid());
+pub(super) fn recover_payload(
+    profile: &Path,
+    batch: &Batch,
+    partial: Option<&Version>,
+    next: Option<&Index>,
+) -> Result<()> {
+    if let Some(v) = partial {
+        if batch.version != Some(v.id) || v.operation_id != batch.operation_id {
+            return Err(invalid());
+        }
+        v.verify_partial(&batch.before)?;
+        atomic_write_json(&payload(profile, v.id), &Envelope::new(&batch.before))?;
     }
-    version.verify(&batch.before)?;
-    // A replay can reuse the staged payload if it is intact. The journal
-    // also carries the complete preimage if the file was lost.
-    let path = payload(profile, version.id);
-    if read_json::<Vec<Record>>(&path).is_ok_and(|roots| version.verify(&roots).is_ok()) {
+    let Some(index) = next else {
         return Ok(());
+    };
+    index.validate()?;
+    // The redo journal carries both sides of each affected collection.
+    // Unaffected roots are still available in their live files.
+    for object_id in staged_ids(profile)? {
+        let (root_id, object) = index
+            .versions
+            .iter()
+            .flat_map(|v| v.snapshot.iter().chain(&v.working))
+            .flatten()
+            .find(|(_, o)| o.id == object_id)
+            .ok_or_else(invalid)?;
+        if load_object(profile, *root_id, object).is_ok() {
+            continue;
+        }
+        let from_batch = batch
+            .before
+            .iter()
+            .chain(&batch.after)
+            .filter(|r| r.collection.id.0 == *root_id)
+            .map(normalized)
+            .find(|r| digest(r) == object.checksum);
+        let record = match from_batch {
+            Some(r) => r,
+            None => normalized(&read_json(
+                &profile.join(format!("collections/{root_id}.json")),
+            )?),
+        };
+        if digest(&record) != object.checksum {
+            return Err(invalid());
+        }
+        atomic_write_json(&payload(profile, object_id), &Envelope::new([record]))?;
     }
-    atomic_write_json(&path, &Envelope::new(&batch.before))
+    Ok(())
 }
 
 fn current(profile: &Path) -> Result<Index> {
@@ -496,55 +783,94 @@ fn current(profile: &Path) -> Result<Index> {
     Index::read(profile)
 }
 
+pub fn initialized(profile: &Path) -> Result<bool> {
+    Ok(index_path(profile).try_exists().map_err(|_| invalid())?
+        || profile
+            .join("agent-catalog/versions")
+            .try_exists()
+            .map_err(|_| invalid())?)
+}
+
+pub fn current_id(profile: &Path) -> Result<Option<Uuid>> {
+    Ok(current(profile)?.head)
+}
+
 pub fn list(profile: &Path) -> Result<Vec<Version>> {
-    Ok(current(profile)?.versions)
+    let index = current(profile)?;
+    Ok(index
+        .versions
+        .into_iter()
+        .map(|v| v.display(index.head))
+        .collect())
 }
 
 pub fn tombstones(profile: &Path) -> Result<BTreeMap<Uuid, String>> {
     Ok(current(profile)?.tombstones)
 }
 
-pub fn load(profile: &Path, id: Uuid) -> Result<(Version, Vec<Record>)> {
-    let v = list(profile)?
+fn load_state(profile: &Path, id: Uuid, saved: bool) -> Result<(Version, Vec<Record>)> {
+    let index = current(profile)?;
+    let v = index
+        .versions
         .into_iter()
         .find(|v| v.id == id)
         .ok_or_else(invalid)?;
     if v.kind == "legacy" {
         return legacy(profile, id);
     }
-    let roots: Vec<Record> = read_json(&payload(profile, id)).map_err(|_| invalid())?;
-    v.verify(&roots)?;
-    Ok((v, roots))
+    let roots = if v.snapshot.is_some() {
+        v.state(saved)?
+            .iter()
+            .map(|(key, obj)| load_object(profile, *key, obj))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        let records: Vec<Record> = read_json(&payload(profile, id)).map_err(|_| invalid())?;
+        v.verify_partial(&records)?;
+        records
+    };
+    Ok((v.display(index.head), roots))
 }
 
-pub fn save(profile: &Path, record: &Record, label: Option<String>) -> Result<Uuid> {
-    let mut index = current(profile)?;
+pub fn load(profile: &Path, id: Uuid) -> Result<(Version, Vec<Record>)> {
+    load_state(profile, id, false)
+}
+pub fn load_snapshot(profile: &Path, id: Uuid) -> Result<(Version, Vec<Record>)> {
+    load_state(profile, id, true)
+}
+
+pub fn save(profile: &Path, live: &[Record], label: Option<String>) -> Result<Uuid> {
+    let mut plan = Plan::new(profile)?;
+    let state = plan.capture(profile, live, true)?;
+    plan.leave(&state)?;
     let id = Uuid::new_v4();
-    let roots = std::slice::from_ref(record);
-    let label = label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    let version = stage(profile, id, Uuid::new_v4(), "manual", roots, roots, label)?;
-    index.versions.insert(0, version);
-    let removed = index.prune(PER_COLLECTION, PROFILE_BYTES);
-    if let Err(error) = index.commit(profile, removed) {
-        discard(profile, Some(id));
-        return Err(error);
+    let mut version = entry(
+        id,
+        Uuid::new_v4(),
+        plan.index.head,
+        "manual",
+        "manual",
+        state,
+    );
+    version.label = label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    version.targets = targets(live, live);
+    plan.add(version);
+    if let Err(e) = plan.stage(profile).and_then(|index| index.commit(profile)) {
+        let _ = clean_staged(profile);
+        return Err(e);
     }
     Ok(id)
 }
 
-pub fn clear(profile: &Path, collection: Option<Uuid>) -> Result<()> {
+pub fn clear(profile: &Path) -> Result<()> {
     let mut index = current(profile)?;
-    let mut removed = vec![];
-    index.versions.retain(|version| {
-        if collection.map_or(true, |id| version.touches(id)) {
-            removed.push(version.id);
-            return false;
-        }
-        true
-    });
-    if !removed.is_empty() {
-        index.commit(profile, removed)?;
-    }
+    let files = index.files();
+    index.retired.extend(files);
+    index.versions.clear();
+    index.tombstones.clear();
+    index.head = None;
+    storage::private(&profile.join("agent-catalog"))?;
+    index.commit(profile)?;
+    index.collect_retired(profile);
     if !index.retired.is_empty() {
         return Err(CoreError::Persistence(
             "Some collection history files could not be removed.".into(),
@@ -607,6 +933,11 @@ fn legacy(profile: &Path, id: Uuid) -> Result<(Version, Vec<Record>)> {
     // desktop recreation left no receipt. Absence alone cannot prove its revision.
     let version = Version {
         id,
+        parent_id: None,
+        current: false,
+        working_changes: false,
+        snapshot: None,
+        working: None,
         operation_id,
         created_at_ms: old.created_at_ms,
         actor: "agent".into(),
@@ -619,308 +950,9 @@ fn legacy(profile: &Path, id: Uuid) -> Result<(Version, Vec<Record>)> {
         deleted: vec![],
         checksum: old.checksum,
     };
-    version.verify(&old.roots)?;
+    version.verify_partial(&old.roots)?;
     Ok((version, old.roots))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        auth::SavedAuthConfig,
-        catalog::storage::Receipt,
-        collections::{Collection, CollectionId, Folder, ItemId},
-    };
-    use serde_json::json;
-    use tempfile::tempdir;
-
-    fn sample() -> Record {
-        Record::legacy(Collection {
-            id: CollectionId::new(),
-            name: "Accounts".into(),
-            items: vec![],
-            variables: [("region".into(), "never-copy-to-the-index".into())].into(),
-            auth: SavedAuthConfig::None,
-            default_tls: false,
-            skip_tls_verify: false,
-            pinned: false,
-            description: None,
-            created_at: 0.0,
-            expanded: false,
-            links: vec![],
-        })
-    }
-
-    fn folder() -> Item {
-        Item::Folder(Folder {
-            id: ItemId::new(),
-            name: "Billing".into(),
-            expanded: true,
-            items: vec![],
-        })
-    }
-
-    fn batch(before: Vec<Record>, after: Vec<Record>, reason: &str) -> Batch {
-        Batch {
-            before,
-            after,
-            reason: reason.into(),
-            operation_id: Uuid::new_v4(),
-            version: Some(Uuid::new_v4()),
-            config: Default::default(),
-            receipt: Receipt {
-                digest: String::new(),
-                reply: Value::Null,
-            },
-        }
-    }
-
-    fn commit(dir: &Path, batch: Batch) -> Uuid {
-        let version = batch.version.unwrap();
-        let mut map = batch
-            .before
-            .iter()
-            .cloned()
-            .map(|r| (r.collection.id, r))
-            .collect();
-        storage::commit(&dir.join("collections"), &mut map, batch, &|| false).unwrap();
-        version
-    }
-
-    #[test]
-    fn safety_slot_is_private_per_root_and_expires_on_the_next_agent_command() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let root = sample();
-        let edit = |r: &Record| {
-            let mut c = r.collection.clone();
-            c.name.push('x');
-            let next = Record::updated(Some(r), c);
-            let id = commit(
-                dir,
-                batch(vec![r.clone()], vec![next.clone()], "edit_collection"),
-            );
-            (next, id)
-        };
-        let (root, first) = edit(&root);
-        let (_, other) = edit(&sample());
-        let manual = save(dir, &root, Some("  Before release   ".into())).unwrap();
-        let (root, second) = edit(&root);
-        assert!(load(dir, first).is_err());
-        assert!(!payload(dir, first).exists());
-        assert_eq!(
-            load(dir, manual).unwrap().0.label.as_deref(),
-            Some("Before release")
-        );
-        assert_eq!(load(dir, second).unwrap().0.kind, "agent");
-        assert_eq!(list(dir).unwrap().len(), 3);
-        let mut next = root.clone();
-        next.collection.items.push(folder());
-        let organized = commit(dir, batch(vec![root], vec![next], "edit_collection"));
-        assert_eq!(load(dir, organized).unwrap().0.kind, "automatic");
-        assert!(load(dir, second).is_err());
-        assert!(load(dir, other).is_ok());
-        assert_eq!(list(dir).unwrap().len(), 3);
-        assert!(!fs::read_to_string(index_path(dir))
-            .unwrap()
-            .contains("never-copy-to-the-index"));
-    }
-
-    #[test]
-    fn transfer_expires_together_and_targeted_clear_leaves_other_versions() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let mut a = sample();
-        let b = sample();
-        a.collection.items.push(folder());
-        let mut next = vec![a.clone(), b.clone()];
-        let item = next[0].collection.items.pop().unwrap();
-        next[1].collection.items.push(item);
-        let transfer = commit(
-            dir,
-            batch(vec![a.clone(), b.clone()], next.clone(), "transfer"),
-        );
-        let checkpoint = save(dir, &next[1], None).unwrap();
-        let mut index = Index::read(dir).unwrap();
-        assert_eq!(index.versions[1].targets.len(), 2);
-        assert!(index.versions[1].deleted.is_empty());
-        assert_eq!(index.prune(1, u64::MAX), vec![transfer]);
-        let mut index = Index::read(dir).unwrap();
-        assert_eq!(index.prune(50, 1), vec![transfer]);
-        assert_eq!(index.versions[0].id, checkpoint);
-        clear(dir, Some(a.collection.id.0)).unwrap();
-        assert!(load(dir, transfer).is_err());
-        assert!(!payload(dir, transfer).exists());
-        assert!(load(dir, checkpoint).is_ok());
-        assert!(!dir.join("agent-catalog/receipts").exists());
-    }
-
-    #[test]
-    fn cancelling_after_staging_never_publishes_and_tampering_blocks_recovery() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let root = sample();
-        let remove = batch(vec![root.clone()], vec![], "edit");
-        let id = remove.version.unwrap();
-        let mut map = [(root.collection.id, root.clone())].into();
-        assert!(storage::commit(&dir.join("collections"), &mut map, remove, &|| true).is_err());
-        assert!(!payload(dir, id).exists());
-        assert!(list(dir).unwrap().is_empty());
-        let id = save(dir, &root, None).unwrap();
-        atomic_write_json(&payload(dir, id), &Envelope::new(vec![sample()])).unwrap();
-        assert!(load(dir, id).is_err());
-        let mut changed = root.clone();
-        changed.collection.name.push('x');
-        atomic_write_json(&payload(dir, id), &Envelope::new(vec![changed])).unwrap();
-        assert!(load(dir, id).is_err());
-        atomic_write_json(&payload(dir, id), &Envelope::new(vec![root])).unwrap();
-        let mut index = Index::read(dir).unwrap();
-        index.versions[0].targets.push(Target {
-            id: Uuid::new_v4(),
-            name: "Unexpected".into(),
-            before: None,
-            after: Some("absent".into()),
-        });
-        index.write(dir).unwrap();
-        assert!(load(dir, id).is_err());
-    }
-
-    #[test]
-    fn deletion_revisions_change_on_recreation_and_recovery_can_replay_absence() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let root = sample();
-        let id = root.collection.id.0;
-        commit(dir, batch(vec![root.clone()], vec![], "edit"));
-        let tombstone = tombstones(dir).unwrap()[&id].clone();
-        let restore = commit(dir, batch(vec![], vec![root.clone()], "restore"));
-        let (entry, absent) = load(dir, restore).unwrap();
-        assert!(entry.targets[0].before.is_none() && absent.is_empty());
-        assert!(tombstones(dir).unwrap().is_empty());
-        commit(dir, batch(vec![root], vec![], "restore"));
-        assert_ne!(tombstones(dir).unwrap()[&id], tombstone);
-        clear(dir, None).unwrap();
-        assert!(tombstones(dir).unwrap().is_empty());
-        assert!(list(dir).unwrap().is_empty());
-    }
-
-    #[test]
-    fn legacy_snapshot_requires_its_exact_committed_receipt_and_is_exempt_from_pruning() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let record = sample();
-        let roots = vec![record.clone()];
-        let backup = |committed: bool| {
-            let operation = Uuid::new_v4();
-            let id = Uuid::new_v4();
-            let reply = json!({"status":"committed","previous_version_id":id,"operation_id":operation,"collection_id":record.collection.id.0,"revision":"next"});
-            let old = json!({"version_id":id,"created_at_ms":1,"reason":"delete_collection",
-                "revisions":[record.revision()],"checksum":digest(&roots),"roots":roots,"targets":reply});
-            atomic_write_json(&payload(dir, id), &Envelope::new(old)).unwrap();
-            if committed {
-                atomic_write_json(
-                    &dir.join(format!("agent-catalog/receipts/{operation}.json")),
-                    &Envelope::new(Receipt {
-                        digest: "old".into(),
-                        reply,
-                    }),
-                )
-                .unwrap();
-            }
-            id
-        };
-        let cancelled = backup(false);
-        let committed = backup(true);
-        assert_eq!(list(dir).unwrap().len(), 1);
-        assert!(load(dir, cancelled).is_err());
-        assert!(tombstones(dir).unwrap().is_empty());
-        assert_eq!(load(dir, committed).unwrap().1, roots);
-        save(dir, &record, None).unwrap();
-        let mut index = Index::read(dir).unwrap();
-        assert!(index.prune(1, 1).is_empty());
-        assert_eq!(index.versions[1].kind, "legacy");
-        clear(dir, Some(record.collection.id.0)).unwrap();
-        assert!(!payload(dir, committed).exists());
-        storage::remove(&index_path(dir)).unwrap();
-        assert!(list(dir).unwrap().is_empty());
-    }
-
-    #[test]
-    fn desktop_writes_leave_unchanged_permissions_alone() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let mut next = sample();
-        let before = next.clone();
-        next.collection.items.push(folder());
-        // Block just the permission writer, leaving collection publication available.
-        fs::create_dir(dir.join("mcp_config.json.tmp")).unwrap();
-        let mut change = batch(vec![before], vec![next], "edit");
-        change.config.approvals = Some(BTreeMap::new());
-        let id = commit(dir, change);
-        assert!(!crate::mcp::mcp_config_path(dir).exists());
-        assert_eq!(list(dir).unwrap()[0].id, id);
-    }
-
-    #[test]
-    fn startup_removes_only_the_interrupted_snapshot_and_private_temp_files() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let collections = dir.join("collections");
-        fs::create_dir(&collections).unwrap();
-        let change = batch(vec![sample()], vec![], "edit");
-        let entry = prepare(dir, &change).unwrap().unwrap();
-        let path = payload(dir, entry.id);
-        let other = payload(dir, Uuid::new_v4());
-        fs::write(&other, "unrelated").unwrap();
-        fs::write(path.with_extension("json.tmp"), "partial").unwrap();
-        fs::write(collections.join(".catalog-commit.tmp"), "partial").unwrap();
-        storage::recover(&collections).unwrap();
-        assert!(!path.exists());
-        assert!(!path.with_extension("json.tmp").exists());
-        assert!(!collections.join(".catalog-commit.tmp").exists());
-        assert!(!staged(dir).exists());
-        assert!(other.exists());
-    }
-
-    #[test]
-    fn cleanup_preserves_a_manual_snapshot_committed_before_marker_removal() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let saved = sample();
-        let id = save(dir, &saved, None).unwrap();
-        atomic_write_json(&staged(dir), &Envelope::new(id)).unwrap();
-        storage::recover(&dir.join("collections")).unwrap();
-        assert!(!staged(dir).exists());
-        assert_eq!(load(dir, id).unwrap().1, vec![saved]);
-        let change = batch(vec![sample()], vec![], "edit");
-        let orphan = prepare(dir, &change).unwrap().unwrap();
-        clear(dir, None).unwrap();
-        assert!(!payload(dir, orphan.id).exists());
-    }
-
-    #[test]
-    fn replay_after_interrupted_publication_keeps_exactly_one_entry() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path();
-        let mut a = sample();
-        let b = sample();
-        a.collection.items.push(folder());
-        let mut next = vec![a.clone(), b.clone()];
-        let item = next[0].collection.items.pop().unwrap();
-        next[1].collection.items.push(item);
-        let change = batch(vec![a, b], next, "transfer");
-        let entry = prepare(dir, &change).unwrap().unwrap();
-        assert!(Index::read(dir).unwrap().versions.is_empty());
-        let pending = storage::pending(&dir.join("collections"));
-        let mut journal = serde_json::to_value(&change).unwrap();
-        journal["manifest"] = json!(entry);
-        storage::remove(&payload(dir, entry.id)).unwrap();
-        for _ in 0..2 {
-            atomic_write_json(&pending, &Envelope::new(&journal)).unwrap();
-            assert!(list(dir).is_err());
-            storage::recover(&dir.join("collections")).unwrap();
-            assert_eq!(list(dir).unwrap().len(), 1);
-            assert_eq!(load(dir, entry.id).unwrap().1, change.before);
-        }
-    }
-}
+mod tests;

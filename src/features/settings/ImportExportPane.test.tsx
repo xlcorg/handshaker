@@ -12,6 +12,7 @@ vi.mock("@/ipc/client", () => ({
     bundleImportApply: vi.fn(),
     // CatalogProvider mounts useCatalogTree → reload() on mount.
     collectionList: vi.fn().mockResolvedValue([]),
+    catalogInitialize: vi.fn().mockResolvedValue([]),
     collectionUpsert: vi.fn().mockResolvedValue(undefined),
     collectionGet: vi.fn().mockResolvedValue(undefined),
   },

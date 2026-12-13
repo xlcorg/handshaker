@@ -52,7 +52,6 @@ function cb(): TreeCallbacks {
     onRequestDeleteItem: vi.fn(),
     onRequestDeleteCollection: vi.fn(),
     onExportCollection: vi.fn(),
-    onVersionHistory: vi.fn(),
     onAddRequest: vi.fn(),
     onAddHttpRequest: vi.fn(),
     onAddFolder: vi.fn(),

@@ -32,7 +32,6 @@ export interface CollectionTreeProps {
   onDeleteItem: (collectionId: string, itemId: string) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection: (collectionId: string) => void;
-  onVersionHistory: (collectionId: string) => void;
   onAddRequest: (collectionId: string, parentId: string | null) => void;
   onAddHttpRequest: (collectionId: string, parentId: string | null) => void;
   onAddFolder: (collectionId: string, parentId: string | null) => void;
@@ -322,7 +321,6 @@ export const CollectionTree = forwardRef<CollectionTreeHandle, CollectionTreePro
     onRequestDeleteItem: (collectionId, itemId) => setDelTarget({ kind: "item", collectionId, itemId }),
     onRequestDeleteCollection: (collectionId) => setDelTarget({ kind: "collection", collectionId }),
     onExportCollection: props.onExportCollection,
-    onVersionHistory: props.onVersionHistory,
     onAddRequest: props.onAddRequest,
     onAddHttpRequest: props.onAddHttpRequest,
     onAddFolder: props.onAddFolder,
@@ -367,7 +365,7 @@ export const CollectionTree = forwardRef<CollectionTreeHandle, CollectionTreePro
           : delTarget && allContainerIds(collections).includes(delTarget.itemId)
             ? messages.catalog.versions.deleteFolder
             : messages.catalog.versions.deleteRequest}
-        description={delTarget?.kind === "collection" ? messages.catalog.versions.deletedHint : messages.catalog.versions.deleteHint}
+        description={messages.catalog.versions.deleteHint}
         onConfirm={confirmDelete}
         onOpenChange={(o) => {
           if (!o) setDelTarget(null);

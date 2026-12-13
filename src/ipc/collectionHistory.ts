@@ -1,4 +1,4 @@
-import { commands, type IpcError, type RestoreSelectionIpc, type Result } from "./bindings";
+import { commands, type IpcError, type Result } from "./bindings";
 
 async function unwrap<T>(result: Promise<Result<T, IpcError>>): Promise<T> {
   const value = await result;
@@ -7,11 +7,9 @@ async function unwrap<T>(result: Promise<Result<T, IpcError>>): Promise<T> {
 }
 
 export const collectionHistory = {
-  list: (collectionId: string | null) => unwrap(commands.collectionVersions(collectionId)),
-  save: (collectionId: string, label: string | null) => unwrap(commands.saveCollectionVersion(collectionId, label)),
-  clear: (collectionId: string, versionIds: string[]) =>
-    unwrap(commands.clearCollectionVersions(collectionId, versionIds)),
-  preview: (selection: RestoreSelectionIpc) => unwrap(commands.previewCollectionRestore(selection)),
-  restore: (selection: RestoreSelectionIpc, token: string) =>
-    unwrap(commands.restoreCollectionVersion(selection, token)),
+  list: () => unwrap(commands.collectionVersions()),
+  save: (label: string | null) => unwrap(commands.saveCollectionVersion(label)),
+  clear: (versionIds: string[]) => unwrap(commands.clearCollectionVersions(versionIds)),
+  preview: (versionId: string) => unwrap(commands.previewCollectionRestore(versionId)),
+  restore: (versionId: string, token: string) => unwrap(commands.restoreCollectionVersion(versionId, token)),
 };

@@ -5,7 +5,7 @@
 
 use indexmap::IndexMap;
 
-use handshaker_core::catalog::history;
+use handshaker_core::catalog::{history, versions};
 use handshaker_core::collections::ids::{CollectionId, ItemId};
 use handshaker_core::collections::{tree, Collection, Item};
 use handshaker_core::error::CoreError;
@@ -27,6 +27,18 @@ impl AppState {
         self.collection_store
             .get(id)
             .ok_or_else(|| CoreError::InvalidTarget(format!("no collection {id:?}")))
+    }
+
+    /// Recheck the empty state under the same lock as agent edits and checkouts.
+    /// An empty catalog can be a deliberate choice, even after clearing history.
+    fn catalog_initialize_impl(&self, initial: CollectionIpc) -> Result<Vec<CollectionIpc>, CoreError> {
+        let _guard = self.mcp_lock.lock().expect("profile lock");
+        let mut live = self.collection_store.list();
+        if live.is_empty() && !versions::initialized(&self.data_dir)? {
+            checked_upsert(self, initial, None, false)?;
+            live = self.collection_store.list();
+        }
+        Ok(live.into_iter().map(CollectionIpc::from_core).collect())
     }
 
     pub fn collection_list_impl(&self) -> Vec<CollectionMetaIpc> {
@@ -315,6 +327,15 @@ fn checked_upsert(
     });
     let reason = if removed { "delete_entries" } else { "edit" };
     state.commit_collections(saved.into_iter().collect(), vec![next], reason)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn catalog_initialize(
+    state: State<'_, AppState>,
+    initial: CollectionIpc,
+) -> Result<Vec<CollectionIpc>, IpcError> {
+    state.catalog_initialize_impl(initial).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -668,6 +689,45 @@ mod tests {
     }
 
     #[test]
+    fn starter_collection_is_only_created_for_a_new_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let first = state.catalog_initialize_impl(empty_collection_ipc(1, "starter")).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, cid(1));
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].current);
+        assert_eq!(entries[0].parent_id, Some(entries[1].id));
+        assert_eq!(entries[1].kind, "baseline");
+        assert!(versions::load(dir.path(), entries[1].id).unwrap().1.is_empty());
+        assert_eq!(versions::load(dir.path(), entries[0].id).unwrap().1.len(), 1);
+
+        // A root created between the list and the seed command wins the race.
+        let again = state.catalog_initialize_impl(empty_collection_ipc(2, "other")).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id, cid(1));
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 2);
+        state.collection_delete_impl(&cid(1)).unwrap();
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(versions::load(dir.path(), entries[0].id).unwrap().1.is_empty());
+        drop(state);
+
+        for clear in [false, true] {
+            if clear {
+                versions::clear(dir.path()).unwrap();
+            }
+            let state = AppState::load(dir.path()).unwrap();
+            let revision = state.agent.catalog_revision();
+            let reopened = state.catalog_initialize_impl(empty_collection_ipc(3, "new")).unwrap();
+            assert!(reopened.is_empty());
+            assert_eq!(state.agent.catalog_revision(), revision);
+            assert_eq!(versions::list(dir.path()).unwrap().len(), if clear { 0 } else { 3 });
+        }
+    }
+
+    #[test]
     fn desktop_transfer_publishes_one_version_and_one_change() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::load(dir.path()).unwrap();
@@ -679,10 +739,18 @@ mod tests {
 
         state.collection_move_item_across_impl(&cid(1), &cid(20), &cid(2), None, 0).unwrap();
         assert_eq!(state.agent.catalog_revision(), revision + 1);
-        let versions = handshaker_core::catalog::versions::list(dir.path()).unwrap();
-        assert_eq!(versions.len(), 1);
-        assert_eq!(versions[0].targets.len(), 2);
-        assert!(versions[0].deleted.is_empty());
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].targets.len(), 2);
+        for (index, owner) in [(0, 2), (1, 1)] {
+            let (_, roots) = versions::load(dir.path(), entries[index].id).unwrap();
+            assert_eq!(roots.len(), 2);
+            let owners: Vec<_> = roots.iter()
+                .filter(|root| !root.collection.items.is_empty())
+                .map(|root| root.collection.id.0)
+                .collect();
+            assert_eq!(owners, vec![Uuid::from_u128(owner)]);
+        }
     }
 
     #[test]
@@ -704,10 +772,18 @@ mod tests {
         let mut removed = renamed.clone();
         removed.variables.clear();
         assert!(checked_upsert(&state, removed.clone(), Some(base), true).is_err());
-        assert!(handshaker_core::catalog::versions::list(dir.path()).unwrap().is_empty());
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 2);
 
         checked_upsert(&state, removed, Some(renamed), true).unwrap();
-        assert_eq!(handshaker_core::catalog::versions::list(dir.path()).unwrap().len(), 1);
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        let (_, roots) = versions::load(dir.path(), entries[0].id).unwrap();
+        assert!(roots[0].collection.variables.is_empty());
+        // The rename stays on the preceding version as a working change.
+        let (_, previous) = versions::load(dir.path(), entries[1].id).unwrap();
+        assert_eq!(previous[0].collection.variables["server"], "localhost");
+        let (_, saved) = versions::load_snapshot(dir.path(), entries[1].id).unwrap();
+        assert_eq!(saved[0].collection.variables["host"], "localhost");
         assert_eq!(state.agent.catalog_revision(), revision + 1);
     }
 
@@ -721,16 +797,14 @@ mod tests {
         state.collection_upsert_impl(empty_collection_ipc(2, "dst")).unwrap();
         let revision = state.agent.catalog_revision();
 
-        let versions = dir.path().join("agent-catalog/versions");
-        std::fs::create_dir_all(versions.parent().unwrap()).unwrap();
-        if versions.exists() {
-            std::fs::remove_dir(&versions).unwrap();
-        }
-        std::fs::write(&versions, b"blocked").unwrap();
+        let marker = dir.path().join("agent-catalog/.staged-version.tmp");
+        std::fs::create_dir(&marker).unwrap();
         assert!(state.collection_move_item_across_impl(&cid(1), &cid(20), &cid(2), None, 0).is_err());
         assert_eq!(state.agent.catalog_revision(), revision);
+        std::fs::remove_dir(marker).unwrap();
         drop(state);
         let state = AppState::load(dir.path()).unwrap();
+        assert_eq!(versions::list(dir.path()).unwrap().len(), 3);
         let src = state.collection_get_impl(&cid(1)).unwrap();
         assert!(matches!(&src.items[..], [ItemIpc::Request(r)] if r.id == cid(20)));
         assert!(state.collection_get_impl(&cid(2)).unwrap().items.is_empty());

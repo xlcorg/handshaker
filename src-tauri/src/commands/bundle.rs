@@ -151,6 +151,7 @@ mod tests {
     use indexmap::IndexMap;
 
     use handshaker_core::bundle::read_bundle;
+    use handshaker_core::catalog::versions;
     use uuid::Uuid;
 
     use super::*;
@@ -274,10 +275,16 @@ mod tests {
         target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
         target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(target.agent.catalog_revision(), revision + 1);
-        let versions = handshaker_core::catalog::versions::list(dir.path()).unwrap();
-        assert_eq!(versions.len(), 1);
-        assert_eq!(versions[0].targets.len(), 2);
-        assert!(versions[0].targets.iter().all(|t| t.id != Uuid::from_u128(3)));
+        let entries = versions::list(dir.path()).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].targets.len(), 2);
+        assert!(entries[0].targets.iter().all(|t| t.id != Uuid::from_u128(3)));
+        // Only two roots changed, but checking out the import must recover all three.
+        let (_, roots) = versions::load(dir.path(), entries[0].id).unwrap();
+        let mut names = roots.iter().map(|r| r.collection.name.as_str()).collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["added", "unchanged", "updated"]);
+        assert_eq!(versions::load(dir.path(), entries[1].id).unwrap().1.len(), 2);
     }
 
     #[test]

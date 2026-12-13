@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type {
-  CollectionIpc,
-  CollectionVersionIpc,
-  RestorePreviewIpc,
-} from "@/ipc/bindings";
+import type { CollectionVersionIpc, RestorePreviewIpc } from "@/ipc/bindings";
 import { collectionHistory } from "@/ipc/collectionHistory";
 import { notifyCollectionRestore } from "./catalogSync";
 import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
@@ -23,320 +19,218 @@ vi.mock("./catalogSync", () => ({ notifyCollectionRestore: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 const api = vi.mocked(collectionHistory);
-const root: CollectionIpc = {
-  id: "c",
-  name: "Accounts",
-  items: [
-    { type: "folder", id: "f", name: "Today", items: [], expanded: false },
-  ],
-  variables: {},
-  auth: { kind: "none" },
-  default_tls: false,
-  skip_tls_verify: false,
-  pinned: false,
-  description: null,
-  created_at: 0,
-  expanded: false,
-};
-const target = { id: root.id, name: root.name, missing: false };
-const folder = {
-  id: "refunds",
-  collection_id: root.id,
-  parent_id: "f",
-  name: "Refunds",
-  folder: true,
-  position: 0,
-};
+const target = { id: "c", name: "Accounts", missing: false };
 const version: CollectionVersionIpc = {
   id: "v",
   created_at_ms: 100,
   kind: "automatic",
-  reason: "delete_entries",
+  reason: "edit",
   actor: "user",
   label: null,
-  counts: { removed: 3 },
+  counts: { added: 3 },
   targets: [target],
   bytes: 42,
-  deleted: [folder],
+  parent_id: null,
+  current: false,
+  working_changes: false,
+};
+const current = {
+  ...version,
+  id: "now",
+  created_at_ms: 200,
+  parent_id: "v",
+  current: true,
+  counts: { removed: 1 },
 };
 const preview: RestorePreviewIpc = {
   token: "verified",
-  counts: { added: 3 },
+  counts: { added: 1 },
   changes: [{ name: "Refunds", kind: "added" }],
   targets: [target],
+  reset: false,
   unchanged: false,
   missing_variables: [],
   protected_changes: false,
 };
-const setup = (deleted = false) => {
+function setup() {
   const close = vi.fn();
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  render(
-    <CollectionHistoryDialog
-      collectionId={deleted ? null : "c"}
-      collections={deleted ? [] : [root]}
-      onClose={close}
-    />,
-  );
+  render(<CollectionHistoryDialog collections={[]} onClose={close} />);
   return { close, user };
-};
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
-  api.list.mockResolvedValue([version]);
+  api.list.mockResolvedValue([version, current]);
   api.preview.mockResolvedValue(preview);
   api.save.mockResolvedValue("v2");
   api.restore.mockResolvedValue(null);
   api.clear.mockResolvedValue(null);
 });
 
-describe("Collection version history", () => {
-  it("keeps the agent copy and older backups separate, and saves an optional manual label", async () => {
-    const manual = {
-      ...version,
-      deleted: [],
-      kind: "manual",
-      label: "Before migration",
-      id: "v2",
-    };
-    api.list
-      .mockResolvedValueOnce([
-        version,
-        { ...version, deleted: [], kind: "legacy", id: "old" },
-        { ...version, deleted: [], actor: "agent", kind: "agent", id: "undo" },
-      ])
-      .mockResolvedValue([manual, version]);
+describe("Catalog version history", () => {
+  it("orders catalog states by time and marks the active version in place", async () => {
     const { user } = setup();
-    expect(
-      await screen.findByText("Before the last agent edit"),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/^Older backups .*42/)).toBeInTheDocument();
-    expect(screen.getByText("Current")).toBeInTheDocument();
+    const row = await screen.findByRole("button", { name: /Deleted items/ });
+    expect(row).toHaveAttribute("aria-current", "true");
+    expect(row).toBeDisabled();
+    expect(row).toHaveTextContent("Accounts");
+    expect(within(row).getByText("Current")).toBeInTheDocument();
+    expect(screen.queryByText(/^Before/)).toBeNull();
+    await user.click(row);
+    expect(api.preview).not.toHaveBeenCalled();
+    expect(api.list).toHaveBeenCalledWith();
+  });
+
+  it("saves a named state of the whole catalog even if no live collection remains", async () => {
+    api.list.mockResolvedValueOnce([]).mockResolvedValue([{ ...current, kind: "manual", label: "Migration" }]);
+    const { user } = setup();
+    await screen.findByText(/No versions yet/);
     await user.click(screen.getByRole("button", { name: "Save version" }));
-    await user.type(screen.getByRole("textbox"), " Before migration ");
+    await user.type(screen.getByRole("textbox"), " Migration ");
     await user.click(screen.getByRole("button", { name: "Save version" }));
-    expect(api.save).toHaveBeenCalledWith("c", "Before migration");
-    expect(await screen.findByText("Before migration")).toBeInTheDocument();
+    expect(api.save).toHaveBeenCalledWith("Migration");
+    expect(await screen.findByText("Migration")).toBeInTheDocument();
     expect(api.restore).not.toHaveBeenCalled();
   });
 
-  it("previews only the deleted subtree first and confirms with that exact token", async () => {
+  it("returns to the catalog before deletion, previews all affected roots and never saves on switch", async () => {
+    const other = { id: "c2", name: "Payments", missing: true };
+    api.list.mockResolvedValue([version, { ...current, targets: [other], counts: { roots_removed: 1 } }]);
+    api.preview.mockResolvedValue({
+      ...preview,
+      targets: [target, other],
+      counts: { roots_added: 1, variables: 2, grants: 1 },
+      protected_changes: true,
+      missing_variables: ["baseUrl"],
+    });
     const { user, close } = setup();
-    await user.click(await screen.findByText("Before deleting Refunds"));
-    await screen.findByText("Added 3");
-    expect(screen.getByText("Restore to Accounts / Today")).toBeInTheDocument();
-    const selection = { version_id: "v", item_id: "refunds", parent_id: "f" };
-    expect(api.preview).toHaveBeenCalledWith(selection);
+    expect(await screen.findByText("Deleted collection")).toBeInTheDocument();
+    await user.click(screen.getByText("Added items"));
+    expect(await screen.findByText("Accounts, Payments")).toBeInTheDocument();
+    expect(screen.getByText(/authentication or protected settings/)).toBeInTheDocument();
+    expect(screen.getByText(/baseUrl/)).toBeInTheDocument();
+    expect(screen.getByText(/agent send approval will be revoked/)).toBeInTheDocument();
+    expect(api.preview).toHaveBeenCalledWith("v");
     expect(api.restore).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Restore folder" }));
-    expect(api.restore).toHaveBeenCalledWith(selection, "verified");
+    await user.click(screen.getByRole("button", { name: "Switch version" }));
+    expect(api.restore).toHaveBeenCalledWith("v", "verified");
+    expect(api.save).not.toHaveBeenCalled();
+    expect(notifyCollectionRestore).toHaveBeenCalledWith(["c", "c2"]);
     expect(close).toHaveBeenCalledOnce();
-    expect(notifyCollectionRestore).not.toHaveBeenCalled();
   });
 
-  it("asks where to restore a request when its original parent has gone", async () => {
+  it("keeps the previous continuation available, including both sides of a fork", async () => {
+    const touched = [target, { ...target, id: "two", name: "Billing" }];
     api.list.mockResolvedValue([
+      version,
+      current,
       {
         ...version,
-        deleted: [{ ...folder, folder: false, parent_id: "gone" }],
+        id: "prior",
+        actor: "agent",
+        reason: "move_items_between_collections",
+        targets: touched,
+        parent_id: "v",
+        created_at_ms: 150,
       },
     ]);
     const { user } = setup();
-    await user.click(await screen.findByText("Before deleting Refunds"));
-    expect(
-      screen.getByRole("button", { name: "Restore request" }),
-    ).toBeDisabled();
-    expect(api.preview).not.toHaveBeenCalled();
-    const destination = screen.getByRole("combobox", {
-      name: "Destination folder",
-    });
-    await user.selectOptions(destination, "c");
-    expect(api.preview).toHaveBeenCalledWith({
-      version_id: "v",
-      item_id: "refunds",
-      parent_id: null,
-    });
-    await user.selectOptions(destination, "f");
-    expect(api.preview).toHaveBeenLastCalledWith({
-      version_id: "v",
-      item_id: "refunds",
-      parent_id: "f",
-    });
+    const branch = await screen.findByRole("button", { name: /Other branch/ });
+    expect(branch).toHaveTextContent("Moved items between collections");
+    expect(branch).toHaveTextContent("Accounts, Billing");
+    expect(screen.getAllByText(/From “Added items”/)).toHaveLength(2);
+    await user.click(branch);
+    expect(api.preview).toHaveBeenCalledWith("prior");
   });
 
-  it("ignores a late selective preview when the user switches to a full restore", async () => {
-    let finish!: (value: RestorePreviewIpc) => void;
-    api.preview
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      )
-      .mockResolvedValueOnce({
-        ...preview,
-        token: "whole",
-        counts: { variables: 2, grants: 1 },
-        protected_changes: true,
-        missing_variables: ["baseUrl"],
-      });
-    const { user } = setup();
-    await user.click(await screen.findByText("Before deleting Refunds"));
-    await user.selectOptions(screen.getByRole("combobox"), "");
-    await act(async () => finish(preview));
-    expect(
-      screen.getByText(/authentication or protected settings/),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/baseUrl/)).toBeInTheDocument();
-    expect(
-      screen.getByText(/agent send approval will be revoked/),
-    ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Restore collection" }),
-    );
-    expect(api.restore).toHaveBeenCalledWith(
-      { version_id: "v", item_id: null, parent_id: null },
-      "whole",
-    );
-    expect(notifyCollectionRestore).toHaveBeenCalledWith(["c"]);
-  });
-
-  it("requires a fresh confirmation after a conflict and never silently commits a refreshed preview", async () => {
-    const { user, close } = setup();
-    api.restore.mockRejectedValueOnce({
-      type: "InvalidTarget",
-      message: "Collection changed.",
-    });
-    api.preview
-      .mockResolvedValueOnce(preview)
-      .mockResolvedValueOnce({ ...preview, token: "updated" });
-    await user.click(await screen.findByText("Before deleting Refunds"));
-    await user.click(
-      await screen.findByRole("button", { name: "Restore folder" }),
-    );
-    await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole("alert")).toHaveTextContent("Collection changed.");
-    expect(api.restore).toHaveBeenCalledTimes(1);
-    expect(close).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Restore folder" }));
-    expect(api.restore).toHaveBeenLastCalledWith(expect.anything(), "updated");
-  });
-
-  it("shows all shared targets for clear and restore and disables unchanged restoration", async () => {
+  it("allows moving forward after a rollback even when the data is identical", async () => {
     api.list.mockResolvedValue([
-      {
-        ...version,
-        reason: "transfer",
-        deleted: [],
-        targets: [target, { id: "two", name: "Other", missing: false }],
-      },
+      { ...version, current: true },
+      { ...current, current: false },
     ]);
     api.preview.mockResolvedValue({ ...preview, unchanged: true });
     const { user } = setup();
-    await user.click(await screen.findByText(/Before moving items between/));
-    expect(await screen.findByText(/already matches/)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Restore all collections" }),
-    ).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Clear history" }),
-    );
-    expect(screen.getByText(/shared versions.*Other/)).toBeInTheDocument();
-    expect(api.clear).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Clear history" }));
-    expect(api.clear).toHaveBeenCalledWith("c", ["v"]);
+    await user.click(await screen.findByText("Later version"));
+    await screen.findByText(/collections are identical/);
+    await user.click(screen.getByRole("button", { name: "Switch version" }));
+    expect(api.restore).toHaveBeenCalledWith("now", "verified");
+    expect(api.save).not.toHaveBeenCalled();
   });
 
-  it("clears only confirmed version IDs and requires another review when a new one appears", async () => {
-    api.clear.mockRejectedValueOnce({
-      type: "InvalidTarget",
-      message: "Version list changed.",
-    });
-    const { user, close } = setup();
-    await user.click(
-      await screen.findByRole("button", { name: "Clear history" }),
-    );
-    api.list.mockResolvedValue([{ ...version, id: "new" }, version]);
-    await user.click(screen.getByRole("button", { name: "Clear history" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Version list changed.",
-    );
-    expect(api.clear).toHaveBeenCalledWith("c", ["v"]);
-    expect(close).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findAllByText("Before deleting Refunds");
-    await user.click(screen.getByRole("button", { name: "Clear history" }));
-    await user.click(screen.getByRole("button", { name: "Clear history" }));
-    expect(api.clear).toHaveBeenLastCalledWith("c", ["new", "v"]);
-  });
-
-  it("disambiguates deleted siblings with the same name and previews the selected ID", async () => {
-    api.list.mockResolvedValue([
-      {
-        ...version,
-        deleted: [
-          { ...folder, id: "01a270aa-1000-7000-8000-0123456789ab" },
-          { ...folder, id: "01a270aa-1000-7000-8000-0123456789ac" },
-        ],
-      },
-    ]);
+  it("distinguishes resetting a modified current version from switching to a different one", async () => {
+    api.list.mockResolvedValue([{ ...current, working_changes: true }, version]);
+    api.preview.mockResolvedValue({ ...preview, reset: true });
     const { user } = setup();
-    await user.click(await screen.findByText("Before removing entries"));
-    await user.selectOptions(
-      screen.getByRole("combobox"),
-      "Only Refunds · 456789ac",
-    );
-    expect(api.preview).toHaveBeenLastCalledWith({
-      version_id: "v",
-      item_id: "01a270aa-1000-7000-8000-0123456789ac",
-      parent_id: "f",
-    });
-  });
-
-  it("requires explicit removal when rolling back recovery of a previously absent collection", async () => {
-    api.list.mockResolvedValue([
-      { ...version, reason: "restore", deleted: [] },
-    ]);
-    api.preview.mockResolvedValue({
-      ...preview,
-      counts: { roots_removed: 1 },
-      changes: [{ kind: "roots_removed", name: "Accounts" }],
-    });
-    const { user } = setup();
-    await user.click(await screen.findByText("Before restoring a version"));
-    const remove = await screen.findByRole("button", {
-      name: "Remove collection",
-    });
-    expect(remove).toHaveAttribute("data-variant", "destructive");
+    await user.click(await screen.findByText("With edits"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Resetting discards edits/);
+    const reset = screen.getByRole("button", { name: "Reset to saved version" });
+    expect(reset).toHaveAttribute("data-variant", "destructive");
     expect(api.restore).not.toHaveBeenCalled();
-    await user.click(remove);
-    expect(api.restore).toHaveBeenCalledWith(
-      { version_id: "v", item_id: null, parent_id: null },
-      "verified",
-    );
+    await user.click(reset);
+    expect(api.restore).toHaveBeenCalledWith("now", "verified");
   });
 
-  it("can recover the last deleted collection with an empty live catalog", async () => {
-    const deleted = {
-      ...version,
-      deleted: [],
-      counts: { roots_removed: 1 },
-      targets: [{ ...target, missing: true }],
-    };
-    api.list.mockResolvedValue([deleted]);
-    const { user } = setup(true);
-    await user.click(await screen.findByText("Accounts"));
-    expect(api.list).toHaveBeenNthCalledWith(1, null);
-    expect(api.list).toHaveBeenNthCalledWith(2, "c");
-    expect(screen.queryByText("Current")).toBeNull();
-    await user.click(await screen.findByText("Before deleting Accounts"));
-    await user.click(
-      await screen.findByRole("button", { name: "Restore collection" }),
-    );
-    expect(api.restore).toHaveBeenCalledWith(
-      { version_id: "v", item_id: null, parent_id: null },
-      "verified",
-    );
+  it("requires a fresh confirmation if the preview becomes stale, including a change to reset", async () => {
+    const { user, close } = setup();
+    api.restore.mockRejectedValueOnce({ type: "InvalidTarget", message: "Catalog changed." });
+    api.preview.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, reset: true, token: "updated" });
+    await user.click(await screen.findByText("Added items"));
+    await user.click(await screen.findByRole("button", { name: "Switch version" }));
+    const reset = await screen.findByRole("button", { name: "Reset to saved version" });
+    expect(api.preview).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Catalog changed/)).toBeInTheDocument();
+    expect(api.restore).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    await user.click(reset);
+    expect(api.restore).toHaveBeenLastCalledWith("v", "updated");
+  });
+
+  it.each(["legacy", "agent"])(
+    "separates %s recovery copies from versions and warns about partial replacement",
+    async (kind) => {
+      api.list.mockResolvedValue([current, { ...version, kind, actor: "agent", counts: {}, parent_id: current.id }]);
+      const { user } = setup();
+      const copies = await screen.findByText(/^Recovery copies · 42/);
+      expect(copies).toBeInTheDocument();
+      expect(screen.queryByText("Later version")).toBeNull();
+      await user.click(screen.getByText(kind === "legacy" ? "Older backup" : "Agent recovery copy"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/creates a new catalog version/);
+      expect(screen.queryByRole("button", { name: "Switch version" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Restore copy" }));
+      expect(api.restore).toHaveBeenCalledWith("v", "verified");
+    },
+  );
+
+  it("does not commit an unchanged copy or an invalid version", async () => {
+    api.list.mockResolvedValue([current, { ...version, kind: "legacy" }]);
+    api.preview
+      .mockRejectedValueOnce({ message: "Backup unavailable." })
+      .mockResolvedValue({ ...preview, unchanged: true });
+    const { user } = setup();
+    await user.click(await screen.findByText("Older backup"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Backup unavailable.");
+    expect(screen.getByRole("button", { name: "Restore copy" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText(/already matches/);
+    expect(screen.getByRole("button", { name: "Restore copy" })).toBeDisabled();
+    expect(api.restore).not.toHaveBeenCalled();
+  });
+
+  it("clears every confirmed version and copy and rejects concurrent changes", async () => {
+    api.clear.mockRejectedValueOnce({ type: "InvalidTarget", message: "Version list changed." });
+    const { user } = setup();
+    await user.click(await screen.findByRole("button", { name: "Clear history" }));
+    expect(await screen.findByText(/all collections on this device/)).toBeInTheDocument();
+    expect(api.clear).not.toHaveBeenCalled();
+    api.list.mockResolvedValue([current, version, { ...version, id: "copy", kind: "legacy" }]);
+    await user.click(screen.getByRole("button", { name: "Clear history" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Version list changed.");
+    expect(api.clear).toHaveBeenCalledWith(["now", "v"]);
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText("Older backup");
+    await user.click(screen.getByRole("button", { name: "Clear history" }));
+    await user.click(screen.getByRole("button", { name: "Clear history" }));
+    await waitFor(() => expect(api.clear).toHaveBeenLastCalledWith(["now", "v", "copy"]));
   });
 });

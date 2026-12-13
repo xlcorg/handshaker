@@ -7,11 +7,10 @@ use super::{
 };
 use crate::{
     auth::SavedAuthConfig,
-    collections::{tree, Collection, CollectionStore, Item, ItemId},
+    collections::{Collection, CollectionStore, Item},
     error::CoreError,
     mcp::{load_mcp_config, McpConfig},
 };
-use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -264,14 +263,20 @@ impl Transaction {
         self.outcome.changed.is_empty() && self.outcome.removed.is_empty()
     }
 
-    fn publish(self, store: &dyn CollectionStore, reason: &str) -> Result<Outcome> {
-        if self.unchanged() {
+    fn publish(
+        self,
+        store: &dyn CollectionStore,
+        reason: &str,
+        checkout: Option<Uuid>,
+    ) -> Result<Outcome> {
+        if self.unchanged() && checkout.is_none() {
             return Ok(self.outcome);
         }
-        let save = reason == "restore"
-            || (!self.before.is_empty()
-                && (matches!(reason, "import" | "delete_entries")
-                    || structural(&self.before, &self.after)));
+        let version = checkout.or_else(|| {
+            (matches!(reason, "restore" | "import" | "delete_entries")
+                || structural(&self.before, &self.after))
+            .then(Uuid::new_v4)
+        });
         let batch = Batch {
             before: self.before,
             after: self.after,
@@ -281,7 +286,7 @@ impl Transaction {
                 digest: String::new(),
                 reply: Value::Null,
             },
-            version: save.then(Uuid::new_v4),
+            version,
             reason: reason.into(),
         };
         store
@@ -313,14 +318,8 @@ pub fn commit(
         }
         base.push(r.clone());
     }
-    Transaction::prepare(load_mcp_config(profile)?, &live, base, after)?.publish(store, reason)
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct Selection {
-    pub version_id: Uuid,
-    pub item_id: Option<Uuid>,
-    pub parent_id: Option<Uuid>,
+    Transaction::prepare(load_mcp_config(profile)?, &live, base, after)?
+        .publish(store, reason, None)
 }
 
 pub struct Preview {
@@ -330,6 +329,8 @@ pub struct Preview {
     pub missing_variables: BTreeSet<String>,
     pub protected_changes: bool,
     pub unchanged: bool,
+    pub reset: bool,
+    checkout: Option<Uuid>,
 }
 
 fn preserve_view(items: &mut [Item], live: &BTreeMap<Uuid, Node<'_>>) {
@@ -373,87 +374,98 @@ fn protected(r: &Record, config: &McpConfig) -> bool {
 fn recovery(
     profile: &Path,
     store: &dyn CollectionStore,
-    selection: Selection,
+    version_id: Uuid,
     env_keys: &BTreeSet<String>,
 ) -> Result<(Preview, Transaction)> {
     storage::require_ready(&profile.join("collections"))?;
-    let (version, saved) = versions::load(profile, selection.version_id)?;
-    let live = store.catalog_snapshot();
+    let current_id = versions::current_id(profile)?;
+    let reset = Some(version_id) == current_id;
+    let (version, mut saved) = if reset {
+        versions::load_snapshot(profile, version_id)?
+    } else {
+        versions::load(profile, version_id)?
+    };
+    let mut live = store.catalog_snapshot();
+    live.sort_by_key(|r| r.collection.id.0);
+    saved.sort_by_key(|r| r.collection.id.0);
+    // A legacy or temporary recovery copy only knows the roots it covered.
+    // Missing unrelated collections never imply deletion for these copies.
+    let backup = matches!(version.kind.as_str(), "legacy" | "agent");
+    let mut ids = BTreeSet::new();
+    if backup {
+        ids.extend(version.targets.iter().map(|t| t.id));
+        if ids.is_empty()
+            || ids.len() != version.targets.len()
+            || saved.iter().any(|r| !ids.contains(&r.collection.id.0))
+        {
+            return Err(invalid("The backup has an invalid target list."));
+        }
+    } else {
+        ids.extend(live.iter().chain(&saved).map(|r| r.collection.id.0));
+    }
+    let old: BTreeMap<_, _> = live.iter().map(|r| (r.collection.id.0, r)).collect();
     let tombstones = versions::tombstones(profile)?;
-    let mut targets = Vec::new();
     let mut revisions = BTreeMap::new();
-    let mut before = Vec::new();
-    let mut next = Vec::new();
-    let deletion = selection
-        .item_id
-        .map(|id| {
-            version
-                .deleted
-                .iter()
-                .find(|d| d.id == id)
-                .ok_or_else(|| invalid("This item was not deleted in that operation."))
-        })
-        .transpose()?;
-    if deletion.is_none() && selection.parent_id.is_some() {
-        return Err(invalid("Choose an item before selecting its parent."));
-    }
-    for target in &version.targets {
-        if deletion.is_some_and(|d| d.collection_id != target.id) {
-            continue;
-        }
-        let current = live.iter().find(|r| r.collection.id.0 == target.id);
-        let original = saved.iter().find(|r| r.collection.id.0 == target.id);
-        if original.is_some() != target.before.is_some() || revisions.contains_key(&target.id) {
-            return Err(invalid("The version has an invalid target list."));
-        }
-        let revision = match current {
-            Some(r) => {
-                before.push(r.clone());
-                r.revision()
+    for key in &ids {
+        let revision = match old.get(key) {
+            Some(record) => Some(record.revision()),
+            None => {
+                let proof = tombstones.get(key).cloned();
+                if backup && proof.is_none() {
+                    return Err(invalid("The collection is missing without a verified deletion. Restore is unavailable."));
+                }
+                proof
             }
-            None => tombstones.get(&target.id).cloned().ok_or_else(||
-                invalid("The collection is missing without a verified deletion. Restore is unavailable."))?,
         };
-        revisions.insert(target.id, revision);
-        let name = current.map_or(&target.name, |r| &r.collection.name);
-        targets.push((target.id, name.clone(), current.is_none()));
-        if let Some(d) = deletion {
-            let item = original
-                .and_then(|r| tree::find_item(&r.collection.items, ItemId(d.id)))
-                .ok_or_else(|| invalid("The saved item is missing."))?;
-            let mut c = current
-                .ok_or_else(|| invalid("Restore the collection first."))?
-                .collection
-                .clone();
-            tree::restore_item(
-                &mut c.items,
-                item.clone(),
-                selection.parent_id.map(ItemId),
-                d.position,
-            )?;
-            next.push(c);
-        } else if let Some(old) = original {
-            let mut c = old.collection.clone();
-            c.pinned = current.is_some_and(|r| r.collection.pinned);
-            c.expanded = current.is_some_and(|r| r.collection.expanded);
-            next.push(c);
-        }
+        revisions.insert(*key, revision);
     }
-    if targets.is_empty() {
-        return Err(invalid("No collection can be restored."));
-    }
+    let before: Vec<_> = live
+        .iter()
+        .filter(|r| ids.contains(&r.collection.id.0))
+        .cloned()
+        .collect();
     let existing = index(&before);
-    for c in &mut next {
-        preserve_view(&mut c.items, &existing);
-    }
+    let next = saved
+        .iter()
+        .map(|record| {
+            let mut c = record.collection.clone();
+            let same = old.get(&c.id.0);
+            c.pinned = same.is_some_and(|r| r.collection.pinned);
+            c.expanded = same.is_some_and(|r| r.collection.expanded);
+            preserve_view(&mut c.items, &existing);
+            c
+        })
+        .collect();
     let config = load_mcp_config(profile)?;
     let tx = Transaction::prepare(config.clone(), &live, before, next)?;
+    let touched: HashSet<_> = tx
+        .outcome
+        .changed
+        .iter()
+        .chain(&tx.outcome.removed)
+        .copied()
+        .collect();
+    let targets = old
+        .iter()
+        .filter(|(id, _)| touched.contains(*id))
+        .map(|(id, record)| (*id, record.collection.name.clone(), false))
+        .chain(
+            saved
+                .iter()
+                .filter(|r| !old.contains_key(&r.collection.id.0))
+                .map(|r| (r.collection.id.0, r.collection.name.clone(), true)),
+        )
+        .collect();
     let mut diff = difference(&tx.before, &tx.after);
     if tx.invalidated > 0 {
         diff.counts.insert("grants".into(), tx.invalidated);
     }
     let mut missing_variables = BTreeSet::new();
-    for record in &tx.after {
+    for record in tx
+        .after
+        .iter()
+        .filter(|r| touched.contains(&r.collection.id.0))
+    {
         let c = &record.collection;
         let mut inspect = |text: &str| {
             for name in policy::refs(text) {
@@ -478,10 +490,18 @@ fn recovery(
         .before
         .iter()
         .chain(&tx.after)
-        .any(|r| protected(r, &tx.config));
+        .any(|r| touched.contains(&r.collection.id.0) && protected(r, &tx.config));
     // Bind confirmation to the user's selection, payload, current targets and
     // authorization state. Fresh generation stamps are created again on commit.
-    let token = digest(&(selection, &saved, &revisions, &config, &missing_variables));
+    let token = digest(&(
+        version_id,
+        current_id,
+        backup,
+        &saved,
+        &revisions,
+        &config,
+        &missing_variables,
+    ));
     let preview = Preview {
         token,
         targets,
@@ -489,6 +509,8 @@ fn recovery(
         missing_variables,
         protected_changes,
         unchanged: tx.unchanged(),
+        reset,
+        checkout: (!backup).then_some(version_id),
     };
     Ok((preview, tx))
 }
@@ -496,24 +518,29 @@ fn recovery(
 pub fn preview(
     profile: &Path,
     store: &dyn CollectionStore,
-    selection: Selection,
+    version_id: Uuid,
     env_keys: &BTreeSet<String>,
 ) -> Result<Preview> {
-    recovery(profile, store, selection, env_keys).map(|(preview, _)| preview)
+    recovery(profile, store, version_id, env_keys).map(|(preview, _)| preview)
 }
 
 pub fn restore(
     profile: &Path,
     store: &dyn CollectionStore,
-    selection: Selection,
+    version_id: Uuid,
     env_keys: &BTreeSet<String>,
     token: &str,
 ) -> Result<Outcome> {
-    let (preview, transaction) = recovery(profile, store, selection, env_keys)?;
+    let (preview, transaction) = recovery(profile, store, version_id, env_keys)?;
     if preview.token != token {
         return Err(invalid(
             "The collection or permissions changed. Review the restore again.",
         ));
     }
-    transaction.publish(store, "restore")
+    match preview.checkout {
+        Some(id) if !preview.reset || !preview.unchanged => {
+            transaction.publish(store, "checkout", Some(id))
+        }
+        _ => transaction.publish(store, "restore", None),
+    }
 }

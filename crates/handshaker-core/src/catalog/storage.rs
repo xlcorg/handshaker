@@ -33,6 +33,10 @@ pub struct Record {
 
 /// User navigation and usage must not invalidate an edit or a send grant.
 pub fn content(value: &Collection) -> String {
+    digest(&authored(value))
+}
+
+pub(super) fn authored(value: &Collection) -> Collection {
     fn strip(items: &mut [Item]) {
         for item in items {
             match item {
@@ -50,7 +54,7 @@ pub fn content(value: &Collection) -> String {
     let mut clean = value.clone();
     strip(&mut clean.items);
     clean.expanded = false;
-    digest(&clean)
+    clean
 }
 
 fn semantics(c: &Collection) -> BTreeMap<Uuid, String> {
@@ -167,6 +171,8 @@ struct Journal {
     batch: Batch,
     #[serde(default)]
     manifest: Option<versions::Version>,
+    #[serde(default)]
+    next_index: Option<versions::Index>,
     // Legacy journals always publish their captured permission changes.
     #[serde(default)]
     config_unchanged: bool,
@@ -206,11 +212,7 @@ pub(super) fn remove(path: &Path) -> std::result::Result<(), CoreError> {
 pub fn pending(dir: &Path) -> PathBuf {
     dir.join(".catalog-commit")
 }
-fn apply(
-    dir: &Path,
-    journal: &Journal,
-    index: Option<versions::Index>,
-) -> std::result::Result<(), CoreError> {
+fn apply(dir: &Path, journal: &Journal) -> std::result::Result<(), CoreError> {
     let batch = &journal.batch;
     let profile = dir
         .parent()
@@ -237,7 +239,12 @@ fn apply(
             &Envelope::new(&batch.receipt),
         )?;
     }
-    versions::publish(profile, batch, journal.manifest.as_ref(), index)?;
+    versions::publish(
+        profile,
+        batch,
+        journal.manifest.as_ref(),
+        journal.next_index.as_ref(),
+    )?;
     remove(&pending(dir))
 }
 
@@ -257,13 +264,16 @@ pub fn recover(dir: &Path) -> std::result::Result<(), CoreError> {
         .map_err(|_| CoreError::Persistence("Cannot check pending catalog change".into()))?
     {
         let journal: Journal = read_json(&path)?;
-        if let Some(version) = &journal.manifest {
-            let profile = dir
-                .parent()
-                .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
-            versions::recover_payload(profile, &journal.batch, version)?;
-        }
-        apply(dir, &journal, None)?;
+        let profile = dir
+            .parent()
+            .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
+        versions::recover_payload(
+            profile,
+            &journal.batch,
+            journal.manifest.as_ref(),
+            journal.next_index.as_ref(),
+        )?;
+        apply(dir, &journal)?;
     }
     // A temp journal was never committed and may contain private templates.
     let temp = dir.join(".catalog-commit.tmp");
@@ -320,22 +330,25 @@ pub fn commit(
         current.approvals = Some(BTreeMap::new());
     }
     let config_unchanged = current == batch.config;
-    let index = versions::begin(profile, &batch).map_err(|_| storage_error())?;
-    let manifest = versions::prepare(profile, &batch).map_err(|_| storage_error())?;
+    let next_index = versions::prepare(profile, &batch, map).map_err(|_| {
+        let _ = versions::clean_staged(profile);
+        storage_error()
+    })?;
     if cancelled() {
-        versions::discard(profile, batch.version);
+        let _ = versions::clean_staged(profile);
         return Err(WireError::new(Code::Cancelled, "Cancelled"));
     }
     let journal = Journal {
         batch,
-        manifest,
+        manifest: None,
+        next_index,
         config_unchanged,
     };
     atomic_write_json(&pending(dir), &Envelope::new(&journal)).map_err(|_| {
-        versions::discard(profile, journal.batch.version);
+        let _ = versions::clean_staged(profile);
         storage_error()
     })?;
-    apply(dir, &journal, index).map_err(|_| storage_error())?;
+    apply(dir, &journal).map_err(|_| storage_error())?;
     let batch = journal.batch;
     for old in batch.before {
         map.remove(&old.collection.id);

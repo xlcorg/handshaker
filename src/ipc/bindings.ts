@@ -462,6 +462,19 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async catalogInitialize(
+    initial: CollectionIpc,
+  ): Promise<Result<CollectionIpc[], IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("catalog_initialize", { initial }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async catalogSnapshot(
     ids: string[] | null,
   ): Promise<Result<CatalogSnapshot, IpcError>> {
@@ -475,30 +488,23 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
-  async collectionVersions(
-    collectionId: string | null,
-  ): Promise<Result<CollectionVersionIpc[], IpcError>> {
+  async collectionVersions(): Promise<
+    Result<CollectionVersionIpc[], IpcError>
+  > {
     try {
-      return {
-        status: "ok",
-        data: await TAURI_INVOKE("collection_versions", { collectionId }),
-      };
+      return { status: "ok", data: await TAURI_INVOKE("collection_versions") };
     } catch (e) {
       if (e instanceof Error) throw e;
       else return { status: "error", error: e as any };
     }
   },
   async saveCollectionVersion(
-    collectionId: string,
     label: string | null,
   ): Promise<Result<string, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("save_collection_version", {
-          collectionId,
-          label,
-        }),
+        data: await TAURI_INVOKE("save_collection_version", { label }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -506,16 +512,12 @@ export const commands = {
     }
   },
   async clearCollectionVersions(
-    collectionId: string,
     versionIds: string[],
   ): Promise<Result<null, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("clear_collection_versions", {
-          collectionId,
-          versionIds,
-        }),
+        data: await TAURI_INVOKE("clear_collection_versions", { versionIds }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -523,12 +525,12 @@ export const commands = {
     }
   },
   async previewCollectionRestore(
-    selection: RestoreSelectionIpc,
+    versionId: string,
   ): Promise<Result<RestorePreviewIpc, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("preview_collection_restore", { selection }),
+        data: await TAURI_INVOKE("preview_collection_restore", { versionId }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -536,14 +538,14 @@ export const commands = {
     }
   },
   async restoreCollectionVersion(
-    selection: RestoreSelectionIpc,
+    versionId: string,
     token: string,
   ): Promise<Result<null, IpcError>> {
     try {
       return {
         status: "ok",
         data: await TAURI_INVOKE("restore_collection_version", {
-          selection,
+          versionId,
           token,
         }),
       };
@@ -1130,7 +1132,9 @@ export type CollectionVersionIpc = {
   bytes: number;
   targets: VersionTargetIpc[];
   counts: Partial<{ [key in string]: number }>;
-  deleted: DeletedItemIpc[];
+  parent_id: string | null;
+  current: boolean;
+  working_changes: boolean;
 };
 /**
  * One contract-read query. The probe target is resolved once per call.
@@ -1148,14 +1152,6 @@ export type ContractUpdated = {
    * Stable key identifying the target whose contract just refreshed.
    */
   target_key: string;
-};
-export type DeletedItemIpc = {
-  collection_id: string;
-  id: string;
-  name: string;
-  folder: boolean;
-  parent_id: string | null;
-  position: number;
 };
 export type EnumNodeIpc = { full_name: string; values: EnumValueIpc[] };
 export type EnumValueIpc = { name: string; number: number };
@@ -1521,11 +1517,7 @@ export type RestorePreviewIpc = {
   missing_variables: string[];
   protected_changes: boolean;
   unchanged: boolean;
-};
-export type RestoreSelectionIpc = {
-  version_id: string;
-  item_id: string | null;
-  parent_id: string | null;
+  reset: boolean;
 };
 export type SavedAuthConfigIpc =
   | { kind: "none" }

@@ -104,17 +104,16 @@ export function useCatalogTree(): UseCatalogTree {
 
   const currentTree = useCallback(() => treeRef.current, []);
 
-  const reload = useCallback(async () => {
+  const load = useCallback(async (initial: boolean) => {
     setLoading(true);
     try {
       const metas = await ipc.collectionList();
-      if (metas.length === 0) {
-        const def = buildCollection("My Collection");
-        await ipc.collectionUpsert(def);
-        apply([def]);
+      // Only a new profile gets a starter collection. The backend rechecks
+      // history and returns any concurrent writes when this is a restart.
+      if (initial && metas.length === 0) {
+        apply(await ipc.catalogInitialize(buildCollection("My Collection")));
       } else {
-        const cols = await Promise.all(metas.map((m) => ipc.collectionGet(m.id)));
-        apply(cols);
+        apply(await Promise.all(metas.map((m) => ipc.collectionGet(m.id))));
       }
     } catch (e) {
       toast.error(errMsg(e));
@@ -123,14 +122,15 @@ export function useCatalogTree(): UseCatalogTree {
     }
   }, [apply]);
 
+  const reload = useCallback(() => load(false), [load]);
   const [restored, setRestored] = useState<Record<string, number>>({});
-  useEffect(() => watchCatalog(currentTree, apply, reload, (ids) => {
+  useEffect(() => watchCatalog(currentTree, apply, () => load(true), (ids) => {
     setRestored((old) => {
       const next = { ...old };
       for (const id of ids) next[id] = (old[id] ?? 0) + 1;
       return next;
     });
-  }), [currentTree, apply, reload]);
+  }), [currentTree, apply, load]);
 
   /** Apply a local transform, run the IPC call, toast the result, roll back on rejection. */
   const optimistic = useCallback(

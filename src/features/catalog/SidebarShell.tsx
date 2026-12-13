@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, MoreHorizontal, Plus, Trash2, Upload } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, History, MoreHorizontal, Plus, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -56,7 +56,7 @@ export function SidebarShell({
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("alpha");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [history, setHistory] = useState<{ collectionId: string | null } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const treeRef = useRef<CollectionTreeHandle>(null);
 
   // Restore the persisted sort key once on mount (via the shared uiState cache).
@@ -160,9 +160,9 @@ export function SidebarShell({
                   <Upload />
                   {m.import}
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setHistory({ collectionId: null })}>
-                  <Trash2 />
-                  {messages.catalog.versions.deleted}
+                <DropdownMenuItem onSelect={() => setHistoryOpen(true)}>
+                  <History />
+                  {messages.catalog.versions.title}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -186,7 +186,6 @@ export function SidebarShell({
           onDuplicateItem={cat.duplicateItem}
           onDeleteItem={cat.deleteItem}
           onDeleteCollection={cat.deleteCollection}
-          onVersionHistory={(collectionId) => setHistory({ collectionId })}
           onExportCollection={(id) => {
             const c = cat.tree.find((x) => x.id === id);
             void exportBundle(id, `${c?.name ?? "collection"}.json`);
@@ -200,12 +199,8 @@ export function SidebarShell({
           onSetExpanded={cat.setExpanded}
         />
       </SidebarContent>
-      {history && (
-        <CollectionHistoryDialog
-          collectionId={history.collectionId}
-          collections={cat.tree}
-          onClose={() => setHistory(null)}
-        />
+      {historyOpen && (
+        <CollectionHistoryDialog collections={cat.tree} onClose={() => setHistoryOpen(false)} />
       )}
       <ImportSummaryDialog
         open={importFlow.pending !== null}

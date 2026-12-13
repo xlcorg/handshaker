@@ -1,4 +1,4 @@
-import { ChevronRight, Download, FilePlus, FolderPlus, Globe, History, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Download, FilePlus, FolderPlus, Globe, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { CollectionIpc } from "@/ipc/bindings";
 import { SidebarMenuItem, SidebarMenuButton, SidebarMenuSub } from "@/components/ui/sidebar";
@@ -31,7 +31,6 @@ export function CollectionNode({ col, cb }: CollectionNodeProps) {
     { icon: <Globe />, label: m.addHttpRequest, onClick: () => cb.onAddHttpRequest(col.id, null) },
     { icon: <FolderPlus />, label: m.addFolder, onClick: () => cb.onAddFolder(col.id, null) },
     { icon: <Pencil />, label: m.rename, onClick: () => cb.onEditingChange(col.id) },
-    { icon: <History />, label: messages.catalog.versions.title, onClick: () => cb.onVersionHistory(col.id) },
     { icon: <Download />, label: m.export, onClick: () => cb.onExportCollection(col.id) },
     { sep: true },
     { icon: <Trash2 />, label: m.delete, danger: true, onClick: () => cb.onRequestDeleteCollection(col.id) },

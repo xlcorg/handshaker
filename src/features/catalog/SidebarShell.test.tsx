@@ -135,21 +135,23 @@ describe("SidebarShell", () => {
     expect(screen.getByRole("menuitem", { name: /^import$/i })).toBeInTheDocument();
   });
 
-  it("opens Deleted collections even when no collection remains", async () => {
+  it("opens catalog history even when no collection remains", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     renderShell();
     await user.click(screen.getByRole("button", { name: /collection actions/i }));
-    await user.click(await screen.findByRole("menuitem", { name: "Deleted collections" }));
-    expect(await screen.findByText(/No deleted collections/)).toBeInTheDocument();
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Export", "Import", "Version history"]);
+    await user.click(await screen.findByRole("menuitem", { name: "Version history" }));
+    expect(await screen.findByRole("dialog", { name: "Version history" })).toBeVisible();
   });
 
-  it("opens a collection's version history from its row menu", async () => {
+  it("keeps version history out of each collection's row menu", async () => {
     tree.current.tree = [col("c1", "Payments")];
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     renderShell();
     await user.click(screen.getByLabelText("More options"));
-    await user.click(await screen.findByRole("menuitem", { name: "Version history" }));
-    expect(await screen.findByRole("dialog", { name: "Version history" })).toHaveTextContent("Payments");
+    expect(await screen.findByRole("menuitem", { name: "Export" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Version history" })).toBeNull();
   });
 
   it("filters the visible collections by name", () => {

@@ -22,7 +22,6 @@ export interface TreeCallbacks {
   onRequestDeleteCollection: (collectionId: string) => void;
   /** Export a single collection to a file (opens a save dialog). */
   onExportCollection: (collectionId: string) => void;
-  onVersionHistory: (collectionId: string) => void;
   onAddRequest: (collectionId: string, parentId: string | null) => void;
   onAddHttpRequest: (collectionId: string, parentId: string | null) => void;
   onAddFolder: (collectionId: string, parentId: string | null) => void;

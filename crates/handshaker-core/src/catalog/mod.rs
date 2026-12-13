@@ -1,10 +1,10 @@
 //! Profile-local catalog management. No network, reflection or secret resolution.
 mod edit;
+pub mod history;
 mod policy;
 mod read;
 pub mod schema;
 pub mod storage;
-pub mod history;
 pub mod versions;
 
 use serde::Serialize;
@@ -177,9 +177,18 @@ pub fn execute(
     if !preview && !plan.refs.is_empty() {
         reply["refs"] = json!(plan.refs);
     }
-    let version = (!preview && !noop && !before.is_empty()).then(Uuid::new_v4);
-    if let Some(v) = version {
-        reply["previous_version_id"] = json!(v);
+    let version = (!preview && !noop).then(Uuid::new_v4);
+    if let Some(new_id) = version.filter(|_| !before.is_empty()) {
+        // Field edits have a separate, replaceable recovery copy. A structural
+        // change creates a child, and its previous ID refers to the parent.
+        let prior = if tool == "edit_collection" && !history::structural(&before, &after) {
+            new_id
+        } else {
+            versions::current_id(dir)
+                .map_err(|_| storage_error())?
+                .unwrap_or_else(Uuid::new_v4)
+        };
+        reply["previous_version_id"] = json!(prior);
     }
     let tombstone = Uuid::new_v4().to_string();
     let targets = if preview { &before } else { &after };
@@ -241,7 +250,9 @@ fn reconcile_grants(
     let prior = storage::execution_keys(before);
     let next = storage::execution_keys(after);
     let granted = config.allowed_request_ids.len();
-    config.allowed_request_ids.retain(|id| prior.get(id) == next.get(id));
+    config
+        .allowed_request_ids
+        .retain(|id| prior.get(id) == next.get(id));
     if let Some(approvals) = &mut config.approvals {
         approvals.retain(|id, _| config.allowed_request_ids.contains(id));
     }
