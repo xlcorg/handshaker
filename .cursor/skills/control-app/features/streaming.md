@@ -52,7 +52,11 @@ Poll the footer rather than sleeping a fixed time. `--delay-ms 50` and
 ```
 
 Done when that text contains `OK` and `3 msgs`. The Messages tab label is
-`Messages`. A progress bar `data-testid="tab-progress"` is present only while
+`Messages`. Check that the three `[data-testid="stream-row"]` entries run
+from `#3` to `#1`. Click the newest row’s button to expand its JSON. Its
+`aria-expanded` value becomes `true`.
+
+A progress bar `data-testid="tab-progress"` is present only while
 the 250ms busy gate says the call is still live; it is not the end state.
 
 ## Gotchas

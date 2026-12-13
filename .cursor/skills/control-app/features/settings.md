@@ -12,6 +12,7 @@ and in `src-tauri/Cargo.toml`.
 - Appearance — zoom (`aria-label="Zoom in"`, `Zoom out`, and `Reset zoom` only when the factor is not 1), sidebar, split direction, word wrap, method-picker group style (`aria-label="method-list-style"`), variable highlight (`aria-label="var-highlight-scheme"`). At 100% the Appearance pane has no Reset button.
 - History — `Confirm before clearing` (`aria-label="Confirm before clearing"`). On by default. Off makes Clear history delete the log on the first click. The value is `confirmClearHistory` in `handshaker.prefs.v1`.
 - Network — request deadline and max message size.
+- MCP — `Enable MCP` starts off. Select allowed environments and requests independently. The pane also exposes timeout, response size, extra redacted headers and the `Cursor MCP config` snippet. Keep Handshaker open for tool calls. See [the agent drive](mcp-server.md#verify-the-desktop).
 - Keyboard — shortcut list.
 - Import / Export — the same `handshaker-export` bundle as the sidebar. Buttons are `Export` and `Import` inside the dialog, with no aria-label. `scripts/drive-transfer.py` drives both. The file picker is a native dialog. See `collections.md` for the format, the merge, and the fetch stub.
 - About — version, runtime `tauri 2 · react 18`, and Check for updates.
@@ -19,8 +20,8 @@ and in `src-tauri/Cargo.toml`.
 ## How to get to it (user POV)
 
 The gear button is at the right of the titlebar, before the window buttons.
-Its tooltip and accessible name are `Settings`. The dialog opens on
-Appearance. The left rail is Appearance, History, Network, Keyboard, Import / Export,
+Its tooltip and accessible name are `Settings`. The first open shows
+Appearance. Later opens return to the last section. The left rail is Appearance, History, Network, MCP, Keyboard, Import / Export,
 About. Close it with Escape. The window-chrome buttons on Linux are
 `aria-label="Minimize window"`, `Maximize window`, and `Close window`.
 Minimize and close are real window operations; do not click Close during a
@@ -33,6 +34,8 @@ drive unless you mean to end the session.
 .cursor/skills/control-app/scripts/hsdrv.py click "[aria-label='Settings']"
 .cursor/skills/control-app/scripts/hsdrv.py screenshot settings-appearance
 .cursor/skills/control-app/scripts/hsdrv.py eval 'return document.body.innerText.includes("Preferences persist locally") && document.body.innerText.includes("Zoom") && !document.body.innerText.includes("gRPC icon")'
+.cursor/skills/control-app/scripts/hsdrv.py click "xpath=//button[normalize-space()=\"MCP\"]"
+.cursor/skills/control-app/scripts/hsdrv.py eval 'return document.querySelector("[aria-label=\"Enable MCP\"]")?.getAttribute("aria-checked") === "false" && !!document.querySelector("[aria-label=\"Cursor MCP config\"]")'
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//button[normalize-space()=\"About\"]"
 .cursor/skills/control-app/scripts/hsdrv.py screenshot settings-about
 .cursor/skills/control-app/scripts/hsdrv.py eval 'return document.body.innerText.includes("tauri 2")'

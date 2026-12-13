@@ -108,7 +108,7 @@ def wait_port(port: int, timeout: float = 15) -> None:
                 return
         except OSError:
             time.sleep(0.15)
-    fail(f"tauri-driver did not listen on 127.0.0.1:{port}")
+    fail(f"driver did not listen on 127.0.0.1:{port}")
 
 
 def http(method: str, url: str, body: dict | None = None, timeout: float = 30):
@@ -352,7 +352,10 @@ def launch() -> None:
         check=False,
     )
     try:
+        # tauri-driver can accept HTTP before WebKitWebDriver is listening.
+        # Wait for both before the first POST, without retrying session creation.
         wait_port(port)
+        wait_port(native)
         pane = subprocess.run(
             tmux_cmd() + ["list-panes", "-t", tmux_name, "-F", "#{pane_pid}"],
             check=True,
@@ -490,6 +493,31 @@ def click(sess: dict, selector: str) -> None:
 
 
 def screenshot(sess: dict, dest: Path) -> None:
+    if os.environ.get("HANDSHAKER_SCREENSHOT") == "x11":
+        # Some WebKitGTK builds stop answering /screenshot under Xvfb.
+        # Only capture the one visible window belonging to this session's app.
+        for tool in ("xdotool", "import"):
+            if not shutil.which(tool):
+                fail(f"X11 screenshots require {tool} on PATH")
+        windows = []
+        for pid in sess["appPids"]:
+            if Path(f"/proc/{int(pid)}/exe").resolve() != APP.resolve():
+                continue
+            result = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--all", "--pid", str(pid),
+                 "--name", "^Handshaker$"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode == 0:
+                windows.extend(result.stdout.split())
+        if len(windows) != 1 or not windows[0].isdecimal():
+            fail("Expected one visible Handshaker window for this session")
+        image = subprocess.run(
+            ["import", "-window", windows[0], "png:-"],
+            stdout=subprocess.PIPE, check=True, timeout=10,
+        )
+        dest.write_bytes(image.stdout)
+        return
     code, payload = wd(sess, "GET", "/screenshot", timeout=30)
     if code != 200 or not isinstance(payload.get("value"), str):
         fail(f"screenshot failed ({code}): {str(payload)[:300]}")
@@ -538,9 +566,9 @@ def drive_collections() -> None:
     evidence = Path(sess["evidence"])
     evidence.mkdir(parents=True, exist_ok=True)
     shot = evidence / "collections-new.png"
-    screenshot(sess, shot)
     (evidence / "collections-dom.txt").write_text(created.get("text") or "")
     shutil.copy2(path, evidence / "new-collection.json")
+    screenshot(sess, shot)
     result = {
         "feature": "collections",
         "renameInput": created["value"],

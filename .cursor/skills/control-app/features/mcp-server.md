@@ -15,4 +15,22 @@ Run `python3 .cursor/skills/control-app/scripts/drive-mcp.py drive` on a machine
 
 ## Verify the desktop
 
-Use a test profile with a saved request to a local service. Allow only that request and its environment, then connect the proxy using the MCP settings snippet. Check [agent presence](../../../../docs/agent-presence.md) with the app idle, during a slow request and after disconnect. Confirm the agent mark in History identifies the client. A manual rerun has no agent mark. Never repeat a send to resolve an unknown outcome.
+Use the isolated [control-app session](../SKILL.md#launch). Build the proxy
+with `cargo build --locked -p handshaker-mcp`. Leave port `18765` free and
+disconnect other agents from this test profile. Keep History expanded with
+the All chip selected and the search box empty.
+
+1. [Create an environment](environments.md) named `staging`. It needs no credentials.
+2. Create a new HTTP GET for `http://127.0.0.1:18765/control-app`. Leave Params, Headers and Body empty. In Auth choose **None** explicitly. Save it as `Agent probe` at the top level of a test collection. The helper starts the HTTP server when it runs.
+3. On the request’s **Settings** tab turn on **Allow in MCP**. Use **Open MCP settings** or the title bar gear. Select only `staging` and `Agent probe`, turn on **Enable MCP**, wait for the controls to finish saving and close Settings.
+4. Run `.cursor/skills/control-app/scripts/drive-agent.py`. It checks the saved loopback template and grants before sending. Leave the window idle throughout the drive.
+
+| Evidence under `evidence/` | Expected result |
+| --- | --- |
+| `agent-idle.png` | Three static bars appear after initialization, before the first tool call. |
+| `agent-running.png` | The server holds its response until the badge reaches `running` with `data-active=true`. The bars animate after 180 ms of sustained activity. Reduced motion keeps the bars static. |
+| `agent-history.png` | Closing the proxy hides the title bar mark. The agent row retains its mark and `control-app` in its tooltip and accessible name. The manual rerun adds a row above it without the mark. |
+
+The script expects exactly two loopback GETs. It never retries a send.
+The saved fixture and grants remain in the isolated profile. Turn off MCP
+and clear the grants before reusing that profile for other checks.
