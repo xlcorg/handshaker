@@ -8,13 +8,15 @@ Handshaker only knows about a client after the profile handshake succeeds. Estab
 
 Use the existing [presence subscription](../src/features/shell/agentPresence.ts) and its revision guard. Hide the indicator with no verified session. Show a quiet static mark for an idle connection and animate it only during sustained work. Aggregate overlapping calls across sessions. When the last active call ends, return to idle. Stop immediately on disconnect. Transport heartbeats and work outside the app do not count as activity.
 
-The proposed mark is three gray vertical bars in the existing [title bar](../src/features/shell/Titlebar.tsx) position. Their heights change independently during sustained activity. Short calls should finish without a flash. No stage descriptions, action labels, routine notifications or clicks are needed. Respect reduced motion. Final visual details are deferred.
+The mark uses three gray vertical bars in the existing [title bar](../src/features/shell/Titlebar.tsx) position. Their heights change independently after 180 ms of sustained activity. Short calls finish without a flash. No stage descriptions, action labels, routine notifications or clicks are needed. Respect reduced motion. Final visual details are deferred.
 
 ## History
 
 Use the same static mark in [HistoryDock](../src/features/history/HistoryDock.tsx) for `source.kind === "agent"`. Hover identifies the client. Include that attribution in the row button's accessible name. The row keeps its current open and rerun actions.
 
 Read the [stored request source](../crates/handshaker-core/src/history/mod.rs). A manual send from an agent-created collection and a manual rerun of an agent call both belong to the user. Neither changes the original attribution. Older records default to the user.
+
+![Handshaker with an idle MCP connection in the title bar and an agent HTTP call in History](images/agent-history.png)
 
 ## Future audit view
 

@@ -204,38 +204,24 @@ written under `evidence/` remains.
 
 ## MCP server
 
-`handshaker-mcp` is a separate stdio process. It does not open the Tauri
-window, and it does not need WebKitGTK, `tauri-driver`, or `DISPLAY`. The
-feature map is `features/mcp-server.md`.
-
-Build and health-check:
+See [the MCP feature map](features/mcp-server.md). Test the compiled stdio
+proxy on a temporary profile with Handshaker closed.
 
 ```sh
 .cursor/skills/control-app/scripts/drive-mcp.py doctor
 ```
 
-The last line is `ok` when the binary handshakes, `tools/list` returns the
-five tools, and a data directory with no `mcp_config.json` refuses
-`list_requests` without creating that file.
-
-The full drive (local HTTP echo, the `echo_server` example for reflection,
-allowlist, redaction, truncation, live reload, history, and `--bundle`):
+For the full check, install the Tauri build dependencies and run the proxy
+against the app's IPC server. Neither check opens a window.
 
 ```sh
 .cursor/skills/control-app/scripts/drive-mcp.py drive
 ```
 
-Evidence stays at the printed `evidence:` path under
-`/tmp/handshaker-verify/mcp-<kind>-<stamp>-<pid>/evidence`. The symlink
-`/tmp/handshaker-verify/mcp-current` points at that run. It is not the
-window harness's `current` link.
-
-```sh
-.cursor/skills/control-app/scripts/drive-mcp.py cleanup
-```
-
-Cleanup signals recorded pids whose `/proc/<pid>/cmdline` still contains
-`handshaker-mcp` or `echo_server`. It leaves the run directory in place.
+Both commands print an evidence path and end with `ok` on success. The
+Unix link `/tmp/handshaker-verify/mcp-current` points to the run when using
+the default temporary directory. The harness owns its child processes.
+The compatibility command `cleanup` leaves evidence in place.
 
 ## Helpers
 

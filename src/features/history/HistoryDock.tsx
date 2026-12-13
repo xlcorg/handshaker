@@ -1,3 +1,4 @@
+import { AgentMark } from "@/components/ui/AgentMark";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { ChevronDown, ChevronUp, RotateCw, Search, Trash2 } from "lucide-react";
@@ -276,6 +277,8 @@ function Row({
   const { line } = row;
   const label = rowLabelOf(line);
   const time = formatCallTime(row.started_at_ms);
+  const agent = row.source.kind === "agent" ? m.row.agent(row.source.client) : null;
+  const openLabel = m.row.openLabel(label, time);
   const ok = verdictOf(line) === "ok";
   return (
     <li className={cn("flex items-stretch border-b border-border/60", selected && "bg-accent/40")}>
@@ -283,7 +286,7 @@ function Row({
         type="button"
         data-testid="history-row-open"
         tabIndex={active ? 0 : -1}
-        aria-label={m.row.openLabel(label, time)}
+        aria-label={agent ? [openLabel, agent].join(", ") : openLabel}
         onFocus={onSelect}
         onClick={() => {
           onSelect();
@@ -304,12 +307,13 @@ function Row({
               <KindBadge kind={line.kind} />
             </>
           )}
-          {row.source.kind === "agent" && (
+          {agent && (
             <span
               data-testid="history-agent-badge"
-              className="shrink-0 rounded-full border border-border px-1.5 text-[10px] text-muted-foreground"
+              title={agent}
+              className="inline-flex shrink-0 text-muted-foreground"
             >
-              {m.row.agent(row.source.client)}
+              <AgentMark />
             </span>
           )}
         </span>

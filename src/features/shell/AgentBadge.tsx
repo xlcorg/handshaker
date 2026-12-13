@@ -1,28 +1,39 @@
+import { useEffect, useState } from "react";
+import { AgentMark } from "@/components/ui/AgentMark";
 import { messages } from "@/lib/messages";
 import { cn } from "@/lib/cn";
-import { agentBadgeState, useAgentPresence, type AgentBadgeState } from "./agentPresence";
-
-const label: Record<Exclude<AgentBadgeState, "hidden">, string> = {
-  connected: messages.shell.titlebar.agent.connected,
-  running: messages.shell.titlebar.agent.running,
-  disabled: messages.shell.titlebar.agent.disabled,
-  finishing: messages.shell.titlebar.agent.finishing,
-};
+import { agentBadgeState, useAgentPresence } from "./agentPresence";
 
 export function AgentBadge() {
   const state = agentBadgeState(useAgentPresence());
+  const busy = state === "running" || state === "finishing";
+  const [sustained, setSustained] = useState(false);
+
+  // All sessions share one busy interval, even when MCP is switched off mid-call.
+  useEffect(() => {
+    if (!busy) {
+      setSustained(false);
+      return;
+    }
+    const timer = setTimeout(() => setSustained(true), 180);
+    return () => clearTimeout(timer);
+  }, [busy]);
+
   if (state === "hidden") return null;
-  const quiet = state === "disabled" || state === "finishing";
+  const label = messages.shell.titlebar.agent[state];
   return (
     <span
       data-testid="agent-badge"
       data-state={state}
+      role="img"
+      title={label}
+      aria-label={label}
       className={cn(
-        "mr-1 inline-flex h-5 max-w-[16rem] items-center truncate rounded-full border px-2 text-[11px]",
-        quiet ? "border-border text-muted-foreground" : "border-ok/40 bg-ok/10 text-foreground",
+        "mr-1 inline-flex size-5 items-center justify-center text-muted-foreground",
+        (state === "disabled" || state === "finishing") && "opacity-60",
       )}
     >
-      {label[state]}
+      <AgentMark active={busy && sustained} />
     </span>
   );
 }

@@ -1,5 +1,5 @@
 //! Local Agent IPC server. The desktop app owns the endpoint, the launch token,
-//! and every call. `handshaker-mcp` is unchanged in this revision.
+//! and every call.
 
 mod dispatch;
 mod frame;
@@ -22,9 +22,9 @@ use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use dispatch::{execute, load_limits, send_timeout, CallCtx, CallFail};
-use frame::{err_reply, fit_reply, rejected, write_frame, Framer, MAX_FRAME_BYTES};
+use frame::{err_reply, fit_reply, rejected};
+use handshaker_core::agent::frame::{write_frame, Framer, MAX_FRAME_BYTES, PROTOCOL};
 
-const PROTOCOL: u32 = 1;
 const SESSION_LIMIT: usize = 4;
 const PROCESS_LIMIT: usize = 8;
 const IDLE_DEFAULT: Duration = Duration::from_secs(45);

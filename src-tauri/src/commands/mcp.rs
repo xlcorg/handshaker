@@ -1,5 +1,5 @@
 //! MCP config IPC. The desktop app is the only writer of `mcp_config.json`;
-//! `handshaker-mcp` reads that file on the next tool call.
+//! Agent IPC reads the current settings on every tool call.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

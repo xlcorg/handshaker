@@ -8,24 +8,23 @@ edition.workspace = true
 rust-version = "1.88"
 license.workspace = true
 authors.workspace = true
-description = "Read-only stdio MCP server for Handshaker collections and environments."
+description = "MCP stdio proxy for the running Handshaker app."
 
 [lints.rust]
 unsafe_code = "forbid"
 
 [dependencies]
-handshaker-core = { path = "../handshaker-core" }
-rmcp = { version = "=3.13.0", features = ["client", "transport-io", "transport-child-process"] }
+handshaker-core = { path = "../handshaker-core", features = ["agent-schema"] }
+rmcp = { version = "=3.13.0", features = ["transport-io"] }
 schemars = "1.2"
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "net", "fs"] }
 uuid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+handshaker-agent-ipc-win = { path = "../handshaker-agent-ipc-win" }
+
 [dev-dependencies]
-async-trait.workspace = true
-handshaker-core = { path = "../handshaker-core", features = ["test-support"] }
-indexmap = { workspace = true }
-prost-reflect.workspace = true
+tokio = { workspace = true, features = ["process", "test-util"] }
 tempfile.workspace = true
-wiremock.workspace = true

@@ -1,7 +1,7 @@
 //! MCP allowlist persisted as `mcp_config.json`.
 //!
 //! Same [`Envelope`] as the other stores. The file is the agent's boundary:
-//! disabled and empty by default. The MCP process loads it and never writes it;
+//! disabled and empty by default. The app reads it for each agent call.
 //! [`store_mcp_config`] is for the desktop app and for tests.
 //!
 //! Environments are name-keyed in `environments.json`. The allowlist stores a

@@ -1,0 +1,165 @@
+//! Exercise the four tools against a live app endpoint and a loopback HTTP service.
+//! The verification driver also runs this test against the packaged stdio entry point.
+use super::*;
+use handshaker_core::agent::frame::MAX_FRAME_BYTES;
+use handshaker_core::collections::MetadataRow;
+use handshaker_core::history::RequestSource;
+use rmcp::{
+    model::{CallToolRequestParams, CallToolResult},
+    transport::TokioChildProcess,
+    ClientLifecycleMode, ClientServiceExt, ServiceExt,
+};
+use serde_json::json;
+use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+fn tool(name: &'static str, args: Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+}
+
+fn content(result: CallToolResult, failed: bool) -> Value {
+    assert_eq!(result.is_error, Some(failed), "{result:?}");
+    assert_eq!(result.content.len(), 1);
+    let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    if !failed {
+        assert_eq!(result.structured_content.as_ref(), Some(&value));
+    }
+    value
+}
+
+#[tokio::test]
+async fn mcp_round_trip_through_the_live_app() {
+    let http = MockServer::start().await;
+    let built = lab(vec![], true);
+    let mut deps = built.deps.clone();
+    let dir = deps.data_dir.clone();
+    let id = built.ids.request;
+    let env = built.ids.env;
+    let grpc = Uuid::from_u128(0x12);
+    deps.sender = crate::state::AppState::load(&dir).unwrap().sender;
+    let mut saved = saved_http(id);
+    let RequestTemplate::Http(ref mut template) = saved.template else {
+        unreachable!()
+    };
+    template.url_template = format!("{}/items", http.uri());
+    template.body = HttpBody::Json {
+        text: r#"{"id":"{{missing}}"}"#.into(),
+    };
+    template.query.push(MetadataRow {
+        key: "q".into(),
+        value: "{{missing}}".into(),
+        enabled: true,
+    });
+    deps.collections
+        .upsert(collection(
+            Uuid::from_u128(0x21),
+            vec![saved, saved_grpc(grpc)],
+        ))
+        .unwrap();
+    write_config(&dir, false, &[id, grpc], &[env], &[]);
+    let app = start(deps, Duration::from_secs(45), MAX_FRAME_BYTES).await;
+
+    // Revoke permission as the service receives the send. The response must
+    // still use the original configuration, including its redaction policy.
+    let config_dir = dir.clone();
+    let hub = app.hub.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            assert_eq!(hub.presence().sessions[0].in_flight, 1);
+            write_config(&config_dir, false, &[id], &[env], &[]);
+            ResponseTemplate::new(201)
+                .insert_header("x-request-token", "private")
+                .insert_header("set-cookie", "private")
+                .set_body_string("x".repeat(70_000))
+        })
+        .expect(1)
+        .mount(&http)
+        .await;
+
+    let mode = ClientLifecycleMode::Initialize;
+    let client = if let Some(bin) = std::env::var_os("HANDSHAKER_MCP_TEST_BINARY") {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("--data-dir").arg(&dir);
+        ().serve_with_lifecycle(TokioChildProcess::new(cmd).unwrap(), mode)
+            .await
+            .unwrap()
+    } else {
+        let (proxy_io, client_io) = tokio::io::duplex(1024 * 1024);
+        let proxy = handshaker_mcp::HandshakerServer::production(dir.clone());
+        tokio::spawn(async move {
+            proxy
+                .serve(proxy_io)
+                .await
+                .unwrap()
+                .waiting()
+                .await
+                .unwrap();
+        });
+        ().serve_with_lifecycle(client_io, mode).await.unwrap()
+    };
+
+    let list = tool("list_requests", json!({}));
+    assert_eq!(
+        content(client.call_tool(list.clone()).await.unwrap(), true)["code"],
+        "Disabled"
+    );
+    let session = app.hub.presence().sessions[0].clone();
+    write_config(&dir, true, &[id, grpc], &[env], &[" X-Request-Token  "]);
+    let catalog = content(client.call_tool(list.clone()).await.unwrap(), false);
+    assert_eq!(catalog["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(catalog["environments"][0]["id"], env.to_string());
+    let get = tool("get_request", json!({"request_id":id}));
+    let saved = content(client.call_tool(get).await.unwrap(), false);
+    assert_eq!(saved["query"][0]["value"], "{{missing}}");
+    let describe = tool("describe_method", json!({"request_id":grpc}));
+    let method = content(client.call_tool(describe).await.unwrap(), false);
+    assert_eq!(method["service"], "test.Echo");
+    assert_eq!(method["method"], "Send");
+
+    let body = json!({"id":"{{name}} {{$guid}}"});
+    let send = tool(
+        "send_request",
+        json!({"request_id":id, "env":env,
+        "body_override":{"kind":"json","text":body.to_string()}, "query_override":[]}),
+    );
+    let report = content(client.call_tool(send.clone()).await.unwrap(), false);
+    assert_eq!(report["status"]["code"], 201);
+    assert_eq!(report["body"]["state"], "truncated");
+    assert!(report.get("call_id").is_none());
+    for name in ["x-request-token", "set-cookie"] {
+        assert!(report["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == name && h["value"] == "***"));
+    }
+    let received = http.received_requests().await.unwrap();
+    assert_eq!(received[0].url.query(), None);
+    assert_eq!(received[0].body_json::<Value>().unwrap(), body);
+    assert_eq!(
+        content(client.call_tool(list).await.unwrap(), true)["code"],
+        "Disabled"
+    );
+    write_config(&dir, true, &[id], &[], &[]);
+    assert_eq!(
+        content(client.call_tool(send).await.unwrap(), true)["code"],
+        "NotAllowed"
+    );
+    assert_eq!(app.hub.presence().sessions, vec![session.clone()]);
+    let rows = built.deps.history.list().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].source,
+        RequestSource::Agent {
+            client: session.client,
+            session_id: session.session_id
+        }
+    );
+    client.cancel().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !app.hub.presence().sessions.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

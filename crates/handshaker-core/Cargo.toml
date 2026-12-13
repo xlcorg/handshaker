@@ -11,6 +11,7 @@ description = "OS-independent core for Handshaker: gRPC reflection, dynamic invo
 # Exposes `grpc::testing` (FakeTransport, fixture pool/contract) to other crates'
 # tests — `src-tauri` enables it from its dev-dependencies only.
 test-support = []
+agent-schema = ["dep:schemars"]
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -19,8 +20,9 @@ unsafe_code = "forbid"
 thiserror.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+schemars = { version = "1.2", features = ["uuid1"], optional = true }
 http.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 tokio-stream.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

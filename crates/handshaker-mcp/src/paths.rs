@@ -1,6 +1,6 @@
 //! CLI and the platform data directory Tauri uses for `dev.handshaker.app`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Identifier of the desktop app. Tauri joins this as a single directory name
 /// under the platform data dir (`app_data_dir`).
@@ -11,7 +11,6 @@ const APP_IDENTIFIER: &str = "dev.handshaker.app";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub data_dir: PathBuf,
-    pub bundle: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -59,7 +58,7 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Parse `--data-dir` and `--bundle`. A missing `--data-dir` uses
+/// Parse `--data-dir`. A missing `--data-dir` uses
 /// [`default_data_dir`].
 pub fn parse_args<I, S>(args: I) -> Result<Args, CliError>
 where
@@ -67,16 +66,12 @@ where
     S: AsRef<str>,
 {
     let mut data_dir = None;
-    let mut bundle = None;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_ref() {
             "--help" | "-h" => return Err(CliError::Help),
             "--data-dir" => {
                 data_dir = Some(PathBuf::from(next_value(&mut it, "--data-dir")?));
-            }
-            "--bundle" => {
-                bundle = Some(PathBuf::from(next_value(&mut it, "--bundle")?));
             }
             other => {
                 return Err(CliError::Message(format!("unexpected argument `{other}`")));
@@ -85,7 +80,6 @@ where
     }
     Ok(Args {
         data_dir: data_dir.unwrap_or_else(default_data_dir),
-        bundle,
     })
 }
 
@@ -99,40 +93,6 @@ where
             Ok(value.as_ref().to_string())
         }
         _ => Err(CliError::Message(format!("{flag} needs a path"))),
-    }
-}
-
-/// Relative path of every file under `dir`, with its bytes, sorted.
-/// Tests use this to prove a tool call did not write.
-pub fn fingerprint(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    if dir.exists() {
-        walk(dir, dir, &mut out);
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-    let mut entries: Vec<_> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect(),
-        Err(_) => return,
-    };
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            walk(&path, root, out);
-        } else if let Ok(bytes) = std::fs::read(&path) {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            out.push((rel, bytes));
-        }
     }
 }
 
@@ -151,9 +111,9 @@ mod tests {
 
     #[test]
     fn flags_parse_and_unknown_flags_fail() {
-        let args = parse_args(["--data-dir", "/tmp/hs", "--bundle", "/tmp/bundle.json"]).unwrap();
+        let args = parse_args(["--data-dir", "/tmp/hs"]).unwrap();
         assert_eq!(args.data_dir, PathBuf::from("/tmp/hs"));
-        assert_eq!(args.bundle, Some(PathBuf::from("/tmp/bundle.json")));
+        assert!(parse_args(["--bundle", "/tmp/bundle.json"]).is_err());
 
         assert!(matches!(parse_args(["--help"]), Err(CliError::Help)));
         assert!(matches!(
@@ -167,6 +127,5 @@ mod tests {
     fn omitted_data_dir_uses_the_platform_default() {
         let args = parse_args(std::iter::empty::<&str>()).unwrap();
         assert_eq!(args.data_dir, default_data_dir());
-        assert!(args.bundle.is_none());
     }
 }
