@@ -68,6 +68,7 @@ function cb(): TreeCallbacks {
 function loaded(over: Partial<McpConfigIpc> = {}): McpConfigIpc {
   return {
     enabled: true,
+    allow_deletion: false,
     allowed_env_ids: [],
     allowed_request_ids: ["r1"],
     default_timeout_ms: 15_000,

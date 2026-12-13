@@ -62,44 +62,6 @@ impl Plan {
         })
     }
 }
-pub(super) fn authorize(a: &Access, tool: &str, args: &Value) -> Result<()> {
-    match tool {
-        "create_collection" => {
-            if !a.create {
-                return Err(denied());
-            }
-        }
-        "edit_collection" => {
-            let root = id(&args["collection_id"])?;
-            for op in array(args, "operations") {
-                a.require(
-                    root,
-                    match string(op, "op") {
-                        "create_folder" | "move_items" | "rename_item" => "organize",
-                        _ => "edit",
-                    },
-                )?;
-            }
-        }
-        "move_items_between_collections" => {
-            for side in ["source", "destination"] {
-                a.require(id(&args[side]["collection_id"])?, "transfer")?;
-            }
-        }
-        "delete_collection_entries" | "delete_collection" => {
-            let root = id(&args["collection_id"])?;
-            a.require(root, "delete")?;
-            if array(args, "entries")
-                .iter()
-                .any(|e| string(e, "op") != "delete_item")
-            {
-                a.require(root, "details")?
-            }
-        }
-        _ => return Err(invalid("")),
-    }
-    Ok(())
-}
 fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -194,7 +156,7 @@ fn build(items: &[Value], c: &Collection, cfg: &McpConfig, depth: usize) -> Resu
     list.sort_by_key(|i| matches!(i, Item::Request(_)));
     Ok(list)
 }
-fn create(cfg: &mut McpConfig, value: &Value, p: &mut Plan) -> Result<Collection> {
+fn create(cfg: &McpConfig, value: &Value, p: &mut Plan) -> Result<Collection> {
     policy::check_inputs(value, &cfg.extra_redacted_headers)?;
     let mut c = Collection {
         id: CollectionId::new(),
@@ -210,22 +172,11 @@ fn create(cfg: &mut McpConfig, value: &Value, p: &mut Plan) -> Result<Collection
         items: vec![],
         links: vec![],
     };
-    let a = &mut cfg.catalog;
-    let rights = a
-        .new_roots
-        .iter()
-        .filter(|r| r.as_str() != "delete" && RIGHTS.contains(&r.as_str()))
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if !rights.is_empty() {
-        a.roots.insert(c.id.0, rights);
-    }
     if let Some(vars) = value["variables"].as_object() {
         for (k, v) in vars {
             let val = v.as_str().unwrap_or_default();
             policy::validate_var(k, val, &BTreeSet::new())?;
             c.variables.insert(k.clone(), val.into());
-            a.share(c.id.0, k);
         }
     }
     for link in array(value, "links") {
@@ -355,7 +306,7 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
 }
 fn variable(
     c: &mut Collection,
-    cfg: &mut McpConfig,
+    cfg: &McpConfig,
     op: &Value,
     p: &mut Plan,
     path: &str,
@@ -367,7 +318,6 @@ fn variable(
     if c.skip_tls_verify {
         return Err(denied());
     }
-    let a = &mut cfg.catalog;
     if op["op"] == "set_variable" {
         if c.variables
             .get(key)
@@ -376,7 +326,6 @@ fn variable(
             return Err(denied());
         }
         c.variables.insert(key.into(), val.into());
-        a.share(c.id.0, key);
     } else {
         let new_key = string(op, "new_key");
         policy::validate_var(new_key, "", &locked)?;
@@ -385,8 +334,6 @@ fn variable(
         }
         let (index, _, value) = c.variables.shift_remove_full(key).ok_or_else(missing)?;
         c.variables.shift_insert(index, new_key.into(), value);
-        a.shared.entry(c.id.0).or_default().remove(key);
-        a.share(c.id.0, new_key);
         if policy::refs(&json!(c).to_string()).any(|name| name == key) {
             p.warnings.push(
                 "The renamed variable still has placeholders. Review them before sending.".into(),
@@ -432,13 +379,7 @@ fn links(c: &mut Collection, op: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn edit(
-    c: &mut Collection,
-    cfg: &mut McpConfig,
-    op: &Value,
-    p: &mut Plan,
-    path: &str,
-) -> Result<()> {
+fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &str) -> Result<()> {
     let key = || p.resolve(&op["item"], &format!("{path}/item"));
     match string(op, "op") {
         "create_folder" | "add_request" => {
@@ -523,7 +464,7 @@ fn edit(
     }
     Ok(())
 }
-fn remove(c: &mut Collection, cfg: &mut McpConfig, args: &Value, p: &mut Plan) -> Result<()> {
+fn remove(c: &mut Collection, cfg: &McpConfig, args: &Value, p: &mut Plan) -> Result<()> {
     let locked = policy::protected_vars(c, cfg);
     let mut keys = BTreeSet::new();
     let mut indexes = BTreeSet::new();
@@ -565,7 +506,6 @@ fn remove(c: &mut Collection, cfg: &mut McpConfig, args: &Value, p: &mut Plan) -
     let cut = detach(c, &items, None, "/entries")?;
     p.count_tree(&cut, true);
     for key in keys {
-        cfg.catalog.shared.entry(c.id.0).or_default().remove(key);
         c.variables.shift_remove(key);
         p.count("variables_deleted", 1);
     }
@@ -587,12 +527,7 @@ fn validate_size(items: &[Item], depth: usize, left: &mut usize) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn plan(
-    records: &[Record],
-    cfg: &mut McpConfig,
-    tool: &str,
-    args: &Value,
-) -> Result<Plan> {
+pub(super) fn plan(records: &[Record], cfg: &McpConfig, tool: &str, args: &Value) -> Result<Plan> {
     let mut p = Plan::default();
     match tool {
         "create_collection" => {
@@ -638,7 +573,6 @@ pub(super) fn plan(
                 p.count("collections_deleted", 1);
                 p.count("variables_deleted", c.variables.len());
                 p.count("links_deleted", c.links.len());
-                cfg.catalog.shared.remove(&c.id.0);
             } else {
                 if tool == "delete_collection_entries" {
                     remove(&mut c, cfg, args, &mut p)?
@@ -682,12 +616,10 @@ pub(super) fn plan(
         if duplicate {
             return Err(invalid("/item_ids"));
         }
-        if cfg.catalog.capabilities(c.id.0).contains(&"details") || tool == "create_collection" {
-            let protected = policy::protected_vars(c, cfg);
-            for name in policy::refs(&json!(c).to_string()) {
-                if !c.variables.contains_key(name) && !protected.contains(name) {
-                    p.missing.insert(name.into());
-                }
+        let protected = policy::protected_vars(c, cfg);
+        for name in policy::refs(&json!(c).to_string()) {
+            if !c.variables.contains_key(name) && !protected.contains(name) {
+                p.missing.insert(name.into());
             }
         }
     }

@@ -306,7 +306,7 @@ mod tests {
             request(11, "List"),
         ]));
         McpConfigIpc {
-            catalog: None,
+            allow_deletion: false,
             catalog_revision: None,
             execution_revisions: Some(
                 execution_keys(&[record])
@@ -366,7 +366,7 @@ mod tests {
             loaded,
             McpConfig {
                 enabled: true,
-                catalog: Default::default(),
+                allow_deletion: false,
                 approvals: Some(
                     execution_keys(&state.collection_store.catalog_snapshot())
                         .into_iter()

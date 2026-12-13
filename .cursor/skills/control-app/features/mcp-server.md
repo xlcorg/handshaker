@@ -38,10 +38,11 @@ and clear the grants before reusing that profile for other checks.
 
 ## Live catalog changes
 
-Use a fresh isolated session and the proxy built for the same checkout. Point the proxy at the session's `dataDir`. Keep both execution allowlists empty throughout.
+Use a fresh isolated session and the proxy built for the same checkout. Point the proxy at the session's `dataDir`. Start with both execution allowlists empty.
 
-1. Open Settings → MCP, enable MCP and allow collection creation. For new agent collections select Organize and Move between collections. The prerequisite read and edit options become checked. Deletion is absent from the defaults. Capture the settings panel.
+1. Open Settings → MCP and turn on **Enable MCP**. Check that **Allow deletion** is off and the profile has no per-collection management controls. Capture the settings panel.
 2. Close Settings. Use `create_collection` with 100 HTTP templates pointing to loopback. Keep the window open. The root appears without a reload. Expand it and verify all IDs in `get_collection`. Repeat the original call and check for the same receipt and one root.
 3. In a second client verify empty `list_requests` and denied execution. Submit five folder creations with five moves of 20 request IDs each in one `edit_collection`. Verify five folders in the window and compare IDs. Check that an invalid final move leaves the prior tree intact.
-4. Create another root. Move one request there using both expected revisions. Check the new parent and unchanged ID. Confirm deletion fails, then grant deletion only for that root in Settings. Preview removal, confirm the row is still visible, then commit with `dry_run: false`. Delete the empty root with its latest revision. Confirm both disappear without a reload and History stays empty.
-5. Save evidence, run the session doctor and use the standard cleanup command.
+4. Create another root. Move one request there using both expected revisions. Check the new parent and unchanged ID. Confirm deletion fails, then turn on **Allow deletion** in Settings. Preview removal, confirm the row is still visible, then commit with `dry_run: false`. Delete the empty root with its latest revision. Confirm both disappear without a reload and History stays empty.
+5. Turn off **Allow deletion** and verify a delete call is refused in the same session. Select a folder in **Allowed requests** and uncheck one request. Verify `list_requests` exposes only the remaining selected requests. Add a request under that folder and verify it starts without a send grant.
+6. Save evidence, run the session doctor and use the standard cleanup command.

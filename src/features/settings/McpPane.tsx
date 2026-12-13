@@ -16,7 +16,6 @@ import {
 import { useMcpConfig } from "@/features/mcp/McpConfigProvider";
 import { messages } from "@/lib/messages";
 import { cn } from "@/lib/cn";
-import { CatalogPermissions } from "./CatalogPermissions";
 import { SettingsGroup, SettingsRow } from "./SettingsDialog";
 
 const t = messages.settings.mcp;
@@ -257,25 +256,32 @@ export function McpPane() {
       {mcp.error ? (
         <p className="text-[11px] text-destructive">{mcp.error}</p>
       ) : null}
-      <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-3">
-        <div className="grid gap-0.5">
-          <h3 className="text-xs font-semibold tracking-wide text-foreground/85">
-            {t.enableTitle}
-          </h3>
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            {t.enableHint}
-          </p>
-        </div>
-        <Switch
-          checked={config.enabled}
-          aria-label={t.enableTitle}
-          onCheckedChange={(enabled) => void mcp.updateConfig({ enabled })}
+      <div>
+        <SettingsRow
+          title={t.enableTitle}
+          hint={t.enableHint}
+          control={
+            <Switch
+              checked={config.enabled}
+              aria-label={t.enableTitle}
+              onCheckedChange={(enabled) => void mcp.updateConfig({ enabled })}
+            />
+          }
+        />
+        <SettingsRow
+          title={t.allowDeletion}
+          hint={t.deletionHint}
+          control={
+            <Switch
+              checked={config.allow_deletion}
+              aria-label={t.allowDeletion}
+              onCheckedChange={(allow_deletion) =>
+                void mcp.updateConfig({ allow_deletion })
+              }
+            />
+          }
         />
       </div>
-
-      {config.catalog && (
-        <CatalogPermissions access={config.catalog} tree={tree} save={catalog => void mcp.updateConfig({ catalog })} />
-      )}
       <SettingsGroup title={t.environments}>
         {mcp.environments.length === 0 ? (
           <p className="text-[11px] text-muted-foreground">

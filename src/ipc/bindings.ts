@@ -1006,12 +1006,6 @@ export type CatalogChanged = {
   changed_ids: string[];
   removed_ids: string[];
 };
-export type CatalogPermissionsIpc = {
-  create: boolean;
-  new_roots: string[];
-  roots: Partial<{ [key in string]: string[] }>;
-  shared: Partial<{ [key in string]: string[] }>;
-};
 export type CatalogSnapshot = {
   revision: number;
   collections: CollectionIpc[];
@@ -1291,7 +1285,7 @@ export type McpBinaryPathIpc = {
  * (inside [`McpConfigStateIpc`]) and sent to `mcp_config_set`.
  */
 export type McpConfigIpc = {
-  catalog?: CatalogPermissionsIpc | null;
+  allow_deletion: boolean;
   execution_revisions?: Partial<{ [key in string]: string }> | null;
   catalog_revision?: number | null;
   enabled: boolean;

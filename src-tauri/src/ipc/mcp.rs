@@ -14,8 +14,7 @@ use uuid::Uuid;
 /// (inside [`McpConfigStateIpc`]) and sent to `mcp_config_set`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct McpConfigIpc {
-    #[specta(optional)]
-    pub catalog: Option<CatalogPermissionsIpc>,
+    pub allow_deletion: bool,
     #[specta(optional)]
     pub execution_revisions: Option<std::collections::BTreeMap<String, String>>,
     #[specta(optional)]
@@ -57,7 +56,7 @@ pub struct McpBinaryPathIpc {
 impl McpConfigIpc {
     pub fn from_core(config: &McpConfig) -> Self {
         Self {
-            catalog: Some((&config.catalog).into()),
+            allow_deletion: config.allow_deletion,
             execution_revisions: None,
             catalog_revision: None,
             enabled: config.enabled,
@@ -73,7 +72,7 @@ impl McpConfigIpc {
     /// Clamping and pruning against live stores happen in [`normalize_mcp_config`].
     pub fn into_core(self) -> McpConfig {
         McpConfig {
-            catalog: self.catalog.unwrap_or_default().into(),
+            allow_deletion: self.allow_deletion,
             approvals: self.execution_revisions.map(|m| {
                 m.into_iter()
                     .filter_map(|(k, v)| Some((Uuid::parse_str(&k).ok()?, v)))
@@ -111,59 +110,4 @@ fn parse_uuids(ids: &[String]) -> BTreeSet<Uuid> {
     ids.iter()
         .filter_map(|id| Uuid::parse_str(id.trim()).ok())
         .collect()
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CatalogPermissionsIpc {
-    pub create: bool,
-    pub new_roots: Vec<String>,
-    pub roots: std::collections::BTreeMap<String, Vec<String>>,
-    pub shared: std::collections::BTreeMap<String, Vec<String>>,
-}
-impl From<&handshaker_core::catalog::Access> for CatalogPermissionsIpc {
-    fn from(a: &handshaker_core::catalog::Access) -> Self {
-        Self {
-            create: a.create,
-            new_roots: a.new_roots.iter().cloned().collect(),
-            roots: a
-                .roots
-                .iter()
-                .map(|(id, rights)| (id.to_string(), rights.iter().cloned().collect()))
-                .collect(),
-            shared: a
-                .shared
-                .iter()
-                .map(|(id, keys)| (id.to_string(), keys.iter().cloned().collect()))
-                .collect(),
-        }
-    }
-}
-impl From<CatalogPermissionsIpc> for handshaker_core::catalog::Access {
-    fn from(a: CatalogPermissionsIpc) -> Self {
-        let rights = |r: &String| handshaker_core::catalog::RIGHTS.contains(&r.as_str());
-        Self {
-            create: a.create,
-            new_roots: a
-                .new_roots
-                .into_iter()
-                .filter(rights)
-                .filter(|r| r != "delete")
-                .collect(),
-            roots: a
-                .roots
-                .into_iter()
-                .filter_map(|(id, r)| {
-                    Some((
-                        Uuid::parse_str(&id).ok()?,
-                        r.into_iter().filter(rights).collect(),
-                    ))
-                })
-                .collect(),
-            shared: a
-                .shared
-                .into_iter()
-                .filter_map(|(id, r)| Some((Uuid::parse_str(&id).ok()?, r.into_iter().collect())))
-                .collect(),
-        }
-    }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Handshaker catalog tool calls",
-  "description": "Normalized tools/call payloads for proposed Handshaker catalog tools. Omitted arguments become {}. The MCP envelope and _meta are validated separately.",
+  "description": "Normalized tools/call payloads for Handshaker catalog tools and planned extensions. Omitted arguments become {}. The MCP envelope and _meta are validated separately.",
   "oneOf": [
     {
       "type": "object",
@@ -91,7 +91,7 @@
   "$defs": {
     "list_collections": {
       "title": "List collections",
-      "description": "List accessible collection roots, permissions and revisions, including empty collections. Use search_catalog to locate a particular method or folder.",
+      "description": "List all collections and revisions in the open profile, including empty collections. Check allow_deletion before requesting deletion. Use search_catalog to locate a particular method or folder.",
       "type": "object",
       "additionalProperties": false,
       "properties": {"cursor": {"$ref": "#/$defs/cursor"}}
@@ -120,7 +120,7 @@
     },
     "get_collection": {
       "title": "Read collection structure",
-      "description": "Read an ordered tree or subtree before editing. Start with outline for grouping. Use details for allowed templates and settings. Use get_request for an approved execution template.",
+      "description": "Read an ordered tree or subtree before editing. Start with outline for grouping. Use details for filtered templates and settings. Use get_request for an approved execution template.",
       "type": "object",
       "additionalProperties": false,
       "required": ["collection_id"],
@@ -185,7 +185,7 @@
     },
     "move_items_between_collections": {
       "title": "Transfer collection items",
-      "description": "Move requests or folders between two different collections. Requires both current revisions and transfer rights. Changes inherited settings and invalidates execution grants.",
+      "description": "Move requests or folders between two different collections. Requires both current revisions. Changes inherited settings and invalidates execution grants.",
       "type": "object",
       "additionalProperties": false,
       "required": ["operation_id", "source", "destination", "item_ids", "parent"],
@@ -214,7 +214,7 @@
     },
     "delete_collection_entries": {
       "title": "Delete collection entries",
-      "description": "Remove selected requests, folders, variables or links inside one collection. Requires deletion rights. Defaults to preview. Use delete_collection for an entire root.",
+      "description": "Remove selected requests, folders, variables or links inside one collection. Requires Allow deletion in MCP settings. Defaults to preview. Use delete_collection for an entire root.",
       "type": "object",
       "additionalProperties": false,
       "required": ["operation_id", "collection_id", "expected_revision", "entries"],
@@ -241,7 +241,7 @@
     },
     "delete_collection": {
       "title": "Delete a collection",
-      "description": "Remove an entire collection and every descendant. Requires explicit deletion rights. Defaults to preview. Use delete_collection_entries to remove selected content.",
+      "description": "Remove an entire collection and every descendant. Requires Allow deletion in MCP settings. Defaults to preview. Use delete_collection_entries to remove selected content.",
       "type": "object",
       "additionalProperties": false,
       "required": ["operation_id", "collection_id", "expected_revision"],

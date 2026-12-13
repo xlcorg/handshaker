@@ -29,6 +29,7 @@ vi.mock("@/ipc/client", () => api);
 
 const config = (): McpConfigIpc => ({
   enabled: false,
+  allow_deletion: false,
   allowed_env_ids: [],
   allowed_request_ids: [],
   default_timeout_ms: 15_000,

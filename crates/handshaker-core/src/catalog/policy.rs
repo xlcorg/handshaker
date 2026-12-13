@@ -149,12 +149,11 @@ pub fn protected_vars(c: &Collection, config: &McpConfig) -> BTreeSet<String> {
             }
         }
     });
-    let public = config.catalog.shared.get(&c.id.0);
     for (k, v) in &c.variables {
         if sensitive(k)
+            || refs(v).any(sensitive)
             || unsafe_text(v)
             || (v.contains("://") && protected_url(v))
-            || !public.is_some_and(|set| set.contains(k))
         {
             keys.insert(k.clone());
         }
