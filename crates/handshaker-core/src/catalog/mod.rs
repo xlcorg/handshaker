@@ -5,7 +5,7 @@ mod read;
 pub mod schema;
 pub mod storage;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,51 +20,6 @@ use crate::{
 use storage::{Receipt, Record};
 
 type Result<T> = std::result::Result<T, WireError>;
-pub const RIGHTS: [&str; 6] = [
-    "outline", "details", "organize", "edit", "transfer", "delete",
-];
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Access {
-    pub create: bool,
-    pub new_roots: BTreeSet<String>,
-    pub roots: BTreeMap<Uuid, BTreeSet<String>>,
-    /// A legacy variable stays private until a user explicitly shares it.
-    pub shared: BTreeMap<Uuid, BTreeSet<String>>,
-}
-
-impl Access {
-    pub fn capabilities(&self, id: Uuid) -> Vec<&'static str> {
-        let Some(rights) = self.roots.get(&id) else {
-            return vec![];
-        };
-        if !rights.contains("outline") {
-            return vec![];
-        }
-        RIGHTS
-            .into_iter()
-            .filter(|r| {
-                rights.contains(*r)
-                    && match *r {
-                        "edit" => rights.contains("details"),
-                        "transfer" => rights.contains("details") && rights.contains("edit"),
-                        _ => true,
-                    }
-            })
-            .collect()
-    }
-    fn require(&self, id: Uuid, right: &str) -> Result<()> {
-        if self.capabilities(id).contains(&right) {
-            Ok(())
-        } else {
-            Err(denied())
-        }
-    }
-    fn share(&mut self, id: Uuid, key: &str) {
-        self.shared.entry(id).or_default().insert(key.into());
-    }
-}
 
 fn digest<T: Serialize>(v: &T) -> String {
     format!(
@@ -84,7 +39,7 @@ fn invalid(path: &str) -> WireError {
 fn denied() -> WireError {
     WireError::new(
         Code::NotAllowed,
-        "This operation is not allowed. Ask the user to review catalog permissions.",
+        "This operation would change or expose protected data.",
     )
 }
 fn missing() -> WireError {
@@ -170,26 +125,29 @@ pub fn execute(
         return Err(WireError::new(Code::Disabled, "MCP is off"));
     }
     schema::validate(tool, args)?;
+    let deleting = matches!(tool, "delete_collection" | "delete_collection_entries");
+    if deleting && !config.allow_deletion {
+        return Err(WireError::new(
+            Code::NotAllowed,
+            "Deletion is disabled in MCP settings.",
+        ));
+    }
     let records = store.catalog_snapshot();
-    let access = &config.catalog;
     if schema::READS.contains(&tool) {
         return read::page(dir, &records, &config, tool, args).map(Outcome::plain);
     }
     let op = id(&args["operation_id"])?;
-    let preview = args["dry_run"]
-        .as_bool()
-        .unwrap_or(tool.starts_with("delete_"));
+    let preview = args["dry_run"].as_bool().unwrap_or(deleting);
     let mut canonical = args.clone();
     canonical.sort_all_objects();
     let hash = digest(&(tool, canonical));
-    edit::authorize(access, tool, args)?;
     if let Some(old) = storage::receipt(dir, op)? {
         if old.digest != hash {
             return Err(conflict("operation_id_reused", "/operation_id"));
         }
         return Ok(Outcome::plain(old.reply));
     }
-    let mut plan = edit::plan(&records, &mut config, tool, args)?;
+    let mut plan = edit::plan(&records, &config, tool, args)?;
     let before = plan.before;
     let mut after = Vec::new();
     for collection in plan.after {

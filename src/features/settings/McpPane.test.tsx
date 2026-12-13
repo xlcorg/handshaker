@@ -9,7 +9,7 @@ import { McpPane } from "./McpPane";
 const t = messages.settings.mcp;
 
 const baseConfig = (): McpConfigIpc => ({
-  catalog: { create: false, new_roots: [], roots: {}, shared: {} },
+  allow_deletion: false,
   enabled: false,
   allowed_env_ids: [],
   allowed_request_ids: [],
@@ -170,31 +170,32 @@ describe("McpPane", () => {
     expect(await screen.findByText(t.environmentsEmpty)).toBeInTheDocument();
   });
 
-  it("grants organization separately from execution and deletion", async () => {
+  it("keeps deletion off until explicitly enabled and keeps send grants separate", async () => {
     const user = userEvent.setup();
     renderPane();
-    await user.selectOptions(
-      await screen.findByLabelText(t.catalog.scope),
-      "c1",
-    );
-    await user.click(
-      screen.getByRole("checkbox", { name: t.catalog.organize }),
-    );
-    expect(
-      screen.getByRole("checkbox", { name: t.catalog.outline }),
-    ).toHaveAttribute("aria-checked", "true");
-    expect(
-      screen.getByRole("checkbox", { name: t.catalog.delete }),
-    ).toHaveAttribute("aria-checked", "false");
+    const master = await screen.findByRole("switch", { name: t.enableTitle });
+    await user.click(master);
+    expect(screen.getAllByRole("switch")).toHaveLength(2);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    const deletion = screen.getByRole("switch", { name: t.allowDeletion });
+    expect(deletion).toHaveAttribute("aria-checked", "false");
+    await user.click(deletion);
     await waitFor(() =>
-      expect(api.mcpConfigSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          allowed_request_ids: [],
-          catalog: expect.objectContaining({
-            roots: { c1: ["organize", "outline"] },
-          }),
-        }),
-      ),
+      expect(api.mcpConfigSet).toHaveBeenLastCalledWith({
+        ...baseConfig(),
+        enabled: true,
+        allow_deletion: true,
+      }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Payments" }));
+    await user.click(screen.getByRole("checkbox", { name: "Get payment" }));
+    await user.click(deletion);
+    await waitFor(() =>
+      expect(api.mcpConfigSet).toHaveBeenLastCalledWith({
+        ...baseConfig(),
+        enabled: true,
+        allowed_request_ids: ["r2"],
+      }),
     );
   });
 });

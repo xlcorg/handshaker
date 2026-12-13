@@ -63,18 +63,11 @@ pub(super) fn page(
     tool: &str,
     args: &Value,
 ) -> Result<Value> {
-    let access = &config.catalog;
     let selected = args.get("collection_id").map(id).transpose()?;
     let details = string(args, "view") == "details";
-    if let Some(cid) = selected {
-        access.require(cid, if details { "details" } else { "outline" })?;
-    }
     let mut visible = records
         .iter()
-        .filter(|r| {
-            selected.map_or(true, |id| id == r.collection.id.0)
-                && !access.capabilities(r.collection.id.0).is_empty()
-        })
+        .filter(|r| selected.map_or(true, |id| id == r.collection.id.0))
         .collect::<Vec<_>>();
     visible.sort_by_key(|r| r.collection.id.0);
     if selected.is_some() && visible.is_empty() {
@@ -87,7 +80,6 @@ pub(super) fn page(
         dir.to_string_lossy(),
         tool,
         filters,
-        access,
         revisions,
         &config.extra_redacted_headers,
     ));
@@ -109,16 +101,12 @@ pub(super) fn page(
     let mut rows = Vec::new();
     let field = match tool {
         "list_collections" => {
-            result["capabilities"] = if access.create {
-                json!(["create"])
-            } else {
-                json!([])
-            };
+            result["allow_deletion"] = json!(config.allow_deletion);
             for r in visible {
                 let c = &r.collection;
                 let (folders, requests) = counts(c);
                 rows.push(json!({"id":c.id.0,"name":safe(&c.name),"revision":r.revision(),"pinned":c.pinned,
-                    "folder_count":folders,"request_count":requests,"capabilities":access.capabilities(c.id.0)}));
+                    "folder_count":folders,"request_count":requests}));
             }
             "collections"
         }
@@ -166,7 +154,6 @@ pub(super) fn page(
             let c = &r.collection;
             result["collection_id"] = json!(c.id.0);
             result["revision"] = json!(r.revision());
-            result["capabilities"] = json!(access.capabilities(c.id.0));
             let subtree = args.get("item_id").map(id).transpose()?.map(ItemId);
             let mut ids = BTreeSet::new();
             if let Some(target) = subtree {

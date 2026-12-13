@@ -44,10 +44,10 @@ fn default_max_response_bytes() -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfig {
     #[serde(default)]
-    pub catalog: crate::catalog::Access,
+    pub allow_deletion: bool,
     /// Absent only in pre-catalog profiles. An empty map grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approvals: Option<std::collections::BTreeMap<Uuid,String>>,
+    pub approvals: Option<std::collections::BTreeMap<Uuid, String>>,
     /// `false` refuses every tool. The file is off until someone turns it on.
     #[serde(default)]
     pub enabled: bool,
@@ -90,7 +90,7 @@ impl McpConfig {
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
-            catalog: Default::default(),
+            allow_deletion: false,
             approvals: None,
             enabled: false,
             allowed_env_ids: BTreeSet::new(),
@@ -127,6 +127,7 @@ mod tests {
     fn defaults_are_closed() {
         let cfg = McpConfig::default();
         assert!(!cfg.enabled);
+        assert!(!cfg.allow_deletion);
         assert!(cfg.allowed_env_ids.is_empty());
         assert!(cfg.allowed_request_ids.is_empty());
         assert_eq!(cfg.default_timeout_ms, 15_000);
@@ -165,6 +166,29 @@ mod tests {
         assert_eq!(doc["schema_version"], 1);
         assert_eq!(doc["data"]["enabled"], true);
         assert_eq!(doc["data"]["default_timeout_ms"], 4_000);
+    }
+
+    #[test]
+    fn legacy_per_collection_deletion_never_becomes_a_global_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::from_u128(42);
+        let old = serde_json::json!({
+            "schema_version":1,
+            "data":{"enabled":true, "catalog":{"create":true,
+                "roots":{id.to_string():["outline","delete"]}},
+                "allowed_request_ids":[id], "allowed_env_ids":[id]}
+        });
+        let path = mcp_config_path(dir.path());
+        std::fs::write(&path, old.to_string()).unwrap();
+        let cfg = load_mcp_config(dir.path()).unwrap();
+        assert!(cfg.enabled);
+        assert!(!cfg.allow_deletion);
+        assert_eq!(cfg.allowed_request_ids, BTreeSet::from([id]));
+        assert_eq!(cfg.allowed_env_ids, BTreeSet::from([id]));
+        store_mcp_config(dir.path(), &cfg).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(saved["data"].get("catalog").is_none());
     }
 
     #[test]

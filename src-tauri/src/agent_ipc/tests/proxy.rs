@@ -159,8 +159,6 @@ async fn mcp_round_trip_through_the_live_app() {
     );
 
     let mut cfg = handshaker_core::mcp::load_mcp_config(&dir).unwrap();
-    cfg.catalog.create = true;
-    cfg.catalog.new_roots.insert("outline".into());
     cfg.allowed_request_ids.clear();
     cfg.allowed_env_ids.clear();
     handshaker_core::mcp::store_mcp_config(&dir, &cfg).unwrap();

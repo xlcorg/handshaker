@@ -12,12 +12,10 @@ impl Lab {
     fn new() -> Self {
         let dir = tempdir().unwrap();
         let store = FileCollectionStore::load(dir.path().join("collections")).unwrap();
-        let mut cfg = McpConfig {
+        let cfg = McpConfig {
             enabled: true,
             ..Default::default()
         };
-        cfg.catalog.create = true;
-        cfg.catalog.new_roots = RIGHTS.iter().map(|s| s.to_string()).collect();
         store_mcp_config(dir.path(), &cfg).unwrap();
         Self { dir, store }
     }
@@ -77,11 +75,6 @@ fn organize_one_hundred_without_reading_bodies_or_granting_execution() {
     let req = id(&prior["nodes"][0]["id"]).unwrap();
     assert_eq!(prior["nodes"][0]["template"]["query"][1]["value"], "2");
     lab.allow(req);
-    lab.configure(|cfg| {
-        cfg.catalog
-            .roots
-            .insert(cid, ["outline".into(), "organize".into()].into());
-    });
     let outline = lab
         .call("get_collection", json!({"collection_id":cid}))
         .unwrap();
@@ -120,9 +113,8 @@ fn organize_one_hundred_without_reading_bodies_or_granting_execution() {
     );
 }
 #[test]
-fn permissions_defaults_previews_and_receipts_survive_restart() {
+fn previews_and_receipts_survive_restart_without_send_or_delete_access() {
     let mut lab = Lab::new();
-    lab.configure(|cfg| cfg.catalog.new_roots.clear());
     let mut args =
         json!({"operation_id":Uuid::new_v4(),"dry_run":true,"collection":{"name":"A","items":[]}});
     assert_eq!(
@@ -136,10 +128,11 @@ fn permissions_defaults_previews_and_receipts_survive_restart() {
     lab.store = FileCollectionStore::load(lab.dir.path().join("collections")).unwrap();
     assert_eq!(lab.call("create_collection", args.clone()).unwrap(), result);
     assert_eq!(lab.store.list().len(), 1);
-    assert_eq!(
-        lab.call("list_collections", json!({})).unwrap()["collections"],
-        json!([])
-    );
+    let list = lab.call("list_collections", json!({})).unwrap();
+    assert_eq!(list["allow_deletion"], false);
+    assert_eq!(list["collections"][0]["id"], result["collection_id"]);
+    assert!(!lab.cfg().allow_deletion);
+    assert!(lab.cfg().allowed_request_ids.is_empty());
     args["collection"]["name"] = json!("B");
     assert_eq!(
         lab.call("create_collection", args)
@@ -169,13 +162,7 @@ fn edit_revokes_execution_and_deletes_require_explicit_permission_and_commit() {
             .code,
         Code::NotAllowed
     );
-    lab.configure(|cfg| {
-        cfg.catalog
-            .roots
-            .get_mut(&cid)
-            .unwrap()
-            .insert("delete".into());
-    });
+    lab.configure(|cfg| cfg.allow_deletion = true);
     assert_eq!(
         lab.call("delete_collection_entries", del.clone()).unwrap()["status"],
         "preview"
@@ -185,6 +172,30 @@ fn edit_revokes_execution_and_deletes_require_explicit_permission_and_commit() {
     let saved = lab.call("delete_collection_entries", del.clone()).unwrap();
     assert_eq!(lab.call("delete_collection_entries", del).unwrap(), saved);
     assert_eq!(lab.get(&root)["nodes"], json!([]));
+    let second = lab.create("Second", 0);
+    let mut drop_root = json!({"collection_id":second["collection_id"],"operation_id":Uuid::new_v4(),"expected_revision":second["revision"]});
+    assert_eq!(
+        lab.call("delete_collection", drop_root.clone()).unwrap()["status"],
+        "preview"
+    );
+    drop_root["dry_run"] = json!(false);
+    lab.configure(|cfg| cfg.allow_deletion = false);
+    assert_eq!(
+        lab.call("delete_collection", drop_root.clone())
+            .unwrap_err()
+            .code,
+        Code::NotAllowed
+    );
+    assert_eq!(lab.get(&second)["revision"], second["revision"]);
+    lab.configure(|cfg| cfg.allow_deletion = true);
+    let receipt = lab.call("delete_collection", drop_root.clone()).unwrap();
+    assert_eq!(receipt["status"], "committed");
+    assert_eq!(lab.store.list().len(), 1);
+    lab.configure(|cfg| cfg.allow_deletion = false);
+    assert_eq!(
+        lab.call("delete_collection", drop_root).unwrap_err().code,
+        Code::NotAllowed
+    );
 }
 #[test]
 fn transfer_retains_identity_across_restart_and_never_renews_a_grant() {
@@ -210,19 +221,17 @@ fn transfer_retains_identity_across_restart_and_never_renews_a_grant() {
     assert!(lab.cfg().allowed_request_ids.is_empty());
 }
 #[test]
-fn secrets_legacy_variables_and_hidden_collections_are_not_exposed() {
+fn ordinary_variables_are_editable_and_credential_dependencies_stay_private() {
     let lab = Lab::new();
     let root = lab.create("Visible", 1);
-    let hidden = lab.create("Hidden", 1);
-    lab.configure(|cfg| {
-        cfg.catalog
-            .roots
-            .remove(&id(&hidden["collection_id"]).unwrap());
-    });
     let cid = CollectionId(id(&root["collection_id"]).unwrap());
     let mut c = lab.store.get(cid).unwrap();
+    c.variables.insert("region".into(), "north".into());
     c.variables
         .insert("legacy".into(), "synthetic-private".into());
+    c.variables.insert("binding".into(), "{{legacy}}".into());
+    c.variables
+        .insert("api_key".into(), "synthetic-private".into());
     let Item::Request(req) = &mut c.items[0] else {
         panic!()
     };
@@ -232,12 +241,13 @@ fn secrets_legacy_variables_and_hidden_collections_are_not_exposed() {
     };
     h.headers.push(crate::collections::MetadataRow {
         key: "Authorization".into(),
-        value: "synthetic-private".into(),
+        value: "{{binding}}".into(),
         enabled: true,
     });
     lab.store.upsert(c).unwrap();
     let details = lab.get(&root);
     assert!(!details.to_string().contains("synthetic-private"));
+    assert_eq!(details["variables"], json!({"region":"north"}));
     assert_eq!(
         lab.edit(
             &details,
@@ -256,6 +266,12 @@ fn secrets_legacy_variables_and_hidden_collections_are_not_exposed() {
         .code,
         Code::NotAllowed
     );
+    lab.edit(
+        &details,
+        json!([{"op":"set_variable","key":"region","value":"east"}]),
+    )
+    .unwrap();
+    assert_eq!(lab.get(&root)["variables"]["region"], "east");
     let result = lab
         .call("search_catalog", json!({"query":"ITEMS"}))
         .unwrap();
@@ -394,16 +410,10 @@ fn backup_failure_and_cancellation_leave_the_saved_tree_intact() {
 }
 
 #[test]
-fn search_cursor_and_permissions_do_not_disclose_other_collections() {
+fn search_covers_the_profile_and_cursors_track_revisions() {
     let lab = Lab::new();
     let a = lab.create("North", 201);
     lab.create("South", 1);
-    let hidden = lab.create("Private", 1);
-    lab.configure(|cfg| {
-        cfg.catalog
-            .roots
-            .remove(&id(&hidden["collection_id"]).unwrap());
-    });
     let result = lab
         .call("search_catalog", json!({"query":"get 0"}))
         .unwrap();
@@ -412,16 +422,14 @@ fn search_cursor_and_permissions_do_not_disclose_other_collections() {
         result["matches"][0]["breadcrumb"],
         result["matches"][1]["breadcrumb"]
     );
-    assert!(!result.to_string().contains("Private"));
-    assert_eq!(
-        lab.call(
-            "get_collection",
-            json!({"collection_id":hidden["collection_id"]})
+    let only_a = lab
+        .call(
+            "search_catalog",
+            json!({"collection_id":a["collection_id"], "query":"get 0"}),
         )
-        .unwrap_err()
-        .code,
-        Code::NotAllowed
-    );
+        .unwrap();
+    assert_eq!(only_a["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(only_a["matches"][0]["collection_id"], a["collection_id"]);
     let first = lab.get(&a);
     let more =
         json!({"collection_id":a["collection_id"],"view":"details","cursor":first["next_cursor"]});
@@ -454,6 +462,7 @@ fn variable_access_and_request_reapproval_are_not_transitive() {
     let mut c = lab.store.get(cid).unwrap();
     let req = c.items[0].id().0;
     c.variables.insert("existing".into(), "hidden".into());
+    c.variables.insert("password".into(), "{{existing}}".into());
     lab.store.upsert(c.clone()).unwrap();
     lab.allow(req);
     let old_config = lab.cfg();
@@ -481,4 +490,22 @@ fn variable_access_and_request_reapproval_are_not_transitive() {
         &storage::execution_keys(&lab.store.catalog_snapshot()),
     );
     assert!(!stale.allowed_request_ids.contains(&req));
+}
+
+#[test]
+fn disabling_mcp_blocks_management_even_when_deletion_was_allowed() {
+    let lab = Lab::new();
+    let root = lab.create("Test", 1);
+    lab.configure(|cfg| {
+        cfg.enabled = false;
+        cfg.allow_deletion = true;
+    });
+    for tool in schema::TOOLS {
+        assert_eq!(lab.call(tool, json!({})).unwrap_err().code, Code::Disabled);
+    }
+    assert_eq!(lab.store.list().len(), 1);
+    assert_eq!(
+        lab.store.list()[0].id.0,
+        id(&root["collection_id"]).unwrap()
+    );
 }
