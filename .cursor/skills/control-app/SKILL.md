@@ -9,7 +9,7 @@ description: >-
   explicit none), a saved-method change, the command palette, or OAuth
   Get token against the running app. Also drives the handshaker-mcp stdio
   server (tools/list, allowlisted send, redaction, live reload) without
-  opening the window.
+  opening the window. Verify connection, activity and History attribution in the live window with drive-agent.py.
 ---
 
 # control-app
@@ -55,7 +55,14 @@ Driving needs the `webkit2gtk-driver` package (`/usr/bin/WebKitWebDriver`) and
 cargo install tauri-driver --locked --version 2.0.5
 ```
 
-`DISPLAY` must be set. Start a session:
+Set `DISPLAY` to the test X server. On a headless Linux machine, keep Xvfb
+running on a free display for the whole session. For example, start
+`Xvfb :94 -screen 0 1600x1000x24 -nolisten tcp` in a separate terminal and
+export `DISPLAY=:94` in the shell that runs the commands below. Stop that
+Xvfb process after cleanup.
+
+Start the window. The launcher waits for both driver ports before it asks
+for a WebDriver session.
 
 ```sh
 .cursor/skills/control-app/scripts/launch.sh
@@ -134,19 +141,10 @@ pill, a method row).
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//button[contains(@class,'mp-mrow')][.//span[contains(@class,'mp-mname') and text()='Send']]"
 ```
 
-The mapped flow that was executed end to end is the sidebar's New collection
-action:
+Check the sidebar’s New collection action in the current window.
 
 ```sh
 .cursor/skills/control-app/scripts/drive-collections.sh
-```
-
-Collection export and import, including a send from the imported collection,
-is a separate script. Steps and the file format are in
-`features/collections.md`.
-
-```sh
-python3 .cursor/skills/control-app/scripts/drive-transfer.py
 ```
 
 It clicks `[aria-label="new-item"]`, then `[aria-label="new-collection"]`,
@@ -155,6 +153,14 @@ checks that `$XDG_DATA_HOME/dev.handshaker.app/collections/<id>.json` is a new
 file whose `data.name` is `New collection`. The id comes from the row's
 `data-node-id`. Per-feature steps for the other surfaces are under
 `features/`.
+
+Collection export and import, including a send from the imported collection,
+has a separate script. It launches its own window and updates the current
+run link. See [Collections](features/collections.md) for the file format and merge steps.
+
+```sh
+python3 .cursor/skills/control-app/scripts/drive-transfer.py
+```
 
 ## Evidence
 
@@ -171,6 +177,14 @@ store (`crates/handshaker-core/src/collections/file_store.rs`), not a mock.
 Do not point the app at a stand-in IPC layer. The echo server used by the
 unary and streaming notes is the real example binary, and only when that
 feature is the one being driven.
+
+WebDriver captures screenshots by default. If `GET /screenshot` times out
+under Xvfb, run `doctor.sh` first. On a healthy window you can export
+`HANDSHAKER_SCREENSHOT=x11` in the shell running the drives. This mode needs
+`xdotool` and ImageMagick’s `import` on the same display. It requires a
+single visible Handshaker window matching the recorded executable and PID.
+We verified this path on Debian with WebKitGTK 2.50.6. Collection checks
+save the DOM and collection file before attempting the screenshot.
 
 Save the window at any step. `<name>` is one file name. A missing `.png`
 suffix is added. The PNG lands in that run's `evidence/` directory, and
@@ -223,6 +237,22 @@ Unix link `/tmp/handshaker-verify/mcp-current` points to the run when using
 the default temporary directory. The harness owns its child processes.
 The compatibility command `cleanup` leaves evidence in place.
 
+### Live agent in the desktop window
+
+Use the existing healthy launcher session with no other MCP client. Follow
+[the loopback fixture steps](features/mcp-server.md#verify-the-desktop) to set
+up `staging` and `Agent probe` before running the drive.
+
+```sh
+cargo build --locked -p handshaker-mcp
+.cursor/skills/control-app/scripts/drive-agent.py
+```
+
+The helper runs doctor, binds a temporary loopback HTTP server, starts the
+stdio proxy and observes the title bar and History through WebDriver. Expect
+one agent send and one manual rerun. It closes the proxy and its HTTP server.
+The app stays open for the next check. Use `cleanup.sh` after the last drive.
+
 ## Helpers
 
 | Script | Invocation |
@@ -239,18 +269,17 @@ The compatibility command `cleanup` leaves evidence in place.
 | `scripts/drive-http.py` | `.cursor/skills/control-app/scripts/drive-http.py` |
 | `scripts/drive-transfer.py` | `python3 .cursor/skills/control-app/scripts/drive-transfer.py` |
 | `scripts/drive-reimport-merge.py` | `python3 .cursor/skills/control-app/scripts/drive-reimport-merge.py` |
+| `scripts/drive-agent.py` | `.cursor/skills/control-app/scripts/drive-agent.py` |
 | `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py doctor` |
 | `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py drive` |
 | `scripts/drive-mcp.py` | `.cursor/skills/control-app/scripts/drive-mcp.py cleanup` |
 
-All ten files are executable. `hsdrv.py` is the implementation; the shell
-scripts call it. `http-echo.py` is the local HTTP echo used by
+The shell scripts call `hsdrv.py`. `http-echo.py` is the local HTTP echo used by
 `features/http.md` and by `drive-transfer.py`. `drive-http.py` assumes `launch.sh` (with `HS_BEARER` and
 `HS_APIKEY` exported) and `doctor.sh` already succeeded and that the echo is
 already listening. It copies each screenshot into the run's `evidence/`
 directory and to `/opt/cursor/artifacts/`. `drive-transfer.py` does its own
 launch, doctor, and cleanup, and copies the same way.
 `drive-reimport-merge.py` loads that script and does the same for the
-re-import merge in `features/collections.md`. `drive-mcp.py` builds
-`handshaker-mcp` and speaks JSON-RPC to it. `doctor`, `drive`, and
+re-import merge in `features/collections.md`. `drive-mcp.py` runs the Rust verification suites against the compiled proxy. `doctor`, `drive`, and
 `cleanup` are its subcommands.

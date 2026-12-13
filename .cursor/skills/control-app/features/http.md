@@ -14,7 +14,7 @@ drive is `scripts/drive-http.py` against `scripts/http-echo.py`.
 
 - Sidebar `+` menu item `aria-label="new-http-request"` (`New HTTP request`). Ctrl+N stays a gRPC draft.
 - Address bar. Method menu button `aria-label="HTTP method"` (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS). The open menu is `menuitemradio` rows on the popover surface. URL field `aria-label="Request URL"`. Send is `▶ Send`.
-- Tabs Params, Headers, Body, Auth. Params and Headers reuse the metadata row inputs `metadata-key-<i>` / `metadata-value-<i>`. An empty template has no row until `[aria-label='add metadata row']`.
+- Tabs Params, Headers, Body, Auth, Settings. Settings shows `Allow in MCP`, disabled until the request is saved and configuration has loaded. See [the agent drive](mcp-server.md#verify-the-desktop). Params and Headers reuse the metadata row inputs `metadata-key-<i>` / `metadata-value-<i>`. An empty template has no row until `[aria-label='add metadata row']`.
 - Body kind radios `role="radio"` named None, JSON, Text, Form (`aria-label="Body type"`). JSON and Text edit in a Monaco `textarea.inputarea`.
 - Response meta `data-testid="http-response-meta"` (status, reason, elapsed, size). Body is pretty JSON. Headers is the other response tab. Idle copy is `Awaiting first request`.
 - In-flight loading is the gRPC tab-strip comet (`data-testid="tab-progress"`, class `hs-tab-progress`) after the 250ms busy delay. The body stays empty while the request is in flight. There is no "Sending…" sentence.
@@ -33,7 +33,7 @@ While the draft is inherit, the tab shows one line and does not mount the scheme
 - Collection auth None: `{name} has no auth.`
 - Otherwise: `{scheme} from {name}.` Bearer and API key use those labels. The line does not print `kind: env_var`.
 
-`None` on the request writes `{ "kind": "off" }` and sends no collection credential. The tab says `This request sends no auth.` Bearer, API key, and OAuth2 write the scheme object below, and the request wins over the collection. The next save of an untouched inherit request stays `{ "kind": "none" }`. gRPC still treats `SavedAuthConfig::None` as inherit, and its Auth tab stays the read-only `AuthReadOnly` sentence.
+`None` on the request writes `{ "kind": "off" }` and sends no collection credential. The tab says `This request sends no auth.` Bearer, API key and OAuth2 support `Apply in environments`. An empty selection applies everywhere. A request scheme takes precedence where it applies. Outside its selection, Send falls back to the collection scheme if that scheme applies to the active environment. The next save of an untouched inherit request stays `{ "kind": "none" }`. gRPC still treats `SavedAuthConfig::None` as inherit, and its Auth tab stays the read-only `AuthReadOnly` sentence.
 
 Collection auth is still the overview Authorization tab (`SavedAuthEditor`), persisted by `collectionSetNodeAuth(collectionId, config)`. Request auth saves only through the HTTP draft autosave. It does not call `collectionSetNodeAuth`.
 
@@ -43,7 +43,7 @@ Collection auth is still the overview Authorization tab (`SavedAuthEditor`), per
 | `None` | `{ "kind": "off" }` | No collection credential. A user header of the same name stays. |
 | `Bearer` | `env_var` | Header `authorization: Bearer <secret>`. The field (placeholder `BEARER_TOKEN_VAR`) is the **OS environment variable name**, not a `{{var}}`. Default header name `authorization`, prefix `Bearer ` (trailing space). |
 | `API key` | `env_var` | Header `{header}: {prefix}{secret}`. Empty header name becomes `x-api-key`. The value field (placeholder `API_KEY_VAR`) is the OS variable name. The prefix can be empty. There is no query-string API key. |
-| `OAuth2` | `oauth2_client_credentials` | The only grant. POST `token_url` as `application/x-www-form-urlencoded` with `grant_type=client_credentials`, `client_id`, `client_secret`, and `scope`. The next request sends `authorization: Bearer <access_token>`. Token URL, client id, client secret, and scope are `{{var}}` templates. The OAuth header name and prefix are not substituted. |
+| `OAuth2` | `oauth2_client_credentials` | The only grant. POST `token_url` as `application/x-www-form-urlencoded` with `grant_type=client_credentials`, `client_id`, `client_secret` and an optional `scope`. An empty scope is omitted. The next request sends `authorization: Bearer <access_token>`. Token URL, client id, client secret, and scope are `{{var}}` templates. The OAuth header name and prefix are not substituted. |
 
 Not implemented, so they are not checks: HTTP Basic, API key in the query string, authorization-code, PKCE, digest, SigV4.
 
@@ -143,8 +143,11 @@ The method control is a menu button. Open it, then click the radio row:
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//button[normalize-space()=\"▶ Send\"]"
 ```
 
-After Send, `[data-testid="http-response-meta"]` contains `200`. Reopen from
-history and from the sidebar:
+After Send, `[data-testid="http-response-meta"]` contains `200`. Click
+`Save`, enter `Echo probe` under `Request name`, select `My Collection`
+and confirm `Save`. Send once from the saved request. Note the echo log
+count, then reopen from History and from the sidebar. Neither action
+should add a request to the log.
 
 ```sh
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//button[@data-testid=\"history-row-open\"][contains(.,\"POST\")]"

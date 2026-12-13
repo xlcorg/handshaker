@@ -133,6 +133,10 @@ collection. The overview opens, and the sidebar row is
 `[data-node-id="<id>"][data-active="true"]`. Escape closes the palette
 without opening anything.
 
+To limit search to a collection, highlight its match and press Tab. The
+placeholder changes to `Search methods in <name>…`. With the scoped query
+empty, press Backspace to return to the full search.
+
 Save destination. Create a collection and rename it to `billing` (set the
 rename field, then blur). New request, address `billing.example:50051`, pick
 any reflected method or leave the method empty — the host match does not need
