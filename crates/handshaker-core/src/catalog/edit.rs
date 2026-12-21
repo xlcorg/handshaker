@@ -86,8 +86,10 @@ fn checked(records: &[Record], input: &Value, path: &str) -> Result<Record> {
     Ok(rec.clone())
 }
 fn make_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<Item> {
-    policy::check_inputs(node, &cfg.extra_redacted_headers)?;
-    policy::check_refs(node, c, cfg)?;
+    if c.skip_tls_verify {
+        return Err(Denial::TlsVerificationDisabled.at(""));
+    }
+    policy::check_new_request(node, c, cfg)?;
     let fields = |k: &str| -> Result<Vec<MetadataRow>> {
         node.get(k)
             .map(|v| parse(v, k))
@@ -125,9 +127,6 @@ fn make_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<Item> {
             auth: SavedAuthConfig::None,
         })
     };
-    if c.skip_tls_verify || policy::inherits(&template) && c.auth != SavedAuthConfig::None {
-        return Err(denied());
-    }
     Ok(Item::Request(SavedRequest {
         id: ItemId::new(),
         name: string(node, "name").into(),
@@ -141,16 +140,17 @@ fn build(items: &[Value], c: &Collection, cfg: &McpConfig, depth: usize) -> Resu
         return Err(invalid("/collection/items"));
     }
     let mut list = Vec::new();
-    for v in items {
+    for (index, v) in items.iter().enumerate() {
         list.push(if v["type"] == "folder" {
             Item::Folder(Folder {
                 id: ItemId::new(),
                 name: string(v, "name").into(),
                 expanded: false,
-                items: build(array(v, "items"), c, cfg, depth + 1)?,
+                items: build(array(v, "items"), c, cfg, depth + 1)
+                    .map_err(|e| under(&format!("/{index}/items"), e))?,
             })
         } else {
-            make_request(v, c, cfg)?
+            make_request(v, c, cfg).map_err(|e| under(&format!("/{index}"), e))?
         });
     }
     list.sort_by_key(|i| matches!(i, Item::Request(_)));
@@ -175,17 +175,18 @@ fn create(cfg: &McpConfig, value: &Value, p: &mut Plan) -> Result<Collection> {
     if let Some(vars) = value["variables"].as_object() {
         for (k, v) in vars {
             let val = v.as_str().unwrap_or_default();
-            policy::validate_var(k, val, &BTreeSet::new())?;
+            policy::validate_var(k, val, &BTreeSet::new()).map_err(|e| under("/variables", e))?;
             c.variables.insert(k.clone(), val.into());
         }
     }
-    for link in array(value, "links") {
-        policy::check_refs(link, &c, cfg)?;
+    for (index, link) in array(value, "links").iter().enumerate() {
+        let at_link = |e| under(&format!("/links/{index}"), e);
+        policy::check_refs(link, &c, cfg).map_err(at_link)?;
         let link = parse(link, "/collection/links")?;
-        policy::link_check(&link)?;
+        policy::link_check(&link).map_err(at_link)?;
         c.links.push(link);
     }
-    c.items = build(array(value, "items"), &c, cfg, 0)?;
+    c.items = build(array(value, "items"), &c, cfg, 0).map_err(|e| under("/items", e))?;
     p.count("collections_created", 1);
     p.count_tree(&c.items, false);
     p.count("links_created", c.links.len());
@@ -251,7 +252,6 @@ fn insert(
     Ok(())
 }
 fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &str) -> Result<()> {
-    policy::check_refs(&op["patch"], c, cfg)?;
     let routing = [
         "url_template",
         "address_template",
@@ -262,9 +262,16 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
     .any(|k| op["patch"].get(k).is_some());
     if routing {
         if let Some(Item::Request(old)) = tree::find_item(&c.items, req) {
+            if c.auth != SavedAuthConfig::None {
+                return Err(Denial::CollectionAuth.at(""));
+            }
+            if c.skip_tls_verify {
+                return Err(Denial::TlsVerificationDisabled.at(""));
+            }
             policy::check_refs(&json!(old.template), c, cfg)?;
         }
     }
+    policy::check_refs(&op["patch"], c, cfg)?;
     let Some(Item::Request(r)) = tree::find_item_mut(&mut c.items, req) else {
         return Err(missing());
     };
@@ -279,7 +286,7 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
     let view = policy::template(r, &cfg.extra_redacted_headers, "", &mut hidden);
     for (key, value) in supplied.as_object().unwrap() {
         if view.get(key).is_none() {
-            return Err(denied());
+            return Err(Denial::ProtectedField.at(&format!("/{key}")));
         }
         if key == "auth_mode" {
             v["auth"] = json!({"kind":if value=="off"{"off"}else{"none"}});
@@ -293,13 +300,13 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
             return Err(invalid(path));
         }
     }
-    if routing
-        && (!hidden.is_empty()
-            || c.auth != SavedAuthConfig::None
-            || c.skip_tls_verify
-            || policy::secure(old, c.default_tls) && !policy::secure(&next, c.default_tls))
-    {
-        return Err(denied());
+    if routing {
+        if !hidden.is_empty() {
+            return Err(Denial::ProtectedField.at(""));
+        }
+        if policy::secure(old, c.default_tls) && !policy::secure(&next, c.default_tls) {
+            return Err(Denial::TlsDowngrade.at(""));
+        }
     }
     r.template = next;
     Ok(())
@@ -316,19 +323,19 @@ fn variable(
     let val = string(op, "value");
     policy::validate_var(key, val, &locked)?;
     if c.skip_tls_verify {
-        return Err(denied());
+        return Err(Denial::TlsVerificationDisabled.at(""));
     }
     if op["op"] == "set_variable" {
         if c.variables
             .get(key)
             .is_some_and(|v| v.starts_with("https://") && !val.starts_with("https://"))
         {
-            return Err(denied());
+            return Err(Denial::TlsDowngrade.at("/value"));
         }
         c.variables.insert(key.into(), val.into());
     } else {
         let new_key = string(op, "new_key");
-        policy::validate_var(new_key, "", &locked)?;
+        policy::validate_var(new_key, "", &locked).map_err(|e| under("/new_key", e))?;
         if c.variables.contains_key(new_key) {
             return Err(invalid(&format!("{path}/new_key")));
         }
@@ -345,7 +352,7 @@ fn variable(
 }
 fn links(c: &mut Collection, op: &Value, path: &str) -> Result<()> {
     if !c.links.iter().all(policy::link_ok) {
-        return Err(denied());
+        return Err(Denial::ProtectedLink.at(""));
     }
     let index = op["index"].as_u64().unwrap_or(0) as usize;
     let mut at = position(op).unwrap_or(c.links.len());
@@ -360,14 +367,14 @@ fn links(c: &mut Collection, op: &Value, path: &str) -> Result<()> {
         c.links.insert(at, link);
     } else {
         let link: CollectionLink = parse(&op["link"], path)?;
-        policy::link_check(&link)?;
+        policy::link_check(&link).map_err(|e| under("/link", e))?;
         if op["op"] == "update_link" {
             if index >= c.links.len() {
                 return Err(invalid(path));
             }
             let old = c.links.remove(index);
             if old.url.starts_with("https://") && !link.url.starts_with("https://") {
-                return Err(denied());
+                return Err(Denial::TlsDowngrade.at("/link/url"));
             }
             at = index;
         }
@@ -384,7 +391,7 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
     match string(op, "op") {
         "create_folder" | "add_request" => {
             let node = if op["op"] == "create_folder" {
-                policy::check_inputs(&op["name"], &[])?;
+                policy::check_inputs(&op["name"], &[]).map_err(|e| under("/name", e))?;
                 Item::Folder(Folder {
                     id: ItemId::new(),
                     name: string(op, "name").into(),
@@ -392,7 +399,7 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
                     expanded: false,
                 })
             } else {
-                make_request(&op["request"], c, cfg)?
+                make_request(&op["request"], c, cfg).map_err(|e| under("/request", e))?
             };
             p.remember(op, node.id(), path)?;
             p.count_tree(std::slice::from_ref(&node), false);
@@ -409,7 +416,7 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
             insert(c, parent, items, position(op), path)?;
         }
         "rename_item" => {
-            policy::check_inputs(&op["name"], &[])?;
+            policy::check_inputs(&op["name"], &[]).map_err(|e| under("/name", e))?;
             tree::rename_item(&mut c.items, key()?, string(op, "name").into())
                 .map_err(|_| missing())?;
             p.count("items_renamed", 1);
@@ -417,11 +424,14 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
         "duplicate_item" => {
             let source = key()?;
             let item = tree::find_item(&c.items, source).ok_or_else(missing)?;
-            if !policy::can_copy(item, c, cfg)
-                || c.auth != SavedAuthConfig::None
-                || c.skip_tls_verify
-            {
-                return Err(denied());
+            if c.auth != SavedAuthConfig::None {
+                return Err(Denial::CollectionAuth.at("/item"));
+            }
+            if c.skip_tls_verify {
+                return Err(Denial::TlsVerificationDisabled.at("/item"));
+            }
+            if !policy::can_copy(item, c, cfg) {
+                return Err(Denial::ProtectedItem.at("/item"));
             }
             let new = tree::duplicate_item(&mut c.items, source).map_err(|_| missing())?;
             p.remember(op, new, path)?;
@@ -431,12 +441,12 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
             );
         }
         "patch_request" => {
-            patch(c, key()?, op, cfg, path)?;
+            patch(c, key()?, op, cfg, path).map_err(|e| under("/patch", e))?;
             p.count("requests_changed", 1);
         }
         "set_properties" => {
             let patch = &op["patch"];
-            policy::check_inputs(patch, &[])?;
+            policy::check_inputs(patch, &[]).map_err(|e| under("/patch", e))?;
             if let Some(name) = patch["name"].as_str() {
                 c.name = name.into()
             }
@@ -448,7 +458,7 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
             }
             if let Some(tls) = patch["default_tls"].as_bool() {
                 if c.default_tls && !tls {
-                    return Err(denied());
+                    return Err(Denial::TlsDowngrade.at("/patch/default_tls"));
                 }
                 c.default_tls = tls;
             }
@@ -475,7 +485,7 @@ fn remove(c: &mut Collection, cfg: &McpConfig, args: &Value, p: &mut Plan) -> Re
             "remove_variable" => {
                 let key = string(entry, "key");
                 if locked.contains(key) {
-                    return Err(denied());
+                    return Err(Denial::ProtectedVariable.at(&format!("{path}/key")));
                 }
                 if !c.variables.contains_key(key) || !keys.insert(key) {
                     return Err(invalid(&path));
@@ -483,7 +493,7 @@ fn remove(c: &mut Collection, cfg: &McpConfig, args: &Value, p: &mut Plan) -> Re
             }
             "remove_link" => {
                 if !c.links.iter().all(policy::link_ok) {
-                    return Err(denied());
+                    return Err(Denial::ProtectedLink.at(&path));
                 }
                 let index = entry["index"].as_u64().ok_or_else(|| invalid(&path))? as usize;
                 if index >= c.links.len() || !indexes.insert(index) {
@@ -531,7 +541,8 @@ pub(super) fn plan(records: &[Record], cfg: &McpConfig, tool: &str, args: &Value
     let mut p = Plan::default();
     match tool {
         "create_collection" => {
-            let c = create(cfg, &args["collection"], &mut p)?;
+            let c =
+                create(cfg, &args["collection"], &mut p).map_err(|e| under("/collection", e))?;
             p.after.push(c);
         }
         "move_items_between_collections" => {
@@ -546,17 +557,22 @@ pub(super) fn plan(records: &[Record], cfg: &McpConfig, tool: &str, args: &Value
                 .iter()
                 .map(|i| id(i).map(ItemId))
                 .collect::<Result<Vec<_>>>()?;
-            if a.auth != SavedAuthConfig::None
-                || b.auth != SavedAuthConfig::None
-                || b.skip_tls_verify
-                || a.default_tls && !b.default_tls
-            {
-                return Err(denied());
+            if a.auth != SavedAuthConfig::None {
+                return Err(Denial::CollectionAuth.at("/source"));
+            }
+            if b.auth != SavedAuthConfig::None {
+                return Err(Denial::CollectionAuth.at("/destination"));
+            }
+            if b.skip_tls_verify {
+                return Err(Denial::TlsVerificationDisabled.at("/destination"));
+            }
+            if a.default_tls && !b.default_tls {
+                return Err(Denial::TlsDowngrade.at("/destination"));
             }
             let cut = detach(&mut a, &ids, None, "/item_ids")?;
-            for it in &cut {
+            for (index, it) in cut.iter().enumerate() {
                 if !policy::can_copy(it, &a, cfg) || !policy::can_copy(it, &b, cfg) {
-                    return Err(denied());
+                    return Err(Denial::ProtectedItem.at(&format!("/item_ids/{index}")));
                 }
             }
             insert(&mut b, p.parent(args, "")?, cut, position(args), "")?;
@@ -578,7 +594,8 @@ pub(super) fn plan(records: &[Record], cfg: &McpConfig, tool: &str, args: &Value
                     remove(&mut c, cfg, args, &mut p)?
                 } else {
                     for (n, op) in array(args, "operations").iter().enumerate() {
-                        edit(&mut c, cfg, op, &mut p, &format!("/operations/{n}"))?;
+                        let path = format!("/operations/{n}");
+                        edit(&mut c, cfg, op, &mut p, &path).map_err(|e| under(&path, e))?;
                         if matches!(
                             string(op, "op"),
                             "move_items" | "duplicate_item" | "create_folder"

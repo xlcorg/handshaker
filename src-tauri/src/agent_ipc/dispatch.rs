@@ -698,7 +698,7 @@ fn require_request(ctx: &CallCtx<'_>, id: Uuid) -> Result<(Collection, SavedRequ
     if !ctx.snap.allowed_requests.contains(&id) {
         return Err(CallFail::new(
             WireErrorCode::NotAllowed,
-            "Request is not allowed",
+            "This request has no current MCP execution approval. Catalog edits never grant execution. Check list_requests for approved IDs.",
         ));
     }
     find_request(ctx.snap, id)
@@ -709,7 +709,7 @@ fn require_env(ctx: &CallCtx<'_>, id: Uuid) -> Result<Environment, CallFail> {
     if !ctx.snap.allowed_envs.contains(&id) {
         return Err(CallFail::new(
             WireErrorCode::NotAllowed,
-            "Environment is not allowed",
+            "This environment has no current MCP execution approval. Check list_requests for approved environments.",
         ));
     }
     find_env(ctx.deps, id)

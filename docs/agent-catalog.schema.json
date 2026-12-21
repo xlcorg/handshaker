@@ -159,7 +159,7 @@
     },
     "edit_collection": {
       "title": "Edit one collection",
-      "description": "Apply one ordered batch inside one collection. Create folders and move existing items by ID, or change permitted templates and settings. Cannot delete. Use move_items_between_collections for transfers.",
+      "description": "Apply one ordered batch inside one collection. Use add_request to save HTTP or gRPC requests with inherited collection auth by default. Never supply credentials. New requests need separate user approval for MCP execution. Create folders, move items by ID or change permitted templates and settings. Cannot delete. Use move_items_between_collections for transfers.",
       "type": "object",
       "additionalProperties": false,
       "required": ["operation_id", "collection_id", "expected_revision", "operations"],
