@@ -189,7 +189,9 @@ Example decoded error content for a revision conflict.
 }
 ```
 
-Use `/operations/2/parent` for an invalid destination in the third operation. A reused operation ID with changed intent returns `operation_id_reused`. An invalid page cursor returns `stale_cursor`. For `NotAllowed`, stop and report missing access. Do not suggest retrying a denied call or rotating an ID to bypass an uncertain write.
+Use `/operations/2/parent` for an invalid destination in the third operation. A reused operation ID with changed intent returns `operation_id_reused`. An invalid page cursor returns `stale_cursor`. For `NotAllowed`, report the reason, affected field and next action. Do not retry a denied call or rotate an ID to bypass an uncertain write.
+
+Catalog denials distinguish missing access from protected inputs. For example, `protected_key` at `/operations/1/request/headers/0/key` means the first header of the second operation uses a sensitive or redacted name. Omit credential headers and use inherited auth. A `protected_reference` identifies a protected variable dependency. A `tls_verification_disabled` result requires the user to review the collection's certificate settings. Diagnostics omit rejected values and variable names.
 
 | Situation | Response |
 | --- | --- |
@@ -214,7 +216,8 @@ Use the fields exposed in [Collection Overview](../src/features/catalog/overview
 
 - Ordinary collection variables may be created and edited. Preserve literal `{{name}}` references. A protected value can be represented by a missing-input name for the user to fill. The current maps store plain strings. The same rules apply to existing variables and newly created ones. Filter sensitive names, recognizable credential values and dependencies of protected fields, including indirect references. Keep environment writes separate because an environment can affect other collections.
 - Never let an agent supply, retrieve or change private keys, API tokens, client secrets, credential-bearing headers or arbitrary OS environment bindings. The current [auth model](../crates/handshaker-core/src/auth/mod.rs) can read OS environment variables by name. A tool must not allow the agent to choose one. Keep secret assignment and OAuth endpoint changes under user control. No secret values in errors, version metadata or audit events.
-- Allow HTTP `auth_mode` values `inherit` and `off` for permitted templates. Preserve existing protected auth when omitted. New gRPC requests inherit the collection default. Keep certificate verification on. Reject attempts to weaken an existing security policy, including changes through dependent variables, URLs, links, import and moves. A change that would redirect existing credentials to a new destination requires the user to rebind them in the GUI.
+- With `edit_collection`, `add_request` can save requests in a collection that already has authentication configured. HTTP defaults to `auth_mode: "inherit"` and also accepts `"off"`. gRPC inherits by default. New templates may reuse ordinary placeholders such as `{{base_url}}` without reading or changing the values used by authenticated requests. Review the destination before sending manually or granting MCP execution.
+- Keep certificate verification on. Preserve existing protected auth when omitted. Reject attempts to weaken an existing security policy, including changes through dependent variables, URLs, links, import and moves. A change that would redirect an existing authenticated request requires user review in the GUI.
 - Reuse these checks across create, edit, copy, transfer and import. An agent cannot replace protected content simply by changing its representation. Editing arbitrary application data cannot reliably distinguish a pasted secret from an ordinary string. Keep credential fields out of the schema, reject writes to protected fields and avoid storing secrets as ordinary collection variables.
 
 ### Execution grants follow the approved request

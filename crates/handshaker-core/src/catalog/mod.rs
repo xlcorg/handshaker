@@ -19,6 +19,7 @@ use crate::{
     collections::{Collection, CollectionStore, Item},
     mcp::McpConfig,
 };
+use policy::Denial;
 use storage::{Receipt, Record};
 
 type Result<T> = std::result::Result<T, WireError>;
@@ -38,11 +39,13 @@ fn invalid(path: &str) -> WireError {
     err.field_path = Some(path.into());
     err
 }
-fn denied() -> WireError {
-    WireError::new(
-        Code::NotAllowed,
-        "This operation would change or expose protected data.",
-    )
+/// Prefix only relative policy paths. Validation errors already carry their own paths.
+fn under(prefix: &str, mut err: WireError) -> WireError {
+    if err.code == Code::NotAllowed {
+        let suffix = err.field_path.as_deref().unwrap_or_default();
+        err.field_path = Some(format!("{prefix}{suffix}"));
+    }
+    err
 }
 fn missing() -> WireError {
     WireError::new(Code::NotFound, "The selected catalog item does not exist.")
@@ -129,10 +132,7 @@ pub fn execute(
     schema::validate(tool, args)?;
     let deleting = matches!(tool, "delete_collection" | "delete_collection_entries");
     if deleting && !config.allow_deletion {
-        return Err(WireError::new(
-            Code::NotAllowed,
-            "Deletion is disabled in MCP settings.",
-        ));
+        return Err(Denial::DeletionDisabled.at(""));
     }
     let records = store.catalog_snapshot();
     if schema::READS.contains(&tool) {

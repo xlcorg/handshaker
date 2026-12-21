@@ -58,6 +58,15 @@ async fn mcp_round_trip_through_the_live_app() {
             vec![saved, saved_grpc(grpc)],
         ))
         .unwrap();
+    let secured_id = Uuid::from_u128(0x22);
+    let mut secured = collection(secured_id, vec![]);
+    secured.auth = SavedAuthConfig::EnvVar(handshaker_core::auth::EnvVarAuthConfig {
+        env_var: "HANDSHAKER_TEST_PRIVATE".into(),
+        header_name: "authorization".into(),
+        prefix: "Bearer ".into(),
+        environments: vec![],
+    });
+    deps.collections.upsert(secured).unwrap();
     write_config(&dir, false, &[id, grpc], &[env], &[]);
     let app = start(deps, Duration::from_secs(45), MAX_FRAME_BYTES).await;
 
@@ -160,7 +169,7 @@ async fn mcp_round_trip_through_the_live_app() {
 
     let mut cfg = handshaker_core::mcp::load_mcp_config(&dir).unwrap();
     cfg.allowed_request_ids.clear();
-    cfg.allowed_env_ids.clear();
+    cfg.allowed_env_ids.insert(env);
     handshaker_core::mcp::store_mcp_config(&dir, &cfg).unwrap();
     let create = tool(
         "create_collection",
@@ -188,6 +197,45 @@ async fn mcp_round_trip_through_the_live_app() {
         content(client.call_tool(get_new).await.unwrap(), true)["code"],
         "NotAllowed"
     );
+    let read = tool("get_collection", json!({"collection_id":secured_id}));
+    let secured = content(client.call_tool(read).await.unwrap(), false);
+    let add = |url: &str| {
+        tool(
+            "edit_collection",
+            json!({
+                "operation_id":Uuid::new_v4(), "collection_id":secured_id,
+                "expected_revision":secured["revision"],
+                "operations":[{"op":"add_request","parent":null,"ref":"@probe","request":{
+                    "type":"request","protocol":"http","name":"Probe","method":"GET","url_template":url
+                }}]
+            }),
+        )
+    };
+    let rejected = content(
+        client
+            .call_tool(add("https://example.test/?q=private"))
+            .await
+            .unwrap(),
+        true,
+    );
+    assert_eq!(rejected["code"], "NotAllowed");
+    assert_eq!(rejected["reason"], "protected_url");
+    assert_eq!(rejected["field_path"], "/operations/0/request/url_template");
+    assert!(rejected["next_action"].as_str().unwrap().contains("query"));
+    assert!(!rejected.to_string().contains("private"));
+    let added = content(client.call_tool(add(&http.uri())).await.unwrap(), false);
+    assert_eq!(added["status"], "committed");
+    let send_new = tool(
+        "send_request",
+        json!({"request_id":added["refs"]["@probe"],"env":env}),
+    );
+    let denied = content(client.call_tool(send_new).await.unwrap(), true);
+    assert_eq!(denied["code"], "NotAllowed");
+    assert!(denied["message"]
+        .as_str()
+        .unwrap()
+        .contains("request has no current MCP execution approval"));
+    assert_eq!(http.received_requests().await.unwrap().len(), 1);
     let list_new = tool("list_requests", json!({}));
     assert_eq!(
         content(client.call_tool(list_new).await.unwrap(), false)["requests"],

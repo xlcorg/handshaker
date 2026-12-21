@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    collections::{CollectionId, FileCollectionStore},
+    auth::{OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig},
+    collections::{CollectionId, FileCollectionStore, RequestTemplate},
     mcp::{load_mcp_config, store_mcp_config},
 };
 use tempfile::{tempdir, TempDir};
@@ -62,7 +63,191 @@ impl Lab {
             cfg.approvals = Some(storage::execution_keys(&self.store.catalog_snapshot()));
         });
     }
+    fn authenticated(&self) -> Value {
+        let root = self.create("Payments", 1);
+        let mut c = self
+            .store
+            .get(CollectionId(id(&root["collection_id"]).unwrap()))
+            .unwrap();
+        c.auth = SavedAuthConfig::OAuth2ClientCredentials(OAuth2ClientCredentialsConfig {
+            token_url: "https://login.example.test".into(),
+            client_id: "client".into(),
+            client_secret: "{{binding}}".into(),
+            scopes: vec![],
+            header_name: "authorization".into(),
+            prefix: "Bearer ".into(),
+            environments: vec![],
+        });
+        c.variables
+            .insert("binding".into(), "{{private_input}}".into());
+        c.variables
+            .insert("private_input".into(), "synthetic-private".into());
+        c.variables.insert("alias".into(), "{{binding}}".into());
+        c.variables
+            .insert("base_url".into(), "https://example.test".into());
+        self.store.upsert(c).unwrap();
+        self.get(&root)
+    }
 }
+
+#[test]
+fn new_requests_inherit_collection_auth_without_granting_execution() {
+    let lab = Lab::new();
+    let root = lab.authenticated();
+    let existing = id(&root["nodes"][0]["id"]).unwrap();
+    lab.allow(existing);
+    let prior = lab.cfg();
+    let auth = lab.store.list()[0].auth.clone();
+    let result = lab.edit(&root, json!([
+        {"op":"add_request","parent":null,"request":{"type":"request","name":"Default",
+            "protocol":"http","method":"GET","url_template":"{{base_url}}/one"}},
+        {"op":"add_request","parent":null,"request":{"type":"request","name":"Explicit",
+            "protocol":"http","method":"GET","url_template":"{{base_url}}/two","auth_mode":"inherit"}},
+        {"op":"add_request","parent":null,"request":{"type":"request","name":"Public",
+            "protocol":"http","method":"GET","url_template":"https://example.test/public","auth_mode":"off"}},
+        {"op":"add_request","parent":null,"request":{"type":"request","name":"Echo",
+            "protocol":"grpc","address_template":"example.test:443","service":"test.Echo",
+            "method":"Send","body_template":"{}"}}
+    ])).unwrap();
+    assert_eq!(result["counts"]["requests_created"], 4);
+    assert_eq!(lab.cfg().allowed_request_ids, prior.allowed_request_ids);
+    assert_eq!(lab.cfg().approvals, prior.approvals);
+    let saved = &lab.store.list()[0];
+    assert_eq!(saved.auth, auth);
+    let modes: Vec<_> = saved
+        .items
+        .iter()
+        .skip(1)
+        .map(|item| {
+            let Item::Request(req) = item else { panic!() };
+            match &req.template {
+                RequestTemplate::Http(h) => h.auth.clone(),
+                RequestTemplate::Grpc(g) => RequestAuth::from_grpc(&g.auth),
+            }
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            RequestAuth::Inherit,
+            RequestAuth::Inherit,
+            RequestAuth::Override(SavedAuthConfig::None),
+            RequestAuth::Inherit
+        ]
+    );
+    let details = lab.get(&result);
+    assert!(!details.to_string().contains("synthetic-private"));
+    assert_eq!(details["nodes"][1]["template"]["auth_mode"], "inherit");
+    let err = lab
+        .edit(
+            &details,
+            json!([{"op":"set_variable","key":"base_url","value":"https://other.example.test"}]),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, Code::NotAllowed);
+    assert_eq!(err.reason.as_deref(), Some("protected_variable"));
+    let reroute = lab
+        .edit(
+            &details,
+            json!([{
+                "op":"patch_request","item":existing,"protocol":"http",
+                "patch":{"url_template":"https://other.example.test"}
+            }]),
+        )
+        .unwrap_err();
+    assert_eq!(reroute.reason.as_deref(), Some("collection_auth"));
+    assert_eq!(reroute.field_path.as_deref(), Some("/operations/0/patch"));
+}
+
+#[test]
+fn add_request_denials_identify_the_operation_without_disclosing_inputs() {
+    let lab = Lab::new();
+    let root = lab.authenticated();
+    for (fields, reason, path) in [
+        (
+            json!({"url_template":"https://example.test/{{private_input}}"}),
+            "protected_reference",
+            "/operations/1/request/url_template",
+        ),
+        (
+            json!({"body":{"kind":"text","text":"{{alias}}"}}),
+            "protected_reference",
+            "/operations/1/request/body/text",
+        ),
+        (
+            json!({"url_template":"https://example.test/?q=synthetic-private"}),
+            "protected_url",
+            "/operations/1/request/url_template",
+        ),
+        (
+            json!({"headers":[{"key":"Authorization","value":"synthetic-private","enabled":true}]}),
+            "protected_key",
+            "/operations/1/request/headers/0/key",
+        ),
+    ] {
+        let mut request = json!({"type":"request","name":"Probe","protocol":"http","method":"GET","url_template":"https://example.test"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let err = lab
+            .edit(
+                &root,
+                json!([
+                    {"op":"create_folder","ref":"@draft","name":"Draft","parent":null},
+                    {"op":"add_request","request":request,"parent":null}
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, Code::NotAllowed);
+        assert_eq!(err.reason.as_deref(), Some(reason));
+        assert_eq!(err.field_path.as_deref(), Some(path));
+        assert!(err.next_action.is_some());
+        assert!(!json!(err).to_string().contains("synthetic-private"));
+        assert!(!json!(err).to_string().contains("private_input"));
+    }
+    assert_eq!(lab.get(&root), root);
+}
+
+#[test]
+fn inheriting_auth_does_not_bypass_certificate_verification_policy() {
+    let lab = Lab::new();
+    let root = lab.authenticated();
+    let mut c = lab.store.list().remove(0);
+    c.skip_tls_verify = true;
+    lab.store.upsert(c).unwrap();
+    let details = lab.get(&root);
+    let err = lab
+        .edit(
+            &details,
+            json!([{
+                "op":"add_request","parent":null,"request":{"type":"request","name":"Probe",
+                "protocol":"http","method":"GET","url_template":"https://example.test"}
+            }]),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, Code::NotAllowed);
+    assert_eq!(err.reason.as_deref(), Some("tls_verification_disabled"));
+    assert_eq!(err.field_path.as_deref(), Some("/operations/0/request"));
+    assert_eq!(lab.get(&root), details);
+}
+
+#[test]
+fn create_denial_omits_user_supplied_variable_names() {
+    let err = Lab::new()
+        .call(
+            "create_collection",
+            json!({
+                "operation_id":Uuid::new_v4(),
+                "collection":{"name":"Test","items":[], "variables":{"private/name":"[REDACTED]"}}
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("protected_text"));
+    assert_eq!(err.field_path.as_deref(), Some("/collection/variables"));
+    assert!(!json!(err).to_string().contains("private"));
+}
+
 #[test]
 fn organize_one_hundred_without_reading_bodies_or_granting_execution() {
     let lab = Lab::new();

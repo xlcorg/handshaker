@@ -8,6 +8,99 @@ use crate::{
 use regex::Regex;
 use std::sync::LazyLock;
 
+pub(super) enum Denial {
+    ProtectedKey,
+    DynamicHeader,
+    ProtectedUrl,
+    ProtectedText,
+    ProtectedReference,
+    ProtectedVariable,
+    ProtectedField,
+    ProtectedItem,
+    ProtectedLink,
+    CollectionAuth,
+    TlsVerificationDisabled,
+    TlsDowngrade,
+    DeletionDisabled,
+}
+
+impl Denial {
+    pub(super) fn at(self, path: &str) -> WireError {
+        let (reason, message, action) = match self {
+            Self::ProtectedKey => (
+                "protected_key",
+                "This field or row uses a sensitive or redacted key.",
+                "Omit the protected field or row. Configure credentials in Handshaker.",
+            ),
+            Self::DynamicHeader => (
+                "dynamic_header",
+                "Header and metadata names cannot contain variables.",
+                "Use a literal, non-sensitive name.",
+            ),
+            Self::ProtectedUrl => (
+                "protected_url",
+                "The URL or address contains user information, a query, a fragment, a backslash or protected text.",
+                "Use a plain address or template. Put HTTP query parameters in query rows.",
+            ),
+            Self::ProtectedText => (
+                "protected_text",
+                "This field contains a possible credential or redaction marker.",
+                "Omit the protected content. Configure credentials in Handshaker.",
+            ),
+            Self::ProtectedReference => (
+                "protected_reference",
+                "This template references a sensitive or protected variable.",
+                "Use only ordinary variables. Let the request inherit collection auth without referencing credentials.",
+            ),
+            Self::ProtectedVariable => (
+                "protected_variable",
+                "The variable name, value or one of its dependencies is protected.",
+                "Leave the variable unchanged and ask the user to review it in Handshaker.",
+            ),
+            Self::ProtectedField => (
+                "protected_field",
+                "This edit would replace or redirect protected request data.",
+                "Check redacted_fields in get_collection details and leave protected fields and routing unchanged.",
+            ),
+            Self::ProtectedItem => (
+                "protected_item",
+                "The selection contains protected request data or variable references.",
+                "Ask the user to review the selected items in Handshaker.",
+            ),
+            Self::ProtectedLink => (
+                "protected_link",
+                "The link is invalid or the collection contains protected links.",
+                "Review links in Handshaker. Use only HTTP(S) links without credentials, queries or fragments.",
+            ),
+            Self::CollectionAuth => (
+                "collection_auth",
+                "Collection authentication prevents changing existing request routing, duplicating items or transferring them between collections.",
+                "Leave existing routing and auth unchanged. Ask the user to review this change in Handshaker.",
+            ),
+            Self::TlsVerificationDisabled => (
+                "tls_verification_disabled",
+                "The collection skips TLS certificate verification.",
+                "Ask the user to review certificate verification in Handshaker.",
+            ),
+            Self::TlsDowngrade => (
+                "tls_downgrade",
+                "This change would weaken TLS protection.",
+                "Keep TLS enabled and preserve HTTPS URLs.",
+            ),
+            Self::DeletionDisabled => (
+                "deletion_disabled",
+                "Deletion is disabled in MCP settings.",
+                "Ask the user to review Allow deletion in Settings > MCP.",
+            ),
+        };
+        let mut err = WireError::new(Code::NotAllowed, message);
+        err.reason = Some(reason.into());
+        err.field_path = Some(path.into());
+        err.next_action = Some(action.into());
+        err
+    }
+}
+
 static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(crate::vars::VAR_PATTERN).unwrap());
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -63,43 +156,67 @@ pub fn valid_url(url: &str) -> bool {
 }
 pub fn link_check(link: &CollectionLink) -> Result<()> {
     if !link_ok(link) {
-        return Err(denied());
+        return Err(Denial::ProtectedLink.at(""));
     }
     Ok(())
 }
 pub fn check_inputs(v: &Value, extra: &[String]) -> Result<()> {
+    check_fields(v, extra, None)
+}
+
+pub fn check_new_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<()> {
+    let protected = node
+        .to_string()
+        .contains("{{")
+        .then(|| restricted_vars(c, cfg, VarUse::NewRequest));
+    check_fields(node, &cfg.extra_redacted_headers, protected.as_ref())
+}
+
+fn check_fields(v: &Value, extra: &[String], protected: Option<&BTreeSet<String>>) -> Result<()> {
     match v {
         Value::Array(values) => {
-            for val in values {
-                check_inputs(val, extra)?
+            for (index, val) in values.iter().enumerate() {
+                check_fields(val, extra, protected).map_err(|e| under(&format!("/{index}"), e))?;
             }
         }
         Value::Object(map) => {
             if let Some(key) = v.get("key").and_then(Value::as_str) {
                 if sensitive(key) || header_is_sensitive(key.trim(), extra) {
-                    return Err(denied());
+                    return Err(Denial::ProtectedKey.at("/key"));
                 }
             }
             for (key, val) in map {
                 if sensitive(key) {
-                    return Err(denied());
+                    return Err(Denial::ProtectedKey.at(""));
                 }
                 if matches!(key.as_str(), "headers" | "metadata")
                     && val
                         .as_array()
                         .is_some_and(|rows| rows.iter().any(|r| string(r, "key").contains("{{")))
                 {
-                    return Err(denied());
+                    return Err(Denial::DynamicHeader.at(&format!("/{key}")));
                 }
                 if matches!(key.as_str(), "url_template" | "address_template" | "url")
                     && protected_url(val.as_str().unwrap_or_default())
                 {
-                    return Err(denied());
+                    return Err(Denial::ProtectedUrl.at(&format!("/{key}")));
                 }
-                check_inputs(val, extra)?;
+                check_fields(val, extra, protected).map_err(|mut err| {
+                    // Only schema fields and array indices may appear in diagnostics.
+                    if key == "variables" {
+                        err.field_path = None;
+                    }
+                    under(&format!("/{key}"), err)
+                })?;
             }
         }
-        Value::String(s) if unsafe_text(s) => return Err(denied()),
+        Value::String(s) if unsafe_text(s) => return Err(Denial::ProtectedText.at("")),
+        Value::String(s)
+            if protected
+                .is_some_and(|keys| refs(s).any(|key| keys.contains(key) || sensitive(key))) =>
+        {
+            return Err(Denial::ProtectedReference.at(""))
+        }
         _ => {}
     }
     Ok(())
@@ -113,12 +230,6 @@ pub fn has_auth(t: &RequestTemplate) -> bool {
         RequestTemplate::Grpc(g) => g.auth != SavedAuthConfig::None,
     }
 }
-pub fn inherits(t: &RequestTemplate) -> bool {
-    match t {
-        RequestTemplate::Http(h) => h.auth == RequestAuth::Inherit,
-        RequestTemplate::Grpc(g) => g.auth == SavedAuthConfig::None,
-    }
-}
 pub fn secure(t: &RequestTemplate, default_tls: bool) -> bool {
     match t {
         RequestTemplate::Http(h) => h.url_template.to_ascii_lowercase().starts_with("https://"),
@@ -126,9 +237,20 @@ pub fn secure(t: &RequestTemplate, default_tls: bool) -> bool {
     }
 }
 
-/// All dynamic authentication dependencies stay private, including indirect ones.
-/// Bindings referenced by protected fields cannot be reassigned in another batch.
+#[derive(PartialEq)]
+enum VarUse {
+    NewRequest,
+    ExistingData,
+}
+
 pub fn protected_vars(c: &Collection, config: &McpConfig) -> BTreeSet<String> {
+    restricted_vars(c, config, VarUse::ExistingData)
+}
+
+/// A new template can reuse an ordinary placeholder like {{base_url}}. Once an
+/// authenticated request depends on it, its value stays hidden and locked.
+/// Credential dependencies and redacted fields remain private in both cases.
+fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     let mut protect = |v: &Value| keys.extend(refs(&v.to_string()).map(str::to_owned));
     protect(&json!(c.auth));
@@ -142,7 +264,7 @@ pub fn protected_vars(c: &Collection, config: &McpConfig) -> BTreeSet<String> {
                 }
             }
             if has_auth(&req.template)
-                || c.auth != SavedAuthConfig::None
+                || usage == VarUse::ExistingData && c.auth != SavedAuthConfig::None
                 || !visible(req, &config.extra_redacted_headers)
             {
                 protect(&v);
@@ -168,6 +290,24 @@ pub fn protected_vars(c: &Collection, config: &McpConfig) -> BTreeSet<String> {
             }
         }
     }
+    // A placeholder that expands to a private dependency is private too.
+    // Follow only the reverse edges here so unrelated inputs stay reusable.
+    if usage == VarUse::NewRequest && !keys.is_empty() {
+        let mut aliases = BTreeMap::<_, Vec<_>>::new();
+        for (name, value) in &c.variables {
+            for input in refs(value) {
+                aliases.entry(input).or_default().push(name.as_str());
+            }
+        }
+        let mut pending = keys.iter().cloned().collect::<Vec<_>>();
+        while let Some(key) = pending.pop() {
+            for alias in aliases.remove(key.as_str()).unwrap_or_default() {
+                if keys.insert(alias.to_owned()) {
+                    pending.push(alias.to_owned());
+                }
+            }
+        }
+    }
     keys
 }
 pub fn check_refs(input: &Value, c: &Collection, cfg: &McpConfig) -> Result<()> {
@@ -175,7 +315,7 @@ pub fn check_refs(input: &Value, c: &Collection, cfg: &McpConfig) -> Result<()> 
     if text.contains("{{") {
         let protected = protected_vars(c, cfg);
         if refs(&text).any(|key| protected.contains(key) || sensitive(key)) {
-            return Err(denied());
+            return Err(Denial::ProtectedReference.at(""));
         }
     }
     Ok(())
@@ -187,7 +327,7 @@ pub fn validate_var(key: &str, value: &str, protected: &BTreeSet<String>) -> Res
         || unsafe_text(value)
         || value.contains("://") && protected_url(value)
     {
-        return Err(denied());
+        return Err(Denial::ProtectedVariable.at(""));
     }
     Ok(())
 }
