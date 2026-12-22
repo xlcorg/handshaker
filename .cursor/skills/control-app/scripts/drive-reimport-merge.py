@@ -185,12 +185,12 @@ def main() -> None:
         dt.export_via(export_path, lambda: dt.open_actions("export"))
         shot("reimport-exported")
 
-        before = dt.load_data(dt.data_dir() / "collections" / f"{dt.CID}.json")
+        before = dt.load_collection(dt.data_dir() / "collections" / f"{dt.CID}.json")
         before_ids = dt._request_ids(before)
         open_row_menu(dt.POST)
         dt.click('xpath=//*[@role="menuitem"][normalize-space()="Duplicate"]')
         time.sleep(0.4)
-        after_add = dt.load_data(dt.data_dir() / "collections" / f"{dt.CID}.json")
+        after_add = dt.load_collection(dt.data_dir() / "collections" / f"{dt.CID}.json")
         extra = dt._request_ids(after_add) - before_ids
         if len(extra) != 1:
             raise dt.DriveError(f"expected one new local request, got {sorted(extra)}")
@@ -215,7 +215,7 @@ def main() -> None:
         dt.expand_tree()
         time.sleep(0.4)
         shot("reimport-after")
-        merged = dt.load_data(dt.data_dir() / "collections" / f"{dt.CID}.json")
+        merged = dt.load_collection(dt.data_dir() / "collections" / f"{dt.CID}.json")
         assert_merged(merged, local_id)
         sidebar = dt.evaljs(
             f"""
