@@ -159,7 +159,7 @@ impl Version {
                 || live.iter().any(|r| {
                     snapshot
                         .get(&r.collection.id.0)
-                        .map_or(true, |object| object.checksum != digest(&normalized(r)))
+                        .is_none_or(|object| object.checksum != digest(&normalized(r)))
                 })
         })
     }

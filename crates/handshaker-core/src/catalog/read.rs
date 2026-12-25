@@ -67,7 +67,7 @@ pub(super) fn page(
     let details = string(args, "view") == "details";
     let mut visible = records
         .iter()
-        .filter(|r| selected.map_or(true, |id| id == r.collection.id.0))
+        .filter(|r| selected.is_none_or(|id| id == r.collection.id.0))
         .collect::<Vec<_>>();
     visible.sort_by_key(|r| r.collection.id.0);
     if selected.is_some() && visible.is_empty() {

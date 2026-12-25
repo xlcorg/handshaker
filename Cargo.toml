@@ -9,7 +9,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 license = "MIT"
 authors = ["Handshaker Authors"]
 
@@ -64,7 +64,9 @@ infer = "0.19"
 # Tauri runtime + bindings generator
 tauri = { version = "2.11", features = [] }
 tauri-build = { version = "2", features = [] }
-tauri-plugin-updater = "2"
+# Releases use raw NSIS installers and macOS .app.tar.gz bundles.
+# The optional legacy ZIP installer path pulls in a second, older zip crate.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-process = "2"
 # macOS traffic-light centering (set_traffic_lights_inset) — repositions native
 # window controls and re-applies on resize/fullscreen-exit. macOS-only at the call site.
