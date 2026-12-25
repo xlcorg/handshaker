@@ -159,7 +159,7 @@ pub(crate) fn reindent_json_lexemes(text: &str) -> Option<String> {
 
 fn newline(out: &mut String, depth: usize) {
     out.push('\n');
-    out.extend(std::iter::repeat("  ").take(depth));
+    out.extend(std::iter::repeat_n("  ", depth));
 }
 
 /// Index one past the closing quote of the string opening at `start`. Validated JSON

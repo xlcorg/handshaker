@@ -1,7 +1,7 @@
 use std::{fs, io::Write};
 
 use serde_json::json;
-use zip::{write::SimpleFileOptions, ZipWriter};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 use super::*;
 use crate::{
@@ -41,6 +41,7 @@ fn postman_dump_imports_nested_collections_environments_and_globals_without_extr
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dump.zip");
     let mut zip = ZipWriter::new(File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, doc) in [
         ("export/archive.json", json!({"collection":["one"]})),
         ("export/collection/one.json", collection()),
@@ -56,7 +57,7 @@ fn postman_dump_imports_nested_collections_environments_and_globals_without_extr
             json!({"values":[{"key":"api","value":"{{host}}/v1"}]}),
         ),
     ] {
-        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.start_file(name, options).unwrap();
         zip.write_all(doc.to_string().as_bytes()).unwrap();
     }
     drop(zip.finish().unwrap());
@@ -386,6 +387,7 @@ fn native_git_zip_assembles_http_grpc_and_variables_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace.zip");
     let mut zip = ZipWriter::new(File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (path, text) in [
         (
             "collections/Store/.resources/definition.yaml",
@@ -429,8 +431,7 @@ settings:
         ),
         ("unrelated.json", "not JSON"),
     ] {
-        zip.start_file(format!("postman/{path}"), SimpleFileOptions::default())
-            .unwrap();
+        zip.start_file(format!("postman/{path}"), options).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
     drop(zip.finish().unwrap());

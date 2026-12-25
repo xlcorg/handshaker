@@ -31,7 +31,7 @@ For custom API key headers and query parameters, Handshaker may create a collect
 
 ## Prerequisites
 
-- Rust **stable** ≥ 1.80 (workspace pins via `rust-toolchain.toml`).
+- Rust **stable** ≥ 1.89 (`rust-toolchain.toml` selects stable).
 - Node 20 (see `.nvmrc`).
 - **pnpm** 9+ (`corepack enable && corepack prepare pnpm@9 --activate`).
 - macOS or Windows host. Linux is untested in MVP.
