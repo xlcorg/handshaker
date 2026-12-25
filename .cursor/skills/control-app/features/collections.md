@@ -12,7 +12,8 @@ placeholder `Empty collection` is visible under the field.
 - New collection, new gRPC request, and new HTTP request from the `+` menu (`aria-label="new-item"`, then `new-collection`, `new-request`, or `new-http-request`).
 - Open a collection overview (`aria-label="open-collection"`) with tabs Overview, Authorization, Variables, and `aria-label="close-overview"`.
 - Collapse / expand all, sort (`aria-label="sort-collections"`), pin. The pin button is `aria-label="pin-collection"` while unpinned and `aria-label="unpin-collection"` while pinned.
-- Export and import of one JSON format, `handshaker-export`. Sidebar `aria-label="collection actions"`, the collection row menu, and Settings → Import / Export. `scripts/drive-transfer.py` drives all of those paths.
+- Export and import of one JSON format, `handshaker-export`. Sidebar `aria-label="collection actions"`, the collection row menu, and Settings → Import / Export. `scripts/drive-transfer.py` drives all of those paths. The same `collection actions` menu also opens [Version history](version-history.md).
+- Delete a collection from the row `More options` menu. The confirm title is `Delete collection?` and the body is `To undo this deletion, switch all collections to an earlier version from Version history.`
 - Command palette. Ctrl+K and Ctrl+P (`paletteChords` in `src/features/catalog/paletteHotkey.ts`, physical `code` `KeyK` or `KeyP`). The dialog's screen-reader title is `Command palette`. The search placeholder is `Search collections and requests…`. Choosing a collection calls `onOpenCollection`, which opens the overview and reveals that row in the sidebar.
 - Save destination from the host. The unbound Save dialog (`Save request`) pre-selects a collection with `defaultPickTarget` (`src/features/catalog/savePicker.ts`): the collection name's tokens are a prefix of the address host, env words such as `local` and `staging` dropped. The selected row is `[aria-label="save-destination"] [role="treeitem"][aria-selected="true"]`. `Recommended location` is a different chip: `suggestSaveTarget` names a folder after the service (`test.Echo` → folder `Echo`) and its button is `Add`.
 
@@ -73,7 +74,7 @@ follow. Postman, Insomnia, OpenAPI, HAR, and cURL are not import paths.
 
 | Entry | What the file contains |
 | --- | --- |
-| Sidebar `aria-label="collection actions"`, then `aria-label="export"` | Every collection and every environment. Default name `handshaker-export.json`. |
+| Sidebar `aria-label="collection actions"`, then `aria-label="export"` | Every collection and every environment. Default name `handshaker-export.json`. The same menu also lists `Version history`. |
 | Collection row `aria-label="More options"`, then menuitem `Export` | That collection. `environments` is `[]`. Default name is the collection name plus `.json`. The More options button is `opacity-0` until hover. WebDriver can still click it. The collection row's button is the following sibling of `div[data-node-id="<id>"]`. |
 | Settings rail button `Import / Export`, then `Export` | Same bytes as the sidebar all-export. |
 | Sidebar `aria-label="import"` | Opens the file, then `Import collections?`. |
@@ -154,9 +155,14 @@ match and that folder chip are independent.
 
 ## Gotchas
 
-- Any load whose collection list is empty writes `My Collection`
-  (`useCatalogTree` reload). A successful create on that profile is a second
-  file. A seeded non-empty profile does not get another `My Collection`.
+- A fresh profile whose catalog history has not started seeds `My Collection`
+  (`useCatalogTree` initial load, `catalog_initialize`). A successful create
+  on that profile is a second file. After that seed, deleting the last
+  collection leaves the sidebar empty across reload. Restore it from
+  [Version history](version-history.md).
+- After a catalog commit, a collection file may include `catalog_stamps`
+  (`crates/handshaker-core/src/catalog/storage.rs`). Export bundles omit that
+  field. `drive-transfer.py` ignores it when comparing imported files.
 - The new row is focused in `[aria-label="rename-input"]`. Blur with the same
   text cancels edit mode and keeps the name. Blur with different text renames
   it. Read the input before clicking anywhere else.

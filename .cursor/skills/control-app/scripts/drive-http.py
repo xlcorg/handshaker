@@ -908,6 +908,7 @@ def main() -> None:
 
     click('xpath=//div[@data-node-id][.//span[normalize-space()="Echo probe"]]')
     time.sleep(0.4)
+    maybe_discard()
     open_request_auth()
     reopened = page_text()
     if "This request sends no auth." not in reopened:
@@ -933,6 +934,7 @@ def main() -> None:
 
     click('xpath=//div[@data-node-id][.//span[normalize-space()="Echo probe"]]')
     time.sleep(0.4)
+    maybe_discard()
     open_request_auth()
     click('[aria-label="Inherit from collection"]')
     wait_request_auth("Echo probe", lambda auth: auth.get("kind") == "none")
@@ -1078,6 +1080,7 @@ def main() -> None:
     assert_no_new_requests(before, "history reopen")
     click('xpath=//div[@data-node-id][.//span[normalize-space()="Echo probe"]]')
     time.sleep(0.4)
+    maybe_discard()
     assert_no_new_requests(before, "sidebar reopen")
     shot("http-reopen")
     print("pass history and sidebar reopen", flush=True)
