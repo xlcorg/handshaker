@@ -507,6 +507,20 @@ fn unrelated_environment_credentials_do_not_lock_the_catalog() {
     assert_eq!(lab.get(&root)["variables"]["region"], "east");
 }
 
+fn set_trace_header(c: &mut Collection, template: &str) {
+    let Item::Request(req) = &mut c.items[0] else {
+        panic!()
+    };
+    let RequestTemplate::Http(http) = &mut req.template else {
+        panic!()
+    };
+    http.headers = vec![crate::collections::MetadataRow {
+        key: "X-Trace".into(),
+        value: template.into(),
+        enabled: true,
+    }];
+}
+
 #[test]
 fn ordinary_headers_and_links_still_protect_sensitive_environment_dependencies() {
     for (field, template) in [
@@ -537,17 +551,7 @@ fn ordinary_headers_and_links_still_protect_sensitive_environment_dependencies()
                 url: format!("https://example.test/{template}"),
             });
         } else {
-            let Item::Request(req) = &mut c.items[0] else {
-                panic!()
-            };
-            let RequestTemplate::Http(http) = &mut req.template else {
-                panic!()
-            };
-            http.headers.push(crate::collections::MetadataRow {
-                key: "X-Trace".into(),
-                value: template.into(),
-                enabled: true,
-            });
+            set_trace_header(&mut c, template);
         }
         lab.store.upsert(c).unwrap();
         let details = lab.get(&root);
@@ -577,17 +581,7 @@ fn a_trailing_brace_in_a_password_needs_a_continuation_to_form_a_reference() {
         c.variables.insert("region".into(), "north".into());
         c.variables
             .insert("leaf".into(), "synthetic-private".into());
-        let Item::Request(req) = &mut c.items[0] else {
-            panic!()
-        };
-        let RequestTemplate::Http(http) = &mut req.template else {
-            panic!()
-        };
-        http.headers = vec![crate::collections::MetadataRow {
-            key: "X-Trace".into(),
-            value: template.into(),
-            enabled: true,
-        }];
+        set_trace_header(&mut c, template);
         lab.store.upsert(c).unwrap();
         let details = lab.get(&root);
         if computed {
@@ -595,6 +589,77 @@ fn a_trailing_brace_in_a_password_needs_a_continuation_to_form_a_reference() {
         } else {
             assert_eq!(details["variables"]["region"], "north");
         }
+    }
+}
+
+#[test]
+fn a_computed_credential_can_complete_a_second_reference_in_an_ordinary_header() {
+    use crate::vars::{resolve_string, VariableSet};
+
+    let computed = "{{{{pick}}}}{leaf}}";
+    for (template, local, env) in [
+        (computed, vec![("password", "abc{")], vec![]),
+        (
+            computed,
+            vec![
+                ("pick", "bridge"),
+                ("bridge", "{{password}}"),
+                ("password", "abc{"),
+            ],
+            vec![],
+        ),
+        (computed, vec![], vec![("password", "abc{")]),
+        (
+            computed,
+            vec![("password", "{{part}}"), ("part", "abc{")],
+            vec![],
+        ),
+        (
+            "{{source}}",
+            vec![("password", "abc{"), ("source", computed)],
+            vec![],
+        ),
+        (
+            "{{source}}{leaf}}",
+            vec![("password", "abc{")],
+            vec![("source", "{{{{pick}}}}")],
+        ),
+    ] {
+        let lab = if env.is_empty() {
+            Lab::new()
+        } else {
+            Lab::with_env(&env)
+        };
+        let root = lab.create("Dependent", 1);
+        let mut c = lab.store.list().remove(0);
+        c.variables.insert("pick".into(), "password".into());
+        c.variables
+            .insert("leaf".into(), "synthetic-private".into());
+        c.variables
+            .extend(local.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())));
+        set_trace_header(&mut c, template);
+        let vars = VariableSet {
+            env: &env
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            collection: &c.variables.clone().into_iter().collect(),
+        };
+        assert_eq!(
+            resolve_string(template, &vars).unwrap(),
+            "abcsynthetic-private"
+        );
+        lab.store.upsert(c).unwrap();
+        let details = lab.get(&root);
+        assert!(details["variables"]["leaf"].is_null());
+        assert!(!details.to_string().contains("synthetic-private"));
+        let err = lab
+            .edit(
+                &details,
+                json!([{"op":"set_variable","key":"leaf","value":"new"}]),
+            )
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("protected_variable"));
     }
 }
 

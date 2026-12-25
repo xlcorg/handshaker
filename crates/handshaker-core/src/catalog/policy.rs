@@ -388,27 +388,30 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
             protected.names.insert(k.clone());
         }
     }
-    // Start at the collection, never at every credential in the profile.
-    // A public header or link can reach a sensitive name through aliases.
-    // Revisit a key when either its protection or its suffix context changes.
-    let mut pending = protected
-        .names
+    // Keep the original roots separate from the dependencies discovered below.
+    let credential_roots = std::mem::take(&mut protected.names);
+    let mut pending = credential_roots
         .union(&ordinary.names)
         .map(|name| {
             (
                 name.clone(),
-                protected.names.contains(name),
+                credential_roots.contains(name),
                 protected.followed.contains(name) || ordinary.followed.contains(name),
             )
         })
         .collect::<Vec<_>>();
-    // A computed name in an ordinary field can select any environment
-    // credential. Only follow those possible roots if such a field is reached.
-    let mut possible_credentials = config
+    // A computed lookup can select a local or environment credential in the
+    // middle of a template. Revisit both with a possible suffix, but only
+    // when an ordinary field actually reaches a computed lookup.
+    let environment_credentials = config
         .env_inputs
         .keys()
         .copied()
-        .filter(|key| sensitive(key))
+        .filter(|key| sensitive(key));
+    let mut possible_credentials = credential_roots
+        .iter()
+        .map(String::as_str)
+        .chain(environment_credentials)
         .map(|key| (key.to_owned(), true, true));
     if ordinary.computed {
         pending.extend(&mut possible_credentials);
