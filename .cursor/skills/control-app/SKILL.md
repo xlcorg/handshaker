@@ -3,11 +3,12 @@ name: control-app
 description: >-
   Drive the Handshaker desktop gRPC client (Tauri window, Linux WebKitGTK
   via tauri-driver). Use when checking that the real window starts, or when
-  verifying collections, collection export and import, a unary call,
-  environments, a streaming RPC, settings, the Ctrl+Tab recent switcher,
-  call history, an HTTP request and its auth (inherit, an override, or
-  explicit none), a saved-method change, the command palette, or OAuth
-  Get token against the running app. Also drives the handshaker-mcp stdio
+  verifying collections, collection export and import (Handshaker or
+  Postman), catalog version history, a unary call, environments, a
+  streaming RPC, settings, the Ctrl+Tab recent switcher, call history,
+  an HTTP request and its auth (inherit, an override, Basic, or explicit
+  none), a saved-method change, the command palette, or OAuth Get token
+  against the running app. Also drives the handshaker-mcp stdio
   server (tools/list, allowlisted send, redaction, live reload) without
   opening the window. Verify connection, activity and History attribution in the live window with drive-agent.py.
 ---
@@ -98,7 +99,9 @@ is `tauri://localhost`, `#splash` is gone, and
 `[aria-label="collection-filter"]` is in the DOM. A fresh data directory also
 seeds a collection named `My Collection`
 (`src/features/catalog/useCatalogTree.ts`) and the main pane reads
-`No active request — pick a method in the sidebar.`
+`No active request — pick a method in the sidebar.` After that seed, deleting
+the last collection leaves the catalog empty; see
+[Version history](features/version-history.md).
 
 The latest run is symlinked from `/tmp/handshaker-verify/current`. Point
 `HANDSHAKER_VERIFY_RUN` at a run directory to target an older one.
@@ -156,7 +159,8 @@ file whose `data.name` is `New collection`. The id comes from the row's
 
 Collection export and import, including a send from the imported collection,
 has a separate script. It launches its own window and updates the current
-run link. See [Collections](features/collections.md) for the file format and merge steps.
+run link. See [Collections](features/collections.md) for the Handshaker
+bundle, Postman import, and merge steps.
 
 ```sh
 python3 .cursor/skills/control-app/scripts/drive-transfer.py

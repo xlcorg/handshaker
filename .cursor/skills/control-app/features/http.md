@@ -25,9 +25,9 @@ drive is `scripts/drive-http.py` against `scripts/http-echo.py`.
 
 ## Auth types the app actually has
 
-The HTTP Auth tab is the mode selector. Inherit is the default for a new request and for a saved request whose file `auth` key is missing or `{ "kind": "none" }`. The toggles, in order, are `Inherit from collection`, `None`, `Bearer`, `API key`, and `OAuth2`. The draft and the IPC value use a different spelling: `{ kind: "inherit" }`, or `{ kind: "override", config }` where `config` is a `SavedAuthConfig`. The collection file keeps the spellings in the table below.
+The HTTP Auth tab is the mode selector. Inherit is the default for a new request and for a saved request whose file `auth` key is missing or `{ "kind": "none" }`. The toggles, in order, are `Inherit from collection`, `None`, `Bearer`, `Basic`, `API key`, and `OAuth2`. The draft and the IPC value use a different spelling: `{ kind: "inherit" }`, or `{ kind: "override", config }` where `config` is a `SavedAuthConfig`. The collection file keeps the spellings in the table below.
 
-While the draft is inherit, the tab shows one line and does not mount the scheme fields. `None`, `Bearer`, `API key`, and `OAuth2` mount `AuthSchemeFields`, the same fields the collection Authorization tab shows inside `SavedAuthEditor`. `None` uses that component only to show `This request sends no auth.`
+While the draft is inherit, the tab shows one line and does not mount the scheme fields. `None`, `Bearer`, `Basic`, `API key`, and `OAuth2` mount `AuthSchemeFields`, the same fields the collection Authorization tab shows inside `SavedAuthEditor`. `None` uses that component only to show `This request sends no auth.`
 
 - No collection: `This request is not in a collection, so inherit sends no auth.`
 - Collection auth None: `{name} has no auth.`
@@ -42,10 +42,11 @@ Collection auth is still the overview Authorization tab (`SavedAuthEditor`), per
 | `Inherit from collection` | `{ "kind": "none" }` | The collection scheme. No auth header when the request is not in a collection, or the collection auth is None. |
 | `None` | `{ "kind": "off" }` | No collection credential. A user header of the same name stays. |
 | `Bearer` | `env_var` | Header `authorization: Bearer <secret>`. The field (placeholder `BEARER_TOKEN_VAR`) is the **OS environment variable name**, not a `{{var}}`. Default header name `authorization`, prefix `Bearer ` (trailing space). |
-| `API key` | `env_var` | Header `{header}: {prefix}{secret}`. Empty header name becomes `x-api-key`. The value field (placeholder `API_KEY_VAR`) is the OS variable name. The prefix can be empty. There is no query-string API key. |
+| `Basic` | `basic` | Header `authorization: Basic <base64(user:pass)>`. Username (`aria-label="Username"`) and password (`aria-label="Password"`) are `{{var}}` templates resolved at send. Literal passwords are stored in plain text. |
+| `API key` | `env_var` | Header `{header}: {prefix}{secret}`. Empty header name becomes `x-api-key`. The value field (placeholder `API_KEY_VAR`) is the OS variable name. The prefix can be empty. There is no query-string API key auth mode. A Postman query API key imports as a Params row. |
 | `OAuth2` | `oauth2_client_credentials` | The only grant. POST `token_url` as `application/x-www-form-urlencoded` with `grant_type=client_credentials`, `client_id`, `client_secret` and an optional `scope`. An empty scope is omitted. The next request sends `authorization: Bearer <access_token>`. Token URL, client id, client secret, and scope are `{{var}}` templates. The OAuth header name and prefix are not substituted. |
 
-Not implemented, so they are not checks: HTTP Basic, API key in the query string, authorization-code, PKCE, digest, SigV4.
+Not implemented, so they are not checks: API key as an auth-scheme query parameter, authorization-code, PKCE, digest, SigV4.
 
 Collection auth applies only after the request is saved (`setDraftOrigin` stamps `collectionId`). An unsaved draft has `collectionId: null`, so inherit sends no auth. Export and import keep `{ "kind": "off" }` and an API key override as those objects. They do not rewrite them to inherit.
 
@@ -63,6 +64,7 @@ Substituted:
 - query keys and query values
 - header **values** (reqwest lowercases the name on the wire: `X-Env` arrives as `x-env`)
 - JSON, text, and form bodies
+- Basic username and password
 - OAuth2 token URL, client id, client secret, and scopes
 
 Not substituted:
@@ -154,7 +156,7 @@ should add a request to the log.
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//div[@data-node-id][.//span[normalize-space()=\"Echo probe\"]]"
 ```
 
-Collection auth, after the request is saved under `My Collection`. Open the overview, then the Authorization tab, then the toggle. Bearer and API key fields are placeholders, not aria-labels. OAuth2 fields are `aria-label="Token URL"`, `Client ID`, `Client secret`, and `Scope`.
+Collection auth, after the request is saved under `My Collection`. Open the overview, then the Authorization tab, then the toggle. Bearer and API key fields are placeholders, not aria-labels. Basic fields are `aria-label="Username"` and `aria-label="Password"`. OAuth2 fields are `aria-label="Token URL"`, `Client ID`, `Client secret`, and `Scope`.
 
 ```sh
 .cursor/skills/control-app/scripts/hsdrv.py click "xpath=//div[@data-node-id][.//span[normalize-space()=\"My Collection\"]]//button[@aria-label=\"open-collection\"]"
@@ -196,6 +198,7 @@ Saved HTTP items in the collection JSON are flattened (`protocol`, `method`,
 - The method control is a menu, not a `<select>`. Setting a select value does nothing. Click `[aria-label='HTTP method']`, then the `menuitemradio` whose text is the method.
 - `document` model `setValue` on the Monaco editor does not notify the draft. `execCommand("insertText")` after focusing `textarea.inputarea` does. The view-lines node can still be empty in that same turn; poll it. Two `inputarea` nodes can exist once a response is showing. The request editor is the first. `hsdrv.py eval` JSON-decodes a returned string that is itself JSON, so wrap a Monaco readout as `JSON.stringify({shown})`.
 - A dirty unsaved HTTP draft opens `Discard unsaved request?` before another request replaces it. `Cancel` stays on the draft. Buttons are `Cancel`, `Save…`, and `Discard`.
+- Importing a bundle that changes the open saved request detaches that editor (`reconcileDraft` in `src/features/catalog/catalogSync.ts`). The pane becomes an unbound dirty draft. Clicking the saved sidebar row then opens `Discard unsaved request?`. `drive-http.py` clicks `Discard` and continues.
 - The toolbar Save is `aria-label="Save"`. The dialog confirm is the `Save` button inside the footer (`sm:justify-end`), and clicking the first `Save` in the DOM hits the toolbar behind the dialog.
 - An empty environment variable turns `{{baseUrl}}/echo` into `/echo`, and Send reports `Invalid URL: start it with http:// or https://`. The resolved preview is drawn next to the template, so `innerText` looks like a doubled path.
 - 4xx is a response value. Connection refused is the client error view titled `Service unavailable`.
