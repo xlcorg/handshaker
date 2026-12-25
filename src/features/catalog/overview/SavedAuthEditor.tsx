@@ -1,7 +1,7 @@
 import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import { Key } from "lucide-react";
 import { ToggleGroup } from "@/components/ui/toggle-group";
-import type { ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { configToForm, formToConfig, type AuthForm } from "./authConfigMap";
 import type { VarCandidate } from "@/features/vars/candidates";
 import type { ResolveKey } from "@/features/workflow/resolveKey";
@@ -20,20 +20,21 @@ export interface SavedAuthEditorProps {
    */
   seedKey?: string;
   /**
-   * Resolves a `{{var}}` template for the OAuth2 fields' inline highlighting — the same
+   * Resolves a `{{var}}` template for inline highlighting — the same
    * env + collection-vars context the sibling Links/Variables blocks use, so the verdict
-   * is honest to what Send resolves. Omit to render the OAuth2 fields as plain inputs.
+   * is honest to what Send resolves. Passwords never use the inline preview.
    */
   resolver?: (t: string) => Promise<ResolutionReportIpc>;
   /** Extra resolve inputs (active env, unsaved collection vars, env revision); change ⇒ re-resolve. */
   resolveKey?: ResolveKey;
-  /** Variable candidates for `{{`-autocomplete inside the OAuth2 fields. */
+  /** Variable candidates for `{{`-autocomplete in the template fields. */
   variables?: VarCandidate[];
 }
 
 const KIND_OPTIONS = [
   { value: "none", label: m.kinds.none },
   { value: "bearer", label: m.kinds.bearer },
+  { value: "basic", label: m.kinds.basic },
   { value: "apikey", label: m.kinds.apikey },
   { value: "oauth2", label: m.kinds.oauth2 },
 ];
@@ -59,6 +60,7 @@ export function SavedAuthEditor({
   return (
     <div className="grid gap-4">
       <ToggleGroup
+        className="h-auto flex-wrap"
         value={form.kind}
         onValueChange={(v) => patch({ kind: v as AuthForm["kind"] })}
         options={KIND_OPTIONS}

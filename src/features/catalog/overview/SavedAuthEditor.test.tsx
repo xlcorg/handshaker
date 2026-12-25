@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import type { SavedAuthConfigIpc } from "@/ipc/bindings";
 import { resolveKey } from "@/features/workflow/resolveKey";
 import { messages } from "@/lib/messages";
 import { SavedAuthEditor } from "./SavedAuthEditor";
@@ -17,7 +16,7 @@ vi.mock("@/ipc/client", () => ({
   },
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mockResolvedValue(undefined) }));
-import { ipc } from "@/ipc/client";
+import { ipc, type SavedAuthConfigIpc } from "@/ipc/client";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 const k = resolveKey({ collectionId: "k", envName: null, envRevision: 0 });
@@ -50,6 +49,39 @@ describe("SavedAuthEditor", () => {
   it("shows the 'no auth' copy for a none config", async () => {
     await renderEditor(<SavedAuthEditor value={{ kind: "none" }} onChange={() => {}} />);
     expect(screen.getByText(m.none)).toBeInTheDocument();
+  });
+
+  it("edits Basic variables without previewing a password or exposing completion values", async () => {
+    const config: SavedAuthConfigIpc = {
+      kind: "basic", username: "{{user}}", password: "prefix-{{secret}}", environments: ["prod"],
+    };
+    const onChange = vi.fn();
+    const resolver = vi.fn(async () => ({
+      resolved: "preview", unresolved_vars: [], cycle_chain: null, dynamic_vars: [],
+    }));
+    await renderEditor(
+      <SavedAuthEditor
+        value={config}
+        onChange={onChange}
+        resolver={resolver}
+        resolveKey={k}
+        variables={[{ name: "secret", value: "private-value", origin: "env" }]}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: m.kinds.basic })).toHaveAttribute("aria-checked", "true");
+    const password = screen.getByLabelText(m.password);
+    expect(password).toHaveAttribute("type", "password");
+    expect(password).toHaveValue(config.password);
+    await waitFor(() => expect(resolver).toHaveBeenCalledWith("{{user}}"));
+    expect(resolver).not.toHaveBeenCalledWith(config.password);
+    expect(resolver).not.toHaveBeenCalledWith("{{secret}}");
+    expect(document.body).not.toHaveTextContent("prefix-");
+    fireEvent.change(password, { target: { value: "another-{{sec" } });
+    expect(screen.getByRole("option")).toHaveTextContent("secret");
+    expect(document.body).not.toHaveTextContent("private-value");
+    expect(document.body).not.toHaveTextContent("another-");
+    fireEvent.keyDown(password, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith({ ...config, password: "another-{{secret}}" });
   });
 
   it("selecting Bearer emits an env_var config with authorization/'Bearer '", async () => {

@@ -43,6 +43,12 @@ pub(crate) async fn prepare(
     body_override: Option<&BodyOverride>,
     query_override: Option<&[QueryRow]>,
 ) -> Result<Prepared, CoreError> {
+    if template.import_review.is_some() {
+        return Err(CoreError::InvalidTarget(
+            "Review the imported HTTP request before sending it.".into(),
+        ));
+    }
+
     // Kind check before any `{{var}}` is read, so a bad override is not a resolve failure
     // and a replaced field's `{{missing}}` is not diagnosed.
     let literal_body = body_override
@@ -199,6 +205,7 @@ mod tests {
             headers: vec![],
             body: HttpBody::None,
             auth: RequestAuth::Inherit,
+            import_review: None,
         }
     }
 

@@ -1,6 +1,6 @@
 import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import { ToggleGroup } from "@/components/ui/toggle-group";
-import type { RequestAuthIpc, ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { RequestAuthIpc, ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { AuthSchemeFields } from "@/features/catalog/overview/AuthSchemeFields";
 import { configToForm, formToConfig, type AuthForm } from "@/features/catalog/overview/authConfigMap";
 import type { VarCandidate } from "@/features/vars/candidates";
@@ -14,6 +14,7 @@ const MODES = [
   { value: "inherit", label: copy.inherit },
   { value: "none", label: kinds.none },
   { value: "bearer", label: kinds.bearer },
+  { value: "basic", label: kinds.basic },
   { value: "apikey", label: kinds.apikey },
   { value: "oauth2", label: kinds.oauth2 },
 ] as const;
@@ -73,7 +74,7 @@ export function HttpAuthTab({
 
   return (
     <div className="grid gap-4 p-3.5">
-      <ToggleGroup value={mode} onValueChange={(v) => select(v as Mode)} options={[...MODES]} />
+      <ToggleGroup className="h-auto flex-wrap" value={mode} onValueChange={(v) => select(v as Mode)} options={[...MODES]} />
       {auth.kind === "inherit" ? (
         <div className="py-1 text-xs text-muted-foreground">{inheritSummary(collection)}</div>
       ) : (

@@ -50,6 +50,40 @@ describe("RequestTabs", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
+  it("shows the effective Basic username without exposing the password", async () => {
+    const user = userEvent.setup();
+    renderTabs(
+      <RequestTabs {...setup()} serviceAuth={{ kind: "basic", username: "{{user}}", password: "private-value" }} />,
+    );
+    await user.click(screen.getByRole("tab", { name: /auth/i }));
+    expect(screen.getByText(/basic/i)).toBeVisible();
+    expect(screen.getByText(/\{\{user\}\}/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-value");
+  });
+
+  it("labels the effective OAuth settings without showing the client secret", async () => {
+    const user = userEvent.setup();
+    renderTabs(
+      <RequestTabs
+        {...setup()}
+        serviceAuth={{
+          kind: "oauth2_client_credentials",
+          token_url: "https://example.test/token",
+          client_id: "example",
+          client_secret: "private-value",
+          header_name: "authorization",
+          scopes: ["read", "write"],
+        }}
+      />,
+    );
+    await user.click(screen.getByRole("tab", { name: /auth/i }));
+    expect(screen.getByText("Token URL · https://example.test/token")).toBeVisible();
+    expect(screen.getByText("Client ID · example")).toBeVisible();
+    expect(screen.getByText("Header · authorization")).toBeVisible();
+    expect(screen.getByText("Scopes · read write")).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-value");
+  });
+
   it("does not wrap the Monaco request tab in overflow-auto (scrollbar bug)", () => {
     const p = setup();
     renderTabs(<RequestTabs {...p} />);

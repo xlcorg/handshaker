@@ -32,6 +32,13 @@ pub struct GrpcTemplate {
     pub auth: SavedAuthConfig,
 }
 
+/// Missing parts of an imported request. Presence blocks Send until the user reviews it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpImportReview {
+    pub multipart: bool,
+    pub ntlm: bool,
+}
+
 /// A plain HTTP request template. No TLS field: the URL scheme is the single truth.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpTemplate {
@@ -47,6 +54,8 @@ pub struct HttpTemplate {
     pub body: HttpBody,
     #[serde(default)]
     pub auth: RequestAuth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_review: Option<HttpImportReview>,
 }
 
 /// The on-disk read form. serde has no default for a missing internal tag, so this repr is

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::agent_wire::{BodyOverride, QueryRow};
 use crate::auth::RequestAuth;
-use crate::collections::{HttpTemplate, MetadataRow};
+use crate::collections::{HttpImportReview, HttpTemplate, MetadataRow};
 use crate::env::Environment;
 use crate::error::CoreError;
 use crate::grpc::testing::FakeTransport;
@@ -37,6 +37,7 @@ fn template(body: HttpBody, query: Vec<MetadataRow>) -> HttpTemplate {
         headers: vec![],
         body,
         auth: RequestAuth::Inherit,
+        import_review: None,
     }
 }
 
@@ -62,6 +63,45 @@ fn http_sender(
 
 fn overrides(body: Option<BodyOverride>, query: Option<Vec<QueryRow>>) -> SendOverrides {
     SendOverrides { body, query }
+}
+
+#[tokio::test]
+async fn pending_import_review_blocks_even_overrides_before_expansion_or_transport() {
+    let mut saved = template(HttpBody::None, vec![]);
+    saved.url_template = "https://api.test/{{$guid}}".into();
+    let http = FakeHttpTransport::replying([Ok(status_response(200))]);
+    let sender = http_sender(http.clone(), SeqGuids::new());
+    let replacement = overrides(
+        Some(BodyOverride::Text {
+            text: "edited".into(),
+        }),
+        Some(vec![]),
+    );
+    let malformed = overrides(
+        Some(BodyOverride::Json {
+            text: "invalid".into(),
+        }),
+        None,
+    );
+    for (multipart, ntlm) in [(true, false), (false, true), (true, true), (false, false)] {
+        saved.import_review = Some(HttpImportReview { multipart, ntlm });
+        for changes in [&SendOverrides::default(), &replacement, &malformed] {
+            let err = sender
+                .send_http(&saved, None, None, opts(), changes)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, CoreError::InvalidTarget(message) if message == "Review the imported HTTP request before sending it.")
+            );
+        }
+    }
+    assert!(http.sent().is_empty());
+    saved.import_review = None;
+    sender
+        .send_http(&saved, None, None, opts(), &replacement)
+        .await
+        .unwrap();
+    assert_eq!(http.sent()[0].url, "https://api.test/G0");
 }
 
 #[tokio::test]

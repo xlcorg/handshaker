@@ -13,6 +13,11 @@ use crate::env::Environment;
 use crate::error::CoreError;
 use crate::persist::{atomic_write_json, read_json, Envelope};
 
+mod import;
+mod postman;
+pub use import::{read_import, read_import_for_profile, ImportFile, ImportProblem};
+pub use postman::{merge_postman_collection, PostmanImport, PostmanKind};
+
 /// Self-describing tag stored in every export file.
 pub const BUNDLE_KIND: &str = "handshaker-export";
 
@@ -46,12 +51,18 @@ pub fn write_bundle(path: &Path, bundle: &Bundle) -> Result<(), CoreError> {
 /// Read + validate an export file: envelope parse (+ future-version gate) then
 /// a `kind` check. A foreign/corrupt file is a `CoreError`, never a panic.
 pub fn read_bundle(path: &Path) -> Result<Bundle, CoreError> {
-    let bundle: Bundle = read_json(path)?;
+    validate(read_json(path)?)
+}
+
+fn validate(bundle: Bundle) -> Result<Bundle, CoreError> {
     if bundle.kind != BUNDLE_KIND {
         return Err(CoreError::InvalidTarget(format!(
             "not a Handshaker export file (kind `{}`)",
             bundle.kind
         )));
+    }
+    for env in &bundle.environments {
+        crate::env::validate_env_name(&env.name)?;
     }
     Ok(bundle)
 }
@@ -85,7 +96,7 @@ mod tests {
     }
 
     fn sample_env(name: &str) -> Environment {
-        Environment { name: name.into(), variables: IndexMap::new(), color: None }
+        Environment { name: name.into(), variables: IndexMap::new(), color: None, postman_source: None }
     }
 
     #[test]

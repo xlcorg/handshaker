@@ -185,6 +185,7 @@ fn saved_http(id: Uuid) -> SavedRequest {
             headers: vec![],
             body: HttpBody::Json { text: "{}".into() },
             auth: RequestAuth::Inherit,
+            import_review: None,
         }),
     }
 }
@@ -229,6 +230,7 @@ fn dev_env() -> Environment {
         name: "dev".into(),
         variables: IndexMap::new(),
         color: None,
+        postman_source: None,
     }
 }
 
@@ -903,6 +905,7 @@ fn oauth_request(id: Uuid) -> SavedRequest {
             query: vec![],
             headers: vec![],
             body: HttpBody::None,
+            import_review: None,
             auth: RequestAuth::Override(SavedAuthConfig::OAuth2ClientCredentials(
                 OAuth2ClientCredentialsConfig {
                     token_url: "https://auth.test/token".into(),

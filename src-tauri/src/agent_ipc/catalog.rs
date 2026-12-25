@@ -40,6 +40,7 @@ pub(super) async fn execute(
             &deps.data_dir,
             deps.collections.as_ref(),
             cfg.normalized(),
+            &deps.envs.list(),
             &tool,
             &args,
             &|| flag.load(Ordering::Acquire),

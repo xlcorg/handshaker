@@ -9,6 +9,16 @@ use crate::stream::MethodKind;
 pub enum CoreError {
     #[error("invalid target: {0}")]
     InvalidTarget(String),
+    #[error("environment_name_taken")]
+    EnvironmentNameTaken,
+    #[error("environment_not_found")]
+    EnvironmentNotFound,
+    #[error("environment_import_conflict")]
+    EnvironmentImportConflict,
+    #[error("import: {0:?}")]
+    Import(crate::bundle::ImportProblem),
+    #[error("import_changed")]
+    ImportChanged,
     #[error("not connected")]
     NotConnected,
     #[error("reflection disabled on server: {hint}")]

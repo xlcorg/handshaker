@@ -38,7 +38,10 @@ impl FileEnvironmentStore {
 
     /// Serialize the given list to disk in its (user-meaningful) order.
     fn persist(&self, list: &[Environment]) -> Result<(), CoreError> {
-        atomic_write_json(&self.path, &Envelope::new(list.to_vec()))
+        if let Some(profile) = self.path.parent() {
+            crate::catalog::storage::require_ready(&profile.join("collections"))?;
+        }
+        atomic_write_json(&self.path, &Envelope::new(list))
     }
 }
 
@@ -61,12 +64,34 @@ impl EnvironmentStore for FileEnvironmentStore {
         let mut guard = self.inner.write().expect("env store lock poisoned");
         let mut next = guard.clone();
         match next.iter_mut().find(|e| e.name == env.name) {
-            Some(slot) => *slot = env,
+            Some(slot) => *slot = Environment { postman_source: slot.postman_source, ..env },
             None => next.push(env),
         }
         self.persist(&next)?;
         *guard = next;
         Ok(())
+    }
+
+    fn rename(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        let mut next = guard.clone();
+        super::rename_in_place(&mut next, previous, env)?;
+        self.persist(&next)?;
+        *guard = next;
+        Ok(())
+    }
+
+    fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
+        if imported.is_empty() {
+            return Ok((0, 0));
+        }
+        let pending = self.prepare_import(imported)?;
+        self.persist(&pending.next)?;
+        Ok(pending.publish())
+    }
+
+    fn prepare_import(&self, imported: Vec<Environment>) -> Result<super::PendingImport<'_>, CoreError> {
+        super::PendingImport::new(self.inner.write().expect("env store lock poisoned"), imported)
     }
 
     fn delete(&self, name: &str) -> Result<(), CoreError> {
@@ -99,7 +124,77 @@ mod tests {
             name: name.to_string(),
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
+            postman_source: None,
         }
+    }
+
+    #[test]
+    fn rename_keeps_the_stored_source_and_position_without_overwriting_other_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        let mut dev = env("dev", &[]);
+        dev.postman_source = Some(uuid::Uuid::new_v4());
+        let qa = env("qa", &[]);
+        store.merge_import(vec![dev.clone(), qa.clone()]).unwrap();
+        let mut local = env("local", &[("host", "edited")]);
+        assert!(store.rename("missing", local.clone()).is_err());
+        assert!(store.rename("dev", qa.clone()).is_err());
+        assert!(store.rename("dev", env("", &[])).is_err());
+        assert_eq!(store.list(), [dev.clone(), qa.clone()]);
+
+        store.rename("dev", local.clone()).unwrap();
+        local.postman_source = dev.postman_source;
+        assert_eq!(FileEnvironmentStore::load(path).unwrap().list(), [local, qa]);
+    }
+
+    #[test]
+    fn import_keeps_order_and_local_values_across_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        let mut prod = env("prod", &[("host", "old"), ("local", "kept")]);
+        prod.color = Some("red".into());
+        store.upsert(prod).unwrap();
+        store.upsert(env("dev", &[])).unwrap();
+
+        let counts = store.merge_import(vec![
+            env("qa", &[]),
+            env("prod", &[("host", "new"), ("port", "443")]),
+            Environment { color: Some("blue".into()), ..env("dev", &[]) },
+        ]).unwrap();
+        assert_eq!(counts, (1, 2));
+        let restored = FileEnvironmentStore::load(path).unwrap().list();
+        assert_eq!(restored, store.list());
+        assert_eq!(restored.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["prod", "dev", "qa"]);
+        assert_eq!(restored[0].color.as_deref(), Some("red"));
+        assert_eq!(restored[1].color.as_deref(), Some("blue"));
+        let vars: Vec<_> = restored[0].variables.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(vars, [("host", "new"), ("local", "kept"), ("port", "443")]);
+    }
+
+    #[test]
+    fn import_validates_the_entire_batch_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        assert_eq!(store.merge_import(vec![]).unwrap(), (0, 0));
+        assert!(store.merge_import(vec![env("valid", &[]), env("", &[])]).is_err());
+        assert!(store.list().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn failed_import_write_does_not_publish_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        store.upsert(env("keep", &[])).unwrap();
+        // A directory in the temporary file's place blocks the atomic write.
+        std::fs::create_dir(dir.path().join("environments.json.tmp")).unwrap();
+        assert!(store.merge_import(vec![env("new", &[])]).is_err());
+        assert_eq!(store.list(), [env("keep", &[])]);
+        assert_eq!(FileEnvironmentStore::load(path).unwrap().list(), store.list());
     }
 
     #[test]
@@ -108,7 +203,7 @@ mod tests {
         let path = dir.path().join("environments.json");
         let store = FileEnvironmentStore::load(path.clone()).unwrap();
         store
-            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: Some("red".into()) })
+            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: Some("red".into()), postman_source: None })
             .unwrap();
         drop(store);
         let store2 = FileEnvironmentStore::load(path).unwrap();

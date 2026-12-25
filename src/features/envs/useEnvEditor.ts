@@ -13,8 +13,7 @@ import {
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 
-import type { EnvironmentIpc, ResolutionReportIpc } from "@/ipc/bindings";
-import { ipc } from "@/ipc/client";
+import { ipc, type EnvironmentIpc, type ResolutionReportIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 
 import { paintMarker } from "./colors";
@@ -720,8 +719,7 @@ function environmentOf(goal: EnvGoal): EnvironmentIpc {
 }
 
 function openEnv(name: EnvName, envs: readonly EnvironmentIpc[]): OpenEnv {
-  const at = envs.findIndex((env) => env.name === name);
-  const env = at < 0 ? null : envs[at];
+  const env = envs.find((env) => env.name === name);
   const variables = Object.entries(env?.variables ?? {}).flatMap(
     ([key, value]): Variable[] =>
       typeof value === "string" ? [[key, value]] : [],
@@ -730,7 +728,6 @@ function openEnv(name: EnvName, envs: readonly EnvironmentIpc[]): OpenEnv {
     name,
     color: env?.color != null ? colorKey(env.color) : null,
     variables,
-    index: at < 0 ? envs.length : at,
   };
 }
 

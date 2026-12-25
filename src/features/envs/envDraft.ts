@@ -13,7 +13,6 @@ export interface OpenEnv {
   readonly name: EnvName;
   readonly color: ColorKey | null;
   readonly variables: readonly Variable[];
-  readonly index: number;
 }
 
 export interface EnvSummary {

@@ -1,4 +1,9 @@
-import type { UrlProblemIpc } from "@/ipc/bindings";
+import type { ImportProblemIpc, UrlProblemIpc } from "@/ipc/client";
+
+const variableResolution = {
+  unresolved: (vars: string[]) => `Unresolved: ${vars.join(", ")}`,
+  cycle: (chain: string[]) => `Cycle: ${chain.join(" → ")}`,
+} as const;
 
 /**
  * Centralized, English-first UI copy. Direct-import (no t() / runtime i18n yet) — a
@@ -35,8 +40,21 @@ export const messages = {
       newWorkflow: "New workflow",
     },
     requestTabs: {
-      authInherited:
-        "Auth is inherited from the service (configured in the service panel).",
+      request: "Request",
+      metadata: "Metadata",
+      auth: "Auth",
+      fieldHints: "Field hints",
+      toggleFieldHints: "Toggle field hints",
+      resetTemplate: "Reset body to template",
+      authEffective: "Effective authentication for this request",
+      authKind: (kind: string) => `Kind · ${kind}`,
+      basicUsername: (username: string) => `Username · ${username}`,
+      variable: (name: string) => `Variable · ${name}`,
+      header: (name: string) => `Header · ${name}`,
+      prefix: (prefix: string) => `Prefix · ${prefix}`,
+      tokenUrl: (url: string) => `Token URL · ${url}`,
+      clientId: (id: string) => `Client ID · ${id}`,
+      scopes: (scopes: string[]) => `Scopes · ${scopes.join(" ")}`,
     },
     tls: {
       // Tri-state address-bar lock. `override` is the per-request choice; `defaultTls`
@@ -132,6 +150,19 @@ export const messages = {
       expandAll: "Expand all",
       export: "Export",
       import: "Import",
+      // The desktop control scripts also select these exact accessible names.
+      aria: {
+        filter: "collection-filter",
+        newItem: "new-item",
+        newRequest: "new-request",
+        newHttpRequest: "new-http-request",
+        newCollection: "new-collection",
+        collapseAll: "collapse all",
+        expandAll: "expand all",
+        collectionActions: "collection actions",
+        export: "export",
+        import: "import",
+      },
       defaultFolderName: "New folder",
       defaultCollectionName: "New collection",
     },
@@ -217,10 +248,103 @@ export const messages = {
         roots_removed: "Collections removed",
       },
     },
+    transfer: {
+      exportFileName: "handshaker-export.json",
+      collectionFileName: (name?: string) => `${name ?? "collection"}.json`,
+      exportFilter: "Handshaker export",
+      importFilter: "Handshaker or Postman exports",
+      importChanged: "The import changed. Select the files again to review the changes.",
+      environmentConflict:
+        "Handshaker cannot match environments safely. Check for duplicate names and conflicting authorization settings, then try again.",
+      importProblem: (p: ImportProblemIpc): string => {
+        switch (p.type) {
+          case "read_failed":
+            return "Cannot read the selected files. Check that they exist and are accessible.";
+          case "too_many_files":
+            return "Select fewer files or split the archive into smaller ZIP files.";
+          case "too_large":
+            return "Import up to 128 MiB of uncompressed data at a time.";
+          case "too_deep":
+            return "Too many nested folders. Reduce the folder depth and try again.";
+          case "invalid_json":
+            return `Invalid JSON at line ${p.line}, column ${p.column}.`;
+          case "invalid_yaml":
+            return "Check the YAML in the Postman workspace.";
+          case "invalid_definition":
+            return "A Postman collection definition is invalid or appears more than once.";
+          case "invalid_archive":
+            return "Cannot read the Postman ZIP file. Check the archive and try again.";
+          case "unsafe_archive_path":
+            return "The ZIP file contains an invalid path. Create a new archive and try again.";
+          case "invalid_backup":
+            return "This Handshaker export is invalid or requires a newer version of Handshaker.";
+          case "mixed_formats":
+            return "Import a Handshaker export separately from other files.";
+          case "unsupported_format":
+            return "Select a Handshaker export or a Postman collection, environment or globals file.";
+          case "no_data":
+            return "No supported collections, environments or globals were found.";
+          case "duplicate_environment":
+            return "The same environment appears more than once. Select only one copy.";
+          case "duplicate_collection":
+            return "The same collection appears more than once. Select only one copy.";
+          case "duplicate_item":
+            return "Two items in a Postman collection have the same ID. Check the export.";
+          case "protected_collection":
+            return `Cannot update "${p.name}". Remove local collection authorization and enable TLS verification before reimporting from Postman.`;
+        }
+      },
+      importFailed: "Cannot import the selected files. Check the export and try again.",
+      saveFailed: "Cannot save the import. Check available disk space and write permissions.",
+      fileDialogFailed: "Cannot open the file dialog. Try again.",
+      exportMissing: "This collection is unavailable. Select another collection and try again.",
+      exportFailed: "Cannot save the export. Choose a writable location and try again.",
+      preparing: "Preparing import…",
+      importing: "Importing collections and environments…",
+      exported: "Exported",
+      imported: (added: number, updated: number) =>
+        `Imported — ${added} added, ${updated} updated`,
+    },
     importDialog: {
       title: "Import collections?",
       cancel: "Cancel",
       confirm: "Import",
+      postman: {
+        title: "Import from Postman?",
+        kinds: {
+          collection: "Collection",
+          environment: "Environment",
+          globals: "Globals",
+        },
+        totals: (collections: number, environments: number) =>
+          `${collections} ${collections === 1 ? "collection" : "collections"} · ${environments} ${environments === 1 ? "environment" : "environments"}`,
+        counts: (requests: number, grpc: number, variables: number) => {
+          const vars = `${variables} ${variables === 1 ? "variable" : "variables"}`;
+          return requests > 0 ? `${requests - grpc} HTTP · ${grpc} gRPC · ${vars}` : vars;
+        },
+        globals: "Globals become a regular environment. Select it to use those variables.",
+        merge: (n: number) =>
+          `${n} ${n === 1 ? "item already exists" : "items already exist"}. Imported requests and variables replace matching ones. Local additions are kept.`,
+        sources: "Postman import details",
+        review: (n: number) => `${n} ${n === 1 ? "request needs" : "requests need"} review`,
+        reviewHint: "Check for omitted uploads, NTLM credentials or missing URLs before sending.",
+        update: "Update",
+        skipped: "Skipped",
+        skippedTotals: (requests: number, variables: number) => {
+          const parts = [];
+          if (requests) parts.push(`${requests} ${requests === 1 ? "request" : "requests"}`);
+          if (variables) parts.push(`${variables} ${variables === 1 ? "variable" : "variables"}`);
+          return `${parts.join(" and ")} skipped`;
+        },
+        method: "Unsupported method",
+        body: "Unsupported body",
+        auth: "Unsupported authorization",
+        invalid: "Invalid request",
+        variable: "Skipped variable",
+        scripts: "Postman scripts are skipped and never run.",
+        empty: "No supported requests or variables to import.",
+        plaintext: "Imported values, including secrets, are stored in plain text on this device.",
+      },
       body: (
         collections: number,
         environments: number,
@@ -299,12 +423,18 @@ export const messages = {
         kinds: {
           none: "None",
           bearer: "Bearer",
+          basic: "Basic",
           apikey: "API key",
           oauth2: "OAuth2",
         },
         /** Empty-state copy for the `none` kind. */
         none: "No authentication is attached to this collection's requests.",
         tokenLabel: "Token",
+        username: "Username",
+        password: "Password",
+        usernamePlaceholder: "{{username}}",
+        passwordPlaceholder: "{{password}}",
+        basicHint: "Use variables for credentials. Literal passwords are saved in plain text.",
         tokenPlaceholder: "BEARER_TOKEN_VAR",
         headerName: "Header name",
         /** Grey placeholder = the kind default (shown when the field is left empty). */
@@ -341,9 +471,9 @@ export const messages = {
         /** Default placeholder for the shared env-var field subcomponent. */
         envVarNamePlaceholder: "ENV_VAR_NAME",
         /** Footer hint; the `{{variables}}` sample stays a <code> element in the component. */
-        hintBefore: "OAuth2 fields accept",
+        hintBefore: "Basic and OAuth2 fields accept",
         hintAfter:
-          "; put the client secret in an environment variable. Bearer / API key reference an OS env-var name.",
+          ". Bearer and API key use an OS environment variable name.",
       },
       variables: {
         title: "Variables",
@@ -369,8 +499,7 @@ export const messages = {
         openHint: (url: string) => `Open ${url}`,
         openFailed: (url: string) => `Could not open ${url}`,
         resolving: "Resolving…",
-        unresolved: (vars: string[]) => `Unresolved: ${vars.join(", ")}`,
-        cycle: (chain: string[]) => `Cycle: ${chain.join(" → ")}`,
+        ...variableResolution,
         emptyUrl: "No URL set",
         editAria: "Edit links",
         dialogTitle: "Links",
@@ -423,6 +552,7 @@ export const messages = {
     },
   },
   vars: {
+    ...variableResolution,
     suggest: {
       moreResults: (count: number) => `…${count} more — keep typing`,
     },
@@ -651,6 +781,7 @@ export const messages = {
       namePlaceholder: "e.g. prod",
       nameEmpty: "Name is required",
       nameTaken: "An environment with this name already exists",
+      notFound: "The environment no longer exists. Reopen the editor to refresh the list.",
       renameAria: "Rename environment",
       applyRenameAria: "Apply name",
       cancelRenameAria: "Cancel rename",
@@ -744,6 +875,10 @@ export const messages = {
       keyboard: "Keyboard",
       importExport: "Import / Export",
       about: "About",
+    },
+    importExport: {
+      exportHint: "Save all collections and environments to a JSON file.",
+      importHint: "Choose a Handshaker export or select Postman JSON and ZIP files together. Nothing is deleted.",
     },
     history: {
       group: "Call history",
@@ -871,6 +1006,12 @@ export const messages = {
   },
   http: {
     draft: { newRequest: "New HTTP request" },
+    importReview: {
+      title: "Review this imported request to enable sending",
+      multipart: "Multipart text fields became URL-encoded form fields. File uploads were omitted.",
+      ntlm: "NTLM credentials were omitted. Choose a supported method in Auth.",
+      confirm: "Mark as reviewed",
+    },
     addressBar: {
       method: "HTTP method",
       url: "Request URL",

@@ -38,6 +38,33 @@ import type {
   McpConfigStateIpc,
 } from "./bindings";
 
+export type {
+  CallRecordIpc,
+  CollectionIpc,
+  EnvironmentIpc,
+  GrpcTemplateIpc,
+  HistoryPageIpc,
+  HttpMethodIpc,
+  HttpResponseIpc,
+  HttpSendReportIpc,
+  HttpTemplateIpc,
+  ImportProblemIpc,
+  ImportResultIpc,
+  ImportSummaryIpc,
+  IpcError,
+  ItemIpc,
+  LiteralFieldsIpc,
+  MessageSchemaIpc,
+  PostmanImportIpc,
+  RequestAuthIpc,
+  RequestTemplateIpc,
+  ResolutionReportIpc,
+  ResponseBodyIpc,
+  SavedAuthConfigIpc,
+  SavedRequestIpc,
+  UrlProblemIpc,
+} from "./bindings";
+
 /**
  * Thin typed wrapper layer. We unwrap `Result<T, IpcError>` from tauri-specta
  * here so feature code can use `await` directly and catch errors via try/catch.
@@ -232,6 +259,14 @@ export async function envUpsert(env: EnvironmentIpc): Promise<void> {
   if (r.status === "error") throw r.error;
 }
 
+export async function envRename(
+  previous: string,
+  env: EnvironmentIpc,
+): Promise<void> {
+  const r = await commands.envRename(previous, env);
+  if (r.status === "error") throw r.error;
+}
+
 export async function envDelete(name: string): Promise<void> {
   const r = await commands.envDelete(name);
   if (r.status === "error") throw r.error;
@@ -400,17 +435,18 @@ export async function bundleExport(
 }
 
 export async function bundleImportInspect(
-  path: string,
+  paths: string[],
 ): Promise<ImportSummaryIpc> {
-  const r = await commands.bundleImportInspect(path);
+  const r = await commands.bundleImportInspect(paths);
   if (r.status === "error") throw r.error;
   return r.data;
 }
 
 export async function bundleImportApply(
-  path: string,
+  paths: string[],
+  fingerprint: string,
 ): Promise<ImportResultIpc> {
-  const r = await commands.bundleImportApply(path);
+  const r = await commands.bundleImportApply(paths, fingerprint);
   if (r.status === "error") throw r.error;
   return r.data;
 }
@@ -584,6 +620,7 @@ export const ipc = {
   envActiveGet,
   envActiveSet,
   envUpsert,
+  envRename,
   envDelete,
   envReorder,
   varsResolve,

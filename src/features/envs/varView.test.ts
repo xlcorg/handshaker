@@ -29,7 +29,6 @@ function rowsOf(...keys: string[]): readonly DraftRow[] {
     name: storedName("t"),
     color: null,
     variables: keys.map((k) => [k, ""] as const),
-    index: 0,
   };
   return draftFromStored(env, 0).draft.rows;
 }

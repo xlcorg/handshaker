@@ -5,7 +5,7 @@ import type {
   LiteralFieldsIpc,
   ResponseBodyIpc,
   SavedAuthConfigIpc,
-} from "@/ipc/bindings";
+} from "@/ipc/client";
 import type { ClientFault } from "@/features/workflow/netDiagnostics";
 import { formatByteCount } from "@/lib/grpc-status";
 import { newId } from "@/lib/ids";
@@ -97,7 +97,9 @@ export const HTTP_METHOD_META: Record<HttpMethodIpc, { tone: string }> = {
 
 export function canSendHttp(draft: HttpStep): boolean {
   return (
-    draft.template.url_template.trim() !== "" && draft.run.status !== "sending"
+    !draft.template.import_review &&
+    draft.template.url_template.trim() !== "" &&
+    draft.run.status !== "sending"
   );
 }
 

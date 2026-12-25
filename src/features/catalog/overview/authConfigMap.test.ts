@@ -1,8 +1,22 @@
 import { describe, it, expect } from "vitest";
 import { configToForm, formToConfig, AUTH_FORM_DEFAULTS } from "./authConfigMap";
-import type { SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { SavedAuthConfigIpc } from "@/ipc/client";
 
 describe("authConfigMap", () => {
+  it("shows a gRPC auth opt-out as no credentials in the shared form", () => {
+    expect(configToForm({ kind: "off" })).toEqual(AUTH_FORM_DEFAULTS);
+  });
+
+  it("preserves Basic templates, credential whitespace and environment scope", () => {
+    const config: SavedAuthConfigIpc = {
+      kind: "basic",
+      username: " {{username}} ",
+      password: " {{password}}:suffix ",
+      environments: ["staging"],
+    };
+    expect(formToConfig(configToForm(config))).toEqual(config);
+  });
+
   it("maps oauth2 config to form and back (round trip)", () => {
     const cfg: SavedAuthConfigIpc = {
       kind: "oauth2_client_credentials",

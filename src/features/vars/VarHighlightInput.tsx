@@ -8,9 +8,10 @@ import {
 } from "react";
 
 import { cn } from "@/lib/cn";
+import { messages } from "@/lib/messages";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { usePrefs } from "@/lib/use-prefs";
-import type { ResolutionReportIpc } from "@/ipc/bindings";
+import type { ResolutionReportIpc } from "@/ipc/client";
 
 import { idleResolveKey, type ResolveKey } from "@/features/workflow/resolveKey";
 import { useTokenResolveStates, useVarResolve } from "./useVarResolve";
@@ -62,6 +63,8 @@ export interface VarHighlightInputProps {
   resolveKey?: ResolveKey;
   placeholder?: string;
   ariaLabel?: string;
+  /** Password field with variable-name completion only. Never resolve or preview the value. */
+  masked?: boolean;
   /** Font/box metrics applied identically to the transparent input and the backdrop so
    *  they align char-for-char. Defaults to the address-bar sizing (h-7). Override to
    *  match a host field (e.g. the collection variables editor's taller h-8 rows). */
@@ -85,6 +88,7 @@ export function VarHighlightInput({
   resolveKey,
   placeholder,
   ariaLabel,
+  masked = false,
   metrics = DEFAULT_METRICS,
   className,
   variables,
@@ -92,8 +96,10 @@ export function VarHighlightInput({
   const [prefs] = usePrefs();
   const key = resolveKey ?? idleResolveKey;
   // Whole-template report drives the field-level resolved-value chip + tooltip + `ok`.
-  const report = useVarResolve(value, resolver, key);
-  const segments = useMemo(() => parseSegments(value), [value]);
+  const preview = masked ? "" : value;
+  const resolution = useVarResolve(preview, resolver, key);
+  const report = masked ? null : resolution;
+  const segments = useMemo(() => parseSegments(preview), [preview]);
   // Per-token coloring resolves each surface token on its own — the whole-template
   // report's unresolved_vars are LEAF names, so a chained-but-defined token (uri-root →
   // {{missing}}) would mis-color as resolved if keyed off them. See useTokenResolveStates.
@@ -117,9 +123,9 @@ export function VarHighlightInput({
   let tooltip: string | undefined;
   if (report) {
     if (report.cycle_chain)
-      tooltip = `Cycle: ${report.cycle_chain.join(" → ")}`;
+      tooltip = messages.vars.cycle(report.cycle_chain);
     else if (report.unresolved_vars.length > 0)
-      tooltip = `Unresolved: ${report.unresolved_vars.join(", ")}`;
+      tooltip = messages.vars.unresolved(report.unresolved_vars);
     else tooltip = report.resolved;
   }
 
@@ -196,7 +202,9 @@ export function VarHighlightInput({
     const total = all.length;
     let caretX = 0;
     if (measureRef.current) {
-      measureRef.current.textContent = text.slice(0, tok.tokenStart);
+      measureRef.current.textContent = masked
+        ? "•".repeat(tok.tokenStart)
+        : text.slice(0, tok.tokenStart);
       caretX = measureRef.current.offsetWidth - el.scrollLeft;
     }
     // The dropdown is portal+fixed (escapes overflow-hidden ancestors), so anchor it in
@@ -334,6 +342,8 @@ export function VarHighlightInput({
       </div>
       <input
         ref={inputRef}
+        type={masked ? "password" : "text"}
+        autoComplete={masked ? "new-password" : undefined}
         aria-label={ariaLabel}
         role="combobox"
         aria-expanded={suggest != null}
@@ -361,7 +371,8 @@ export function VarHighlightInput({
         placeholder={placeholder}
         spellCheck={false}
         className={cn(
-          "relative w-full border-0 bg-transparent text-transparent caret-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-0",
+          "relative w-full border-0 bg-transparent caret-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-0",
+          masked ? "text-foreground" : "text-transparent",
           metrics,
         )}
       />
@@ -388,7 +399,7 @@ export function VarHighlightInput({
       />
       {suggest && (
         <VarSuggestDropdown
-          items={suggest.items}
+          items={masked ? suggest.items.map((item) => ({ ...item, value: "" })) : suggest.items}
           total={suggest.total}
           active={suggest.active}
           listboxId={listboxId}

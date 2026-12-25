@@ -3,7 +3,7 @@ import { draftFromTemplate, recordedTemplateOf, templateOf } from "./mapping";
 import { newStep, type Step } from "@/features/workflow/model";
 import { newHttpStep } from "@/features/http/model";
 import { narrow } from "@/test/narrow";
-import type { GrpcTemplateIpc, HttpTemplateIpc, RequestTemplateIpc } from "@/ipc/bindings";
+import type { GrpcTemplateIpc, HttpTemplateIpc, RequestTemplateIpc } from "@/ipc/client";
 
 function step(over: Partial<Step> = {}): Step {
   return {
@@ -115,6 +115,14 @@ function template(over: Partial<GrpcTemplateIpc> = {}): Extract<RequestTemplateI
 }
 
 describe("draftFromTemplate", () => {
+  it("keeps the gRPC opt-out from collection auth when opening and saving a request", () => {
+    const saved = template({
+      auth: { kind: "off" },
+      metadata: [{ key: "authorization", value: "Bearer {{token}}", enabled: true }],
+    });
+    expect(templateOf(draftFromTemplate(saved, "c1"))).toEqual(saved);
+  });
+
   it("produces a draft-status Step carrying the template's call fields and the collection", () => {
     const draft = draftFromTemplate(
       template({

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { CollectionIpc, ItemIpc } from "@/ipc/bindings";
+import type { CollectionIpc, ItemIpc } from "@/ipc/client";
 
 const tree: { current: ReturnType<typeof makeTreeHook> } = { current: makeTreeHook() };
 function makeTreeHook() {
@@ -130,9 +130,9 @@ describe("SidebarShell", () => {
   it("offers Export and Import in the collections-panel actions menu", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     renderShell();
-    await user.click(screen.getByRole("button", { name: /collection actions/i }));
-    expect(await screen.findByRole("menuitem", { name: /^export$/i })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: /^import$/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "collection actions" }));
+    expect(await screen.findByRole("menuitem", { name: "export" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "import" })).toBeInTheDocument();
   });
 
   it("opens catalog history even when no collection remains", async () => {

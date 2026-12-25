@@ -8,6 +8,7 @@ use super::{
 use crate::{
     auth::SavedAuthConfig,
     collections::{Collection, CollectionStore, Item},
+    env::{Environment, EnvironmentStore},
     error::CoreError,
     mcp::{load_mcp_config, McpConfig},
 };
@@ -268,6 +269,7 @@ impl Transaction {
         store: &dyn CollectionStore,
         reason: &str,
         checkout: Option<Uuid>,
+        environments: &[Environment],
     ) -> Result<Outcome> {
         if self.unchanged() && checkout.is_none() {
             return Ok(self.outcome);
@@ -278,6 +280,7 @@ impl Transaction {
             .then(Uuid::new_v4)
         });
         let batch = Batch {
+            environments: environments.to_vec(),
             before: self.before,
             after: self.after,
             config: self.config,
@@ -305,6 +308,43 @@ pub fn commit(
     after: Vec<Collection>,
     reason: &str,
 ) -> Result<Outcome> {
+    prepare_desktop(profile, store, before, after)?.publish(store, reason, None, &[])
+}
+
+/// A mixed import has one commit point. Hold the environment lock across
+/// validation, staging and catalog publication, then swap its mirror infallibly.
+pub fn commit_import(
+    profile: &Path,
+    store: &dyn CollectionStore,
+    before: Vec<Collection>,
+    after: Vec<Collection>,
+    env_store: &dyn EnvironmentStore,
+    imported: Vec<Environment>,
+) -> Result<(Outcome, u32, u32)> {
+    if after.is_empty() {
+        let (added, updated) = env_store.merge_import(imported)?;
+        return Ok((Outcome::plain(Value::Null), added, updated));
+    }
+    let transaction = prepare_desktop(profile, store, before, after)?;
+    if transaction.unchanged() {
+        let (added, updated) = env_store.merge_import(imported)?;
+        return Ok((transaction.outcome, added, updated));
+    }
+    if imported.is_empty() {
+        return Ok((transaction.publish(store, "import", None, &[])?, 0, 0));
+    }
+    let pending = env_store.prepare_import(imported)?;
+    let outcome = transaction.publish(store, "import", None, &pending.next)?;
+    let (added, updated) = pending.publish();
+    Ok((outcome, added, updated))
+}
+
+fn prepare_desktop(
+    profile: &Path,
+    store: &dyn CollectionStore,
+    before: Vec<Collection>,
+    after: Vec<Collection>,
+) -> Result<Transaction> {
     let live = store.catalog_snapshot();
     let mut seen = HashSet::new();
     let mut base = vec![];
@@ -318,8 +358,7 @@ pub fn commit(
         }
         base.push(r.clone());
     }
-    Transaction::prepare(load_mcp_config(profile)?, &live, base, after)?
-        .publish(store, reason, None)
+    Transaction::prepare(load_mcp_config(profile)?, &live, base, after)
 }
 
 pub struct Preview {
@@ -357,7 +396,7 @@ fn protected(r: &Record, config: &McpConfig) -> bool {
     let c = &r.collection;
     if c.auth != SavedAuthConfig::None
         || c.skip_tls_verify
-        || !policy::protected_vars(c, config).is_empty()
+        || !policy::protected_vars(c, &policy::CatalogPolicy::new(config, &[])).is_empty()
     {
         return true;
     }
@@ -539,8 +578,8 @@ pub fn restore(
     }
     match preview.checkout {
         Some(id) if !preview.reset || !preview.unchanged => {
-            transaction.publish(store, "checkout", Some(id))
+            transaction.publish(store, "checkout", Some(id), &[])
         }
-        _ => transaction.publish(store, "restore", None),
+        _ => transaction.publish(store, "restore", None, &[]),
     }
 }

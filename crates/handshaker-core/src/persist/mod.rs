@@ -66,26 +66,61 @@ pub(crate) fn retry_shared<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std
 
 /// Atomically replace `path` with `bytes` (tmp + fsync + rename). Creates parent dirs.
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    stage_bytes(path, bytes)?.publish()
+}
+
+/// Hold a complete, synced replacement until the rest of a batch is ready.
+/// An abandoned stage never changes the live file.
+pub(crate) struct StagedFile {
+    tmp: PathBuf,
+    path: PathBuf,
+    published: bool,
+}
+
+impl StagedFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn publish(mut self) -> Result<(), CoreError> {
+        retry_shared(|| fs::rename(&self.tmp, &self.path)).map_err(|e| {
+            CoreError::Persistence(format!("rename {} -> {}: {e}", self.tmp.display(), self.path.display()))
+        })?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = retry_shared(|| fs::remove_file(&self.tmp));
+        }
+    }
+}
+
+pub(crate) fn stage_json<T: Serialize>(path: &Path, value: &Envelope<T>) -> Result<StagedFile, CoreError> {
+    stage_bytes(path, &to_json_bytes(path, value)?)
+}
+
+fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile, CoreError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| CoreError::Persistence(format!("create dir {}: {e}", parent.display())))?;
     }
     let tmp = tmp_path(path);
-    {
-        let mut f = retry_shared(|| fs::File::create(&tmp))
-            .map_err(|e| CoreError::Persistence(format!("create tmp {}: {e}", tmp.display())))?;
-        f.write_all(bytes)
-            .map_err(|e| CoreError::Persistence(format!("write tmp {}: {e}", tmp.display())))?;
-        f.sync_all()
-            .map_err(|e| CoreError::Persistence(format!("fsync tmp {}: {e}", tmp.display())))?;
-    }
-    retry_shared(|| fs::rename(&tmp, path))
-        .map_err(|e| CoreError::Persistence(format!("rename {} -> {}: {e}", tmp.display(), path.display())))?;
-    Ok(())
+    let mut f = retry_shared(|| fs::File::create(&tmp))
+        .map_err(|e| CoreError::Persistence(format!("create tmp {}: {e}", tmp.display())))?;
+    let staged = StagedFile { tmp, path: path.to_owned(), published: false };
+    f.write_all(bytes)
+        .map_err(|e| CoreError::Persistence(format!("write tmp {}: {e}", staged.tmp.display())))?;
+    f.sync_all()
+        .map_err(|e| CoreError::Persistence(format!("fsync tmp {}: {e}", staged.tmp.display())))?;
+    Ok(staged)
 }
 
 /// Shared envelope-parsing + version gate.
-fn parse_envelope<T: DeserializeOwned>(bytes: &[u8], path: &Path) -> Result<T, CoreError> {
+pub(crate) fn parse_envelope<T: DeserializeOwned>(bytes: &[u8], path: &Path) -> Result<T, CoreError> {
     let env: Envelope<T> = serde_json::from_slice(bytes)
         .map_err(|e| CoreError::Persistence(format!("parse {}: {e}", path.display())))?;
     if env.schema_version > SCHEMA_VERSION {

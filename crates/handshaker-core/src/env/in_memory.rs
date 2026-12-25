@@ -27,6 +27,7 @@ impl InMemoryEnvironmentStore {
                 name: "Default".to_string(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             }]),
         }
     }
@@ -54,10 +55,26 @@ impl EnvironmentStore for InMemoryEnvironmentStore {
         validate_env_name(&env.name)?;
         let mut guard = self.inner.write().expect("env store lock poisoned");
         match guard.iter_mut().find(|e| e.name == env.name) {
-            Some(slot) => *slot = env,
+            Some(slot) => *slot = Environment { postman_source: slot.postman_source, ..env },
             None => guard.push(env),
         }
         Ok(())
+    }
+
+    fn rename(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        super::rename_in_place(&mut guard, previous, env)
+    }
+
+    fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
+        if imported.is_empty() {
+            return Ok((0, 0));
+        }
+        Ok(self.prepare_import(imported)?.publish())
+    }
+
+    fn prepare_import(&self, imported: Vec<Environment>) -> Result<super::PendingImport<'_>, CoreError> {
+        super::PendingImport::new(self.inner.write().expect("env store lock poisoned"), imported)
     }
 
     fn delete(&self, name: &str) -> Result<(), CoreError> {
@@ -94,13 +111,13 @@ mod tests {
         let s = InMemoryEnvironmentStore::new();
         let mut vars = IndexMap::new();
         vars.insert("k".to_string(), "v1".to_string());
-        s.upsert(Environment { name: "e1".into(), variables: vars, color: None }).unwrap();
+        s.upsert(Environment { name: "e1".into(), variables: vars, color: None, postman_source: None }).unwrap();
         assert_eq!(s.get("e1").unwrap().variables.get("k"), Some(&"v1".to_string()));
 
         // Replace
         let mut vars2 = IndexMap::new();
         vars2.insert("k".to_string(), "v2".to_string());
-        s.upsert(Environment { name: "e1".into(), variables: vars2, color: None }).unwrap();
+        s.upsert(Environment { name: "e1".into(), variables: vars2, color: None, postman_source: None }).unwrap();
         assert_eq!(s.get("e1").unwrap().variables.get("k"), Some(&"v2".to_string()));
     }
 
@@ -111,6 +128,7 @@ mod tests {
             name: "".into(),
             variables: IndexMap::new(),
             color: None,
+            postman_source: None,
         }).unwrap_err();
         match err {
             CoreError::InvalidTarget(msg) => assert!(msg.contains("invalid env name")),
@@ -121,7 +139,7 @@ mod tests {
     #[test]
     fn delete_removes_silently_idempotent() {
         let s = InMemoryEnvironmentStore::new();
-        s.upsert(Environment { name: "e".into(), variables: IndexMap::new(), color: None }).unwrap();
+        s.upsert(Environment { name: "e".into(), variables: IndexMap::new(), color: None, postman_source: None }).unwrap();
         s.delete("e").unwrap();
         assert!(s.get("e").is_none());
         // Idempotent — delete missing returns Ok.
@@ -138,7 +156,7 @@ mod tests {
                 let name = format!("env_{i}");
                 let mut vars = IndexMap::new();
                 vars.insert("k".to_string(), format!("v_{i}"));
-                s.upsert(Environment { name, variables: vars, color: None }).unwrap();
+                s.upsert(Environment { name, variables: vars, color: None, postman_source: None }).unwrap();
                 let _ = s.list();
             }));
         }
@@ -149,7 +167,22 @@ mod tests {
     }
 
     fn named(name: &str) -> Environment {
-        Environment { name: name.into(), variables: IndexMap::new(), color: None }
+        Environment { name: name.into(), variables: IndexMap::new(), color: None, postman_source: None }
+    }
+
+    #[test]
+    fn import_counts_repeated_names_as_updates_and_rejects_invalid_batches() {
+        let store = InMemoryEnvironmentStore::new();
+        let mut first = named("dev");
+        first.variables.insert("a".into(), "1".into());
+        let mut second = named("dev");
+        second.variables.insert("b".into(), "2".into());
+        assert_eq!(store.merge_import(vec![first, second]).unwrap(), (1, 1));
+        let before = store.list();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].variables.len(), 2);
+        assert!(store.merge_import(vec![named("extra"), named("")]).is_err());
+        assert_eq!(store.list(), before);
     }
 
     #[test]
@@ -170,7 +203,7 @@ mod tests {
         }
         let mut vars = IndexMap::new();
         vars.insert("k".to_string(), "v".to_string());
-        s.upsert(Environment { name: "b".into(), variables: vars, color: None }).unwrap();
+        s.upsert(Environment { name: "b".into(), variables: vars, color: None, postman_source: None }).unwrap();
         let names: Vec<_> = s.list().into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(s.get("b").unwrap().variables.get("k"), Some(&"v".to_string()));

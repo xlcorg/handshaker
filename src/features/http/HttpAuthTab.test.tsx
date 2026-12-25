@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import type { RequestAuthIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { RequestAuthIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 import { HttpAuthTab } from "./HttpAuthTab";
 
@@ -29,6 +29,25 @@ function renderTab(auth: RequestAuthIpc, collection: { name: string; auth: Saved
 }
 
 describe("HttpAuthTab", () => {
+  it("describes inherited Basic auth without displaying credentials", () => {
+    const auth = { kind: "basic", username: "account", password: "hidden" } as const;
+    renderTab({ kind: "inherit" }, { name: "Notes", auth });
+    expect(screen.getByText(copy.applies(messages.catalog.overview.auth.kinds.basic, "Notes"))).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/account|hidden/);
+  });
+
+  it("preserves imported Basic overrides until the user chooses inheritance", async () => {
+    const config: SavedAuthConfigIpc = { kind: "basic", username: "user", password: "{{token}}", environments: ["dev"] };
+    const onChange = renderTab({ kind: "override", config }, null);
+    await act(async () => {}); // Let the environment picker finish loading.
+    fireEvent.change(screen.getByLabelText(messages.catalog.overview.auth.username), { target: { value: "{{user}}" } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      kind: "override", config: { ...config, username: "{{user}}" },
+    });
+    fireEvent.click(screen.getByRole("radio", { name: copy.inherit }));
+    expect(onChange).toHaveBeenLastCalledWith({ kind: "inherit" });
+  });
+
   it("shows the inherit sentence, writes explicit none, and the first Bearer click is not none", () => {
     const onChange = renderTab({ kind: "inherit" }, { name: "Notes", auth: bearer });
     expect(screen.getByText(copy.applies(messages.catalog.overview.auth.kinds.bearer, "Notes"))).toBeInTheDocument();

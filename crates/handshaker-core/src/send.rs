@@ -806,6 +806,7 @@ pub(crate) mod tests {
             name: "dev".into(),
             variables,
             color: None,
+            postman_source: None,
         }
     }
 
@@ -1323,6 +1324,7 @@ pub(crate) mod tests {
                     text: r#"{"sku":"a"}"#.into(),
                 },
                 auth,
+                import_review: None,
             }
         }
 

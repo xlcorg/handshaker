@@ -13,7 +13,7 @@ import type {
   HttpResponseIpc,
   HttpSendReportIpc,
   HttpTemplateIpc,
-} from "@/ipc/bindings";
+} from "@/ipc/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 // Monaco never mounts in jsdom; the stub exposes what the panel wires into it.
@@ -153,6 +153,35 @@ describe("Focus with an HTTP draft", () => {
     expect(
       screen.getByRole("button", { name: messages.workflow.addressBar.send }),
     ).toBeEnabled();
+  });
+
+  it.each([
+    { multipart: true, ntlm: false },
+    { multipart: false, ntlm: true },
+    { multipart: true, ntlm: true },
+  ])("holds Send until the imported request is reviewed ($multipart, $ntlm)", async (review) => {
+    const user = userEvent.setup();
+    const copy = messages.http.importReview;
+    workflowStore.setDraft(newHttpStep({ template: { ...template, import_review: review } }));
+    await renderFocus();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(copy.title);
+    expect(alert.textContent?.includes(copy.multipart)).toBe(review.multipart);
+    expect(alert.textContent?.includes(copy.ntlm)).toBe(review.ntlm);
+
+    const send = screen.getByRole("button", { name: messages.workflow.addressBar.send });
+    const url = "https://api.test/updated";
+    fireEvent.change(screen.getByLabelText(messages.http.addressBar.url), { target: { value: url } });
+    expect(send).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+    expect(api.httpSend).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: copy.confirm }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(httpDraft().template.import_review).toBeUndefined();
+    expect(httpDraft().template.url_template).toBe(url);
+    expect(send).toBeEnabled();
+    expect(api.httpSend).not.toHaveBeenCalled();
   });
 
   it("Send passes the template and resolve context, then shows status, reason, body and headers", async () => {

@@ -8,7 +8,7 @@ import type {
   SavedAuthConfigIpc,
   MessageSchemaIpc,
   ResolutionReportIpc,
-} from "@/ipc/bindings";
+} from "@/ipc/client";
 import type { VarCandidate } from "@/features/vars/candidates";
 import { usePrefs } from "@/lib/use-prefs";
 import { MetadataEditor } from "./MetadataEditor";
@@ -18,6 +18,8 @@ import { RequestMcpSettings } from "@/features/mcp/RequestMcpSettings";
 import type { ResolveKey } from "./resolveKey";
 
 type Tab = "request" | "metadata" | "auth" | "settings";
+
+const copy = messages.workflow.requestTabs;
 
 export interface RequestTabsProps {
   step: Step;
@@ -62,20 +64,20 @@ export function RequestTabs({
           value={tab}
           onChange={setTab}
           items={[
-            { value: "request", label: "Request" },
-            { value: "metadata", label: "Metadata" },
-            { value: "auth", label: "Auth" },
+            { value: "request", label: copy.request },
+            { value: "metadata", label: copy.metadata },
+            { value: "auth", label: copy.auth },
             { value: "settings", label: messages.settings.mcp.tab },
           ]}
         />
         {tab === "request" ? (
           <div className="ml-auto flex items-center gap-1">
-            <Tooltip content="Field hints">
+            <Tooltip content={copy.fieldHints}>
               <Button
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => setPref("bodyHints", !prefs.bodyHints)}
-                aria-label="Toggle field hints"
+                aria-label={copy.toggleFieldHints}
                 aria-pressed={prefs.bodyHints}
                 className={
                   prefs.bodyHints
@@ -87,13 +89,13 @@ export function RequestTabs({
               </Button>
             </Tooltip>
             {onResetTemplate ? (
-              <Tooltip content="Reset body to template">
+              <Tooltip content={copy.resetTemplate}>
                 <Button
                   variant="ghost"
                   size="icon-xs"
                   onClick={onResetTemplate}
                   disabled={step.method.trim().length === 0}
-                  aria-label="Reset body to template"
+                  aria-label={copy.resetTemplate}
                   className="text-muted-foreground hover:text-foreground"
                 >
                   <RotateCcw />
@@ -141,24 +143,27 @@ export function AuthReadOnly({ auth }: { auth: SavedAuthConfigIpc }) {
   return (
     <div className="space-y-2 p-3.5 text-xs">
       <div className="text-muted-foreground">
-        {messages.workflow.requestTabs.authInherited}
+        {copy.authEffective}
       </div>
       <div className="rounded-md border border-border bg-card p-3 font-mono">
-        <div>kind: {auth.kind}</div>
+        <div>{copy.authKind(auth.kind)}</div>
+        {auth.kind === "basic" && (
+          <div>{copy.basicUsername(auth.username)}</div>
+        )}
         {auth.kind === "env_var" ? (
           <>
-            <div>variable: {auth.env_var}</div>
-            <div>header: {auth.header_name}</div>
-            <div>prefix: {auth.prefix}</div>
+            <div>{copy.variable(auth.env_var)}</div>
+            <div>{copy.header(auth.header_name)}</div>
+            <div>{copy.prefix(auth.prefix)}</div>
           </>
         ) : null}
         {auth.kind === "oauth2_client_credentials" ? (
           <>
-            <div>token_url: {auth.token_url}</div>
-            <div>client_id: {auth.client_id}</div>
-            <div>header: {auth.header_name}</div>
+            <div>{copy.tokenUrl(auth.token_url)}</div>
+            <div>{copy.clientId(auth.client_id)}</div>
+            {auth.header_name && <div>{copy.header(auth.header_name)}</div>}
             {auth.scopes.length > 0 ? (
-              <div>scopes: {auth.scopes.join(" ")}</div>
+              <div>{copy.scopes(auth.scopes)}</div>
             ) : null}
           </>
         ) : null}

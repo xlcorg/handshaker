@@ -272,6 +272,7 @@ mod tests {
                 name: "prod".into(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
         state
@@ -280,6 +281,7 @@ mod tests {
                 name: "stage".into(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
         let folder = Item::Folder(Folder {
@@ -440,6 +442,7 @@ mod tests {
                 name: "production".into(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
         state

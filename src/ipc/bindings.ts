@@ -304,6 +304,20 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async envRename(
+    previous: string,
+    env: EnvironmentIpc,
+  ): Promise<Result<null, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("env_rename", { previous, env }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async envDelete(name: string): Promise<Result<null, IpcError>> {
     try {
       return { status: "ok", data: await TAURI_INVOKE("env_delete", { name }) };
@@ -884,12 +898,12 @@ export const commands = {
     }
   },
   async bundleImportInspect(
-    path: string,
+    paths: string[],
   ): Promise<Result<ImportSummaryIpc, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("bundle_import_inspect", { path }),
+        data: await TAURI_INVOKE("bundle_import_inspect", { paths }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -897,12 +911,13 @@ export const commands = {
     }
   },
   async bundleImportApply(
-    path: string,
+    paths: string[],
+    fingerprint: string,
   ): Promise<Result<ImportResultIpc, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("bundle_import_apply", { path }),
+        data: await TAURI_INVOKE("bundle_import_apply", { paths, fingerprint }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -1216,6 +1231,7 @@ export type HttpBodyIpc =
 export type HttpEndingIpc =
   | { type: "status"; code: number }
   | { type: "fault"; kind: string };
+export type HttpImportReviewIpc = { multipart: boolean; ntlm: boolean };
 export type HttpMethodIpc =
   | "GET"
   | "POST"
@@ -1264,7 +1280,26 @@ export type HttpTemplateIpc = {
   headers: MetadataRowIpc[];
   body: HttpBodyIpc;
   auth: RequestAuthIpc;
+  import_review?: HttpImportReviewIpc;
 };
+export type ImportProblemIpc =
+  | { type: "read_failed" }
+  | { type: "too_many_files" }
+  | { type: "too_large" }
+  | { type: "too_deep" }
+  | { type: "invalid_json"; line: number; column: number }
+  | { type: "invalid_yaml" }
+  | { type: "invalid_definition" }
+  | { type: "invalid_archive" }
+  | { type: "unsafe_archive_path" }
+  | { type: "invalid_backup" }
+  | { type: "mixed_formats" }
+  | { type: "unsupported_format" }
+  | { type: "no_data" }
+  | { type: "duplicate_environment" }
+  | { type: "duplicate_collection" }
+  | { type: "duplicate_item" }
+  | { type: "protected_collection"; name: string };
 /**
  * Result of applying an import (merge).
  */
@@ -1282,6 +1317,8 @@ export type ImportSummaryIpc = {
   collections_existing: number;
   environments_total: number;
   environments_existing: number;
+  fingerprint: string;
+  postman: PostmanImportIpc[];
 };
 export type InvokeOutcomeIpc = {
   status_code: number;
@@ -1297,6 +1334,11 @@ export type InvokeOutcomeIpc = {
 };
 export type IpcError =
   | { type: "InvalidTarget"; message: string }
+  | { type: "EnvironmentNameTaken" }
+  | { type: "EnvironmentNotFound" }
+  | { type: "EnvironmentImportConflict" }
+  | { type: "ImportChanged" }
+  | { type: "Import"; problem: ImportProblemIpc }
   | { type: "NotConnected" }
   | { type: "ReflectionDisabled"; hint: string }
   | { type: "Reflection"; message: string }
@@ -1457,6 +1499,23 @@ export type OutboundMessageIpc = {
   preview: string;
   json: string;
 };
+export type PostmanImportIpc = {
+  kind: PostmanKindIpc;
+  existing: boolean;
+  skipped_everything: boolean;
+  name: string;
+  requests: number;
+  grpc_requests: number;
+  review_requests: number;
+  variables: number;
+  skipped_variables: number;
+  skipped_method: number;
+  skipped_body: number;
+  skipped_auth: number;
+  skipped_invalid: number;
+  has_scripts: boolean;
+};
+export type PostmanKindIpc = "collection" | "environment" | "globals";
 export type PreconditionViolationIpc = {
   kind: string;
   subject: string;
@@ -1521,6 +1580,13 @@ export type RestorePreviewIpc = {
 };
 export type SavedAuthConfigIpc =
   | { kind: "none" }
+  | { kind: "off" }
+  | {
+      kind: "basic";
+      username: string;
+      password: string;
+      environments?: string[];
+    }
   | {
       kind: "env_var";
       env_var: string;

@@ -3,13 +3,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import type { EnvironmentIpc } from "@/ipc/bindings";
-
 vi.mock("@/ipc/client", () => ({
   ipc: {
     envList: vi.fn(),
     envActiveGet: vi.fn(),
     envUpsert: vi.fn(),
+    envRename: vi.fn(),
     envActiveSet: vi.fn(),
     envDelete: vi.fn(),
     envReorder: vi.fn(),
@@ -17,7 +16,7 @@ vi.mock("@/ipc/client", () => ({
   },
 }));
 
-import { ipc } from "@/ipc/client";
+import { ipc, type EnvironmentIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 
 import { EnvEditorDialog } from "./EnvEditorDialog";
@@ -50,6 +49,13 @@ function installStore(
   vi.mocked(ipc.envList).mockImplementation(async () => clone(store.envs));
   vi.mocked(ipc.envActiveGet).mockImplementation(async () => store.active);
   vi.mocked(ipc.envUpsert).mockImplementation(async (env) => write(env));
+  vi.mocked(ipc.envRename).mockImplementation(async (previous, env) => {
+    const index = store.envs.findIndex((e) => e.name === previous);
+    if (index < 0 || store.envs.some((e) => e.name === env.name))
+      throw { type: "InvalidTarget" };
+    store.envs[index] = clone([env])[0];
+    if (store.active === previous) store.active = env.name;
+  });
   vi.mocked(ipc.envActiveSet).mockImplementation(async (name) => {
     if (name !== null && !store.envs.some((e) => e.name === name)) {
       throw { type: "NotFound", message: `unknown environment ${name}` };
@@ -858,6 +864,20 @@ describe("create", () => {
 });
 
 describe("rename", () => {
+  it("keeps the current position when a preceding environment was deleted after opening", async () => {
+    installStore([STAGE, PROD, { ...PROD, name: "local" }], "prod");
+    const user = userEvent.setup();
+    const spies = renderEditor("prod");
+    await user.click(screen.getByRole("button", { name: m.renameAria }));
+    await ipc.envDelete("stage");
+    const input = screen.getByLabelText(m.nameLabel);
+    await user.clear(input);
+    await user.type(input, "production{Enter}");
+    await waitFor(() => expect(spies.onStored).toHaveBeenCalled());
+    expect(store.envs.map((env) => env.name)).toEqual(["production", "local"]);
+    expect(ipc.envReorder).not.toHaveBeenCalled();
+  });
+
   it("renaming the active environment keeps it active, and Enter returns focus to Rename", async () => {
     const user = userEvent.setup();
     const spies = renderEditor("prod");
@@ -871,6 +891,13 @@ describe("rename", () => {
       expect(spies.onStored).toHaveBeenCalledWith({ activated: "production" }),
     );
     expect(store.active).toBe("production");
+    expect(ipc.envRename).toHaveBeenCalledWith("prod", {
+      ...PROD,
+      name: "production",
+    });
+    expect(ipc.envUpsert).not.toHaveBeenCalled();
+    expect(ipc.envActiveSet).not.toHaveBeenCalled();
+    expect(ipc.envDelete).not.toHaveBeenCalled();
     expect(store.envs.map((env) => env.name)).toEqual(["production"]);
     await waitFor(() =>
       expect(envRow("production")).toHaveAttribute("aria-current", "true"),

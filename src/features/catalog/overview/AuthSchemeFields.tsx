@@ -6,8 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { ResolutionReportIpc } from "@/ipc/bindings";
-import { ipc } from "@/ipc/client";
+import { ipc, type ResolutionReportIpc } from "@/ipc/client";
 import { EnvVarField } from "./EnvVarField";
 import { formToConfig, type AuthForm } from "./authConfigMap";
 import { faultFromUnknown } from "@/features/workflow/netDiagnostics";
@@ -56,18 +55,20 @@ export function AuthSchemeFields({
   variables,
 }: AuthSchemeFieldsProps) {
   // A plain function (not a component) keeps the <input> reconciled by position, so
-  // editing one OAuth2 field never remounts and drops focus.
-  const oauthField = (opts: {
+  // editing a field never remounts and drops focus.
+  const templateField = (opts: {
     value: string;
     onChange: (v: string) => void;
     ariaLabel: string;
     placeholder?: string;
+    masked?: boolean;
   }) => (
     <VarHighlightInput
       value={opts.value}
       onChange={opts.onChange}
       ariaLabel={opts.ariaLabel}
       placeholder={opts.placeholder}
+      masked={opts.masked}
       resolver={resolver}
       resolveKey={resolveKey}
       variables={variables}
@@ -174,6 +175,33 @@ export function AuthSchemeFields({
         <EnvVarField label={m.tokenLabel} value={form.envVar} onChange={(v) => patch({ envVar: v })} placeholder={m.tokenPlaceholder} />
       )}
 
+      {form.kind === "basic" && (
+        <div className="grid gap-2">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid min-w-0 gap-1.5">
+              <Label className="text-xs">{m.username}</Label>
+              {templateField({
+                value: form.username,
+                onChange: (username) => patch({ username }),
+                ariaLabel: m.username,
+                placeholder: m.usernamePlaceholder,
+              })}
+            </div>
+            <div className="grid min-w-0 gap-1.5">
+              <Label className="text-xs">{m.password}</Label>
+              {templateField({
+                value: form.password,
+                onChange: (password) => patch({ password }),
+                ariaLabel: m.password,
+                placeholder: m.passwordPlaceholder,
+                masked: true,
+              })}
+            </div>
+          </div>
+          <p className="text-[11px] text-muted-foreground">{m.basicHint}</p>
+        </div>
+      )}
+
       {form.kind === "apikey" && (
         <>
           <div className="grid grid-cols-2 gap-3">
@@ -194,7 +222,7 @@ export function AuthSchemeFields({
         <div className="grid gap-3">
           <div className="grid gap-1.5">
             <Label className="text-xs">{m.tokenUrl}</Label>
-            {oauthField({
+            {templateField({
               value: form.tokenUrl,
               onChange: (v) => patch({ tokenUrl: v }),
               ariaLabel: m.tokenUrl,
@@ -204,7 +232,7 @@ export function AuthSchemeFields({
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
               <Label className="text-xs">{m.clientId}</Label>
-              {oauthField({
+              {templateField({
                 value: form.clientId,
                 onChange: (v) => patch({ clientId: v }),
                 ariaLabel: m.clientId,
@@ -212,7 +240,7 @@ export function AuthSchemeFields({
             </div>
             <div className="grid gap-1.5">
               <Label className="text-xs">{m.clientSecret}</Label>
-              {oauthField({
+              {templateField({
                 value: form.clientSecret,
                 onChange: (v) => patch({ clientSecret: v }),
                 ariaLabel: m.clientSecret,
@@ -222,7 +250,7 @@ export function AuthSchemeFields({
           </div>
           <div className="grid gap-1.5">
             <Label className="text-xs">{m.scope}</Label>
-            {oauthField({
+            {templateField({
               value: form.scope,
               onChange: (v) => patch({ scope: v }),
               ariaLabel: m.scope,
