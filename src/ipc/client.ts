@@ -400,17 +400,18 @@ export async function bundleExport(
 }
 
 export async function bundleImportInspect(
-  path: string,
+  paths: string[],
 ): Promise<ImportSummaryIpc> {
-  const r = await commands.bundleImportInspect(path);
+  const r = await commands.bundleImportInspect(paths);
   if (r.status === "error") throw r.error;
   return r.data;
 }
 
 export async function bundleImportApply(
-  path: string,
+  paths: string[],
+  fingerprint: string,
 ): Promise<ImportResultIpc> {
-  const r = await commands.bundleImportApply(path);
+  const r = await commands.bundleImportApply(paths, fingerprint);
   if (r.status === "error") throw r.error;
   return r.data;
 }

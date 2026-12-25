@@ -35,8 +35,8 @@ export const messages = {
       newWorkflow: "New workflow",
     },
     requestTabs: {
-      authInherited:
-        "Auth is inherited from the service (configured in the service panel).",
+      authEffective: "Effective authentication for this request",
+      basicUsername: (username: string) => `Username · ${username}`,
     },
     tls: {
       // Tri-state address-bar lock. `override` is the per-request choice; `defaultTls`
@@ -217,10 +217,56 @@ export const messages = {
         roots_removed: "Collections removed",
       },
     },
+    transfer: {
+      exportFilter: "Handshaker export",
+      importFilter: "Handshaker or Postman exports",
+      failed: "Operation failed",
+      preparing: "Preparing import…",
+      importing: "Importing collections and environments…",
+      exported: "Exported",
+      imported: (added: number, updated: number) =>
+        `Imported — ${added} added, ${updated} updated`,
+    },
     importDialog: {
       title: "Import collections?",
       cancel: "Cancel",
       confirm: "Import",
+      postman: {
+        title: "Import from Postman?",
+        kinds: {
+          collection: "Collection",
+          environment: "Environment",
+          globals: "Globals",
+        },
+        totals: (collections: number, environments: number) =>
+          `${collections} ${collections === 1 ? "collection" : "collections"} · ${environments} ${environments === 1 ? "environment" : "environments"}`,
+        counts: (requests: number, grpc: number, variables: number) => {
+          const vars = `${variables} ${variables === 1 ? "variable" : "variables"}`;
+          return requests > 0 ? `${requests - grpc} HTTP · ${grpc} gRPC · ${vars}` : vars;
+        },
+        globals: "Globals become a regular environment. Select it to use those variables.",
+        merge: (n: number) =>
+          `${n} ${n === 1 ? "item already exists" : "items already exist"}. Imported requests and variables replace matching ones. Local additions are kept.`,
+        sources: "Postman import details",
+        review: (n: number) => `${n} ${n === 1 ? "request needs" : "requests need"} review`,
+        reviewHint: "Check for omitted uploads, NTLM credentials or missing URLs before sending.",
+        update: "Update",
+        skipped: "Skipped",
+        skippedTotals: (requests: number, variables: number) => {
+          const parts = [];
+          if (requests) parts.push(`${requests} ${requests === 1 ? "request" : "requests"}`);
+          if (variables) parts.push(`${variables} ${variables === 1 ? "variable" : "variables"}`);
+          return `${parts.join(" and ")} skipped`;
+        },
+        method: "Unsupported method",
+        body: "Unsupported body",
+        auth: "Unsupported authorization",
+        invalid: "Invalid request",
+        variable: "Skipped variable",
+        scripts: "Postman scripts are skipped and never run.",
+        empty: "No supported requests or variables to import.",
+        plaintext: "Imported values, including secrets, are stored in plain text on this device.",
+      },
       body: (
         collections: number,
         environments: number,
@@ -299,12 +345,18 @@ export const messages = {
         kinds: {
           none: "None",
           bearer: "Bearer",
+          basic: "Basic",
           apikey: "API key",
           oauth2: "OAuth2",
         },
         /** Empty-state copy for the `none` kind. */
         none: "No authentication is attached to this collection's requests.",
         tokenLabel: "Token",
+        username: "Username",
+        password: "Password",
+        usernamePlaceholder: "{{username}}",
+        passwordPlaceholder: "{{password}}",
+        basicHint: "Use variables for credentials. Literal passwords are saved in plain text.",
         tokenPlaceholder: "BEARER_TOKEN_VAR",
         headerName: "Header name",
         /** Grey placeholder = the kind default (shown when the field is left empty). */
@@ -341,9 +393,9 @@ export const messages = {
         /** Default placeholder for the shared env-var field subcomponent. */
         envVarNamePlaceholder: "ENV_VAR_NAME",
         /** Footer hint; the `{{variables}}` sample stays a <code> element in the component. */
-        hintBefore: "OAuth2 fields accept",
+        hintBefore: "Basic and OAuth2 fields accept",
         hintAfter:
-          "; put the client secret in an environment variable. Bearer / API key reference an OS env-var name.",
+          ". Bearer and API key use an OS environment variable name.",
       },
       variables: {
         title: "Variables",
@@ -745,6 +797,10 @@ export const messages = {
       importExport: "Import / Export",
       about: "About",
     },
+    importExport: {
+      exportHint: "Save all collections and environments to a JSON file.",
+      importHint: "Choose a Handshaker export or select Postman JSON and ZIP files together. Nothing is deleted.",
+    },
     history: {
       group: "Call history",
       confirmClear: "Confirm before clearing",
@@ -871,6 +927,12 @@ export const messages = {
   },
   http: {
     draft: { newRequest: "New HTTP request" },
+    importReview: {
+      title: "Review this imported request to enable sending",
+      multipart: "Multipart text fields became URL-encoded form fields. File uploads were omitted.",
+      ntlm: "NTLM credentials were omitted. Choose a supported method in Auth.",
+      confirm: "Mark as reviewed",
+    },
     addressBar: {
       method: "HTTP method",
       url: "Request URL",

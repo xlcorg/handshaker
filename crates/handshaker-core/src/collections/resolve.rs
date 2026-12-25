@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use crate::auth::oauth2::TokenResponse;
 use crate::auth::{
-    materialize_env_var, pick_auth_config, AuthCredentials, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig,
-    TokenSource,
+    materialize_basic, materialize_env_var, pick_auth_config, AuthCredentials, BasicAuthConfig,
+    EnvVarAuthConfig, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig, TokenSource,
 };
 use crate::env::Environment;
 use crate::error::CoreError;
@@ -68,18 +68,20 @@ impl<'a> Resolution<'a> {
         sendable(rows).map(|row| (self.take(&row.key), self.take(&row.value))).collect()
     }
 
-    /// Request then collection, env-gated. An OAuth2 pick's token_url, client_id,
-    /// client_secret and scopes resolve into this accumulator, so an unresolved one is
-    /// reported alongside the request's own vars.
+    /// Resolve the selected scheme's templates in the same accumulator as request fields.
     pub(crate) fn pick_auth(&mut self, request_auth: &RequestAuth) -> AuthPick {
         let collection_auth = self.collection.map(|c| &c.auth);
-        let picked =
-            pick_auth_config(request_auth, collection_auth, self.active_env.map(|e| e.name.as_str())).cloned();
-        let oauth = match &picked {
-            Some(SavedAuthConfig::OAuth2ClientCredentials(c)) => Some(self.oauth_fields(c)),
-            _ => None,
-        };
-        AuthPick { picked, oauth }
+        let active = self.active_env.map(|e| e.name.as_str());
+        match pick_auth_config(request_auth, collection_auth, active) {
+            None | Some(SavedAuthConfig::None) => AuthPick::None,
+            Some(SavedAuthConfig::EnvVar(c)) => AuthPick::EnvVar(c.clone()),
+            Some(SavedAuthConfig::Basic(c)) => AuthPick::Basic {
+                template: c.clone(),
+                username: self.take(&c.username),
+                password: self.take(&c.password),
+            },
+            Some(SavedAuthConfig::OAuth2ClientCredentials(c)) => AuthPick::OAuth2(c.clone(), self.oauth_fields(c)),
+        }
     }
 
     /// Env scope only. Collection vars are not a parameter: a name that exists only on
@@ -118,12 +120,14 @@ fn sendable(rows: &[MetadataRow]) -> impl Iterator<Item = &MetadataRow> {
 }
 
 /// The auth pick, before materialization. Only `Settled::materialize` consumes it.
-pub(crate) struct AuthPick {
-    picked: Option<SavedAuthConfig>,
-    oauth: Option<OAuthSlots>,
+pub(crate) enum AuthPick {
+    None,
+    EnvVar(EnvVarAuthConfig),
+    Basic { template: BasicAuthConfig, username: Slot, password: Slot },
+    OAuth2(OAuth2ClientCredentialsConfig, OAuthSlots),
 }
 
-struct OAuthSlots {
+pub(crate) struct OAuthSlots {
     token_url: Slot,
     client_id: Slot,
     client_secret: Slot,
@@ -148,16 +152,20 @@ impl Settled<'_> {
         self.collection.is_some_and(|c| c.skip_tls_verify)
     }
 
-    /// EnvVar reads the OS env var; OAuth2 asks `tokens` with the resolved config.
+    /// Only the original templates go into the auth report.
     pub(crate) async fn materialize(&mut self, pick: AuthPick, tokens: &dyn TokenSource) -> Result<CallAuth, CoreError> {
-        let AuthPick { picked, oauth } = pick;
-        let (header, oauth) = match (&picked, oauth) {
-            (Some(SavedAuthConfig::EnvVar(c)), _) => (Some(materialize_env_var(c)?), None),
-            (Some(SavedAuthConfig::OAuth2ClientCredentials(c)), Some(slots)) => {
-                let cfg = self.oauth_resolved(c, slots);
-                (Some(tokens.header_for(&cfg).await?), Some(cfg))
+        let (header, oauth, picked) = match pick {
+            AuthPick::None => (None, None, None),
+            AuthPick::EnvVar(c) => (Some(materialize_env_var(&c)?), None, Some(SavedAuthConfig::EnvVar(c))),
+            AuthPick::Basic { template, username, password } => {
+                let creds = materialize_basic(&self.text(username), &self.text(password))?;
+                (Some(creds), None, Some(SavedAuthConfig::Basic(template)))
             }
-            _ => (None, None),
+            AuthPick::OAuth2(template, slots) => {
+                let cfg = self.oauth_resolved(&template, slots);
+                let creds = tokens.header_for(&cfg).await?;
+                (Some(creds), Some(cfg), Some(SavedAuthConfig::OAuth2ClientCredentials(template)))
+            }
         };
         Ok(CallAuth { header, oauth, picked })
     }
@@ -483,6 +491,57 @@ mod tests {
             expanded: false,
             links: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn basic_resolves_for_http_and_grpc_but_reports_only_the_authored_templates() {
+        use crate::collections::HttpTemplate;
+        use crate::http::{request::prepare, HttpBody, HttpMethod};
+        use crate::send::tests::NoBuiltins;
+
+        let basic = SavedAuthConfig::Basic(BasicAuthConfig {
+            username: "{{user}}".into(),
+            password: "{{pass}}".into(),
+            environments: vec![],
+        });
+        let mut coll = base_collection(&[("user", "foo"), ("pass", "overridden")]);
+        coll.auth = basic.clone();
+        let active = env("dev", &[("pass", "bar")]);
+        let req = req_with_auth(SavedAuthConfig::None);
+        let grpc = resolve_request(&req, Some(&coll), Some(&active), &FakeTokens).await.unwrap();
+        assert_eq!(grpc.auth.header().unwrap().header_value, "Basic Zm9vOmJhcg==");
+        assert_eq!(grpc.auth.into_picked(), Some(basic.clone()));
+
+        let template = HttpTemplate {
+            method: HttpMethod::Get,
+            url_template: "https://example.test".into(),
+            query: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            auth: RequestAuth::Override(basic.clone()),
+            import_review: None,
+        };
+        let http = prepare(&template, Some(&coll), Some(&active), &FakeTokens, &NoBuiltins, None, None)
+            .await
+            .unwrap();
+        assert_eq!(http.request.headers, [("authorization".to_string(), "Basic Zm9vOmJhcg==".to_string())]);
+        assert_eq!(http.auth.into_picked(), Some(basic));
+    }
+
+    #[tokio::test]
+    async fn basic_errors_do_not_echo_resolved_credentials() {
+        let req = req_with_auth(SavedAuthConfig::Basic(BasicAuthConfig {
+            username: "{{user}}".into(),
+            password: "{{pass}}".into(),
+            environments: vec![],
+        }));
+        let missing = resolve_request(&req, None, None, &FakeTokens).await.unwrap_err();
+        assert!(matches!(missing, CoreError::ResolveFailed { unresolved, .. } if unresolved == ["user", "pass"]));
+        let active = env("dev", &[("user", "bad:name"), ("pass", "hidden")]);
+        let invalid = resolve_request(&req, None, Some(&active), &FakeTokens).await.unwrap_err();
+        assert!(matches!(invalid, CoreError::Auth(_)));
+        assert!(!invalid.to_string().contains("bad:name"));
+        assert!(!invalid.to_string().contains("hidden"));
     }
 
     #[tokio::test]

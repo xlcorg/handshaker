@@ -1,7 +1,7 @@
 //! Plain HTTP DTOs.
 
 use handshaker_core::auth::RequestAuth;
-use handshaker_core::collections::HttpTemplate;
+use handshaker_core::collections::{HttpImportReview, HttpTemplate};
 use handshaker_core::http::{
     HeaderRow, HttpBody, HttpMethod, HttpResponse, ResponseBody, Truncation, UrlProblem,
 };
@@ -107,6 +107,12 @@ impl RequestAuthIpc {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HttpImportReviewIpc {
+    pub multipart: bool,
+    pub ntlm: bool,
+}
+
 /// The HTTP request as authored: `{{var}}` intact, disabled and keyless rows included.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct HttpTemplateIpc {
@@ -116,6 +122,9 @@ pub struct HttpTemplateIpc {
     pub headers: Vec<MetadataRowIpc>,
     pub body: HttpBodyIpc,
     pub auth: RequestAuthIpc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = HttpImportReviewIpc)]
+    pub import_review: Option<HttpImportReviewIpc>,
 }
 
 impl HttpTemplateIpc {
@@ -131,6 +140,10 @@ impl HttpTemplateIpc {
                 .collect(),
             body: HttpBodyIpc::from_core(t.body),
             auth: RequestAuthIpc::from_core(t.auth),
+            import_review: t.import_review.map(|r| HttpImportReviewIpc {
+                multipart: r.multipart,
+                ntlm: r.ntlm,
+            }),
         }
     }
 
@@ -150,6 +163,10 @@ impl HttpTemplateIpc {
                 .collect(),
             body: self.body.into_core(),
             auth: self.auth.into_core(),
+            import_review: self.import_review.map(|r| HttpImportReview {
+                multipart: r.multipart,
+                ntlm: r.ntlm,
+            }),
         }
     }
 }
@@ -292,6 +309,39 @@ fn saturate_u32(v: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_review_survives_storage_and_ipc_and_is_absent_for_legacy_requests() {
+        let legacy = serde_json::json!({
+            "method":"POST", "url_template":"https://example.test", "query":[], "headers":[],
+            "body":{"kind":"none"}, "auth":{"kind":"inherit"}
+        });
+        let mut template: HttpTemplateIpc = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&template).unwrap(), legacy);
+        assert!(template.clone().into_core().import_review.is_none());
+
+        let review = HttpImportReviewIpc {
+            multipart: true,
+            ntlm: false,
+        };
+        template.import_review = Some(review);
+        let core = template.into_core();
+        assert_eq!(
+            core.import_review,
+            Some(HttpImportReview {
+                multipart: true,
+                ntlm: false
+            })
+        );
+        let stored = serde_json::to_value(core).unwrap();
+        let back = HttpTemplateIpc::from_core(serde_json::from_value(stored).unwrap());
+        assert_eq!(back.import_review, Some(review));
+        let wire = serde_json::to_value(back).unwrap();
+        assert_eq!(
+            wire["import_review"],
+            serde_json::json!({"multipart":true,"ntlm":false})
+        );
+    }
 
     #[test]
     fn file_none_is_inherit_and_file_off_is_an_override() {

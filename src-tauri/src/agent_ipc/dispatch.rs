@@ -851,6 +851,7 @@ fn picked_auth(auth: &Option<SavedAuthConfig>) -> &'static str {
 fn saved_kind(auth: &SavedAuthConfig) -> &'static str {
     match auth {
         SavedAuthConfig::None => "none",
+        SavedAuthConfig::Basic(_) => "basic",
         SavedAuthConfig::EnvVar(_) => "env_var",
         SavedAuthConfig::OAuth2ClientCredentials(_) => "oauth2_client_credentials",
     }
@@ -902,10 +903,13 @@ fn secrets_of(
 }
 
 fn push_secret(secrets: &mut Vec<String>, auth: Option<&SavedAuthConfig>) {
-    if let Some(SavedAuthConfig::OAuth2ClientCredentials(cfg)) = auth {
-        if cfg.client_secret.len() >= 6 {
-            secrets.push(cfg.client_secret.clone());
-        }
+    let secret = match auth {
+        Some(SavedAuthConfig::Basic(cfg)) => &cfg.password,
+        Some(SavedAuthConfig::OAuth2ClientCredentials(cfg)) => &cfg.client_secret,
+        _ => return,
+    };
+    if secret.len() >= 6 {
+        secrets.push(secret.clone());
     }
 }
 

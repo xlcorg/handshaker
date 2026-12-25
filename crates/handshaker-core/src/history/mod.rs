@@ -470,6 +470,7 @@ pub(crate) mod testing {
             headers: vec![],
             body: HttpBody::None,
             auth: RequestAuth::Inherit,
+            import_review: None,
         }
     }
 

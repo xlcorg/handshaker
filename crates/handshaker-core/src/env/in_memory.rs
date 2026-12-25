@@ -60,6 +60,16 @@ impl EnvironmentStore for InMemoryEnvironmentStore {
         Ok(())
     }
 
+    fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
+        if imported.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        let (next, added, updated) = super::merged_import(&guard, imported)?;
+        *guard = next;
+        Ok((added, updated))
+    }
+
     fn delete(&self, name: &str) -> Result<(), CoreError> {
         self.inner
             .write()
@@ -150,6 +160,21 @@ mod tests {
 
     fn named(name: &str) -> Environment {
         Environment { name: name.into(), variables: IndexMap::new(), color: None }
+    }
+
+    #[test]
+    fn import_counts_repeated_names_as_updates_and_rejects_invalid_batches() {
+        let store = InMemoryEnvironmentStore::new();
+        let mut first = named("dev");
+        first.variables.insert("a".into(), "1".into());
+        let mut second = named("dev");
+        second.variables.insert("b".into(), "2".into());
+        assert_eq!(store.merge_import(vec![first, second]).unwrap(), (1, 1));
+        let before = store.list();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].variables.len(), 2);
+        assert!(store.merge_import(vec![named("extra"), named("")]).is_err());
+        assert_eq!(store.list(), before);
     }
 
     #[test]

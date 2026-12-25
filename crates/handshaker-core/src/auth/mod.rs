@@ -9,6 +9,7 @@
 //! materializes through the async `TokenSource` seam — there is no sync
 //! `resolve_auth` for it.
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::CoreError;
@@ -41,6 +42,7 @@ pub fn pick_auth_config<'a>(
 fn scheme_active(cfg: &SavedAuthConfig, active_env: Option<&str>) -> bool {
     let envs = match cfg {
         SavedAuthConfig::None => return false,
+        SavedAuthConfig::Basic(c) => &c.environments,
         SavedAuthConfig::EnvVar(c) => &c.environments,
         SavedAuthConfig::OAuth2ClientCredentials(c) => &c.environments,
     };
@@ -67,6 +69,27 @@ fn default_auth_prefix() -> String {
 pub struct AuthCredentials {
     pub header_name: String,
     pub header_value: String,
+}
+
+/// Both fields are authored templates. Only the send path sees their resolved values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasicAuthConfig {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub environments: Vec<String>,
+}
+
+pub(crate) fn materialize_basic(username: &str, password: &str) -> Result<AuthCredentials, CoreError> {
+    // RFC 7617 reserves the first colon as a separator and excludes control characters.
+    if username.contains(':') || username.chars().chain(password.chars()).any(char::is_control) {
+        return Err(CoreError::Auth("Invalid Basic authentication credentials".into()));
+    }
+    let encoded = STANDARD.encode(format!("{username}:{password}"));
+    Ok(AuthCredentials {
+        header_name: default_auth_header_name(),
+        header_value: format!("Basic {encoded}"),
+    })
 }
 
 /// Read a secret from an OS env var by NAME; build `header_name: prefix + secret`.
@@ -108,6 +131,7 @@ pub struct OAuth2ClientCredentialsConfig {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedAuthConfig {
     None,
+    Basic(BasicAuthConfig),
     EnvVar(EnvVarAuthConfig),
     #[serde(rename = "oauth2_client_credentials")]
     OAuth2ClientCredentials(OAuth2ClientCredentialsConfig),
@@ -135,6 +159,7 @@ enum RequestAuthFile {
     #[serde(rename = "none")]
     Inherit,
     Off,
+    Basic(BasicAuthConfig),
     EnvVar(EnvVarAuthConfig),
     #[serde(rename = "oauth2_client_credentials")]
     OAuth2ClientCredentials(OAuth2ClientCredentialsConfig),
@@ -145,6 +170,7 @@ impl From<RequestAuthFile> for RequestAuth {
         match file {
             RequestAuthFile::Inherit => RequestAuth::Inherit,
             RequestAuthFile::Off => RequestAuth::Override(SavedAuthConfig::None),
+            RequestAuthFile::Basic(cfg) => RequestAuth::Override(SavedAuthConfig::Basic(cfg)),
             RequestAuthFile::EnvVar(cfg) => RequestAuth::Override(SavedAuthConfig::EnvVar(cfg)),
             RequestAuthFile::OAuth2ClientCredentials(cfg) => {
                 RequestAuth::Override(SavedAuthConfig::OAuth2ClientCredentials(cfg))
@@ -184,6 +210,21 @@ pub fn materialize_env_var(cfg: &EnvVarAuthConfig) -> Result<AuthCredentials, Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn basic_templates_round_trip_in_both_auth_types_and_respect_scope() {
+        let json = r#"{"kind":"basic","username":"{{user}}","password":"{{pass}}"}"#;
+        let saved: SavedAuthConfig = serde_json::from_str(json).unwrap();
+        let SavedAuthConfig::Basic(mut basic) = saved.clone() else { panic!("expected basic") };
+        assert!(basic.environments.is_empty());
+        let request: RequestAuth = serde_json::from_str(json).unwrap();
+        assert_eq!(request, RequestAuth::Override(saved.clone()));
+        assert_eq!(serde_json::to_value(request).unwrap(), serde_json::to_value(saved).unwrap());
+        basic.environments.push("dev".into());
+        let scoped = SavedAuthConfig::Basic(basic);
+        assert_eq!(pick_auth_config(&RequestAuth::Inherit, Some(&scoped), Some("dev")), Some(&scoped));
+        assert!(pick_auth_config(&RequestAuth::Inherit, Some(&scoped), Some("prod")).is_none());
+    }
 
     #[test]
     fn env_var_reads_secret_and_applies_prefix() {

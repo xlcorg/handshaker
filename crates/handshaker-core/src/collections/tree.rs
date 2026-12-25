@@ -176,25 +176,40 @@ pub fn duplicate_item(items: &mut Vec<Item>, id: ItemId) -> Result<ItemId, CoreE
     Ok(new_root_id)
 }
 
-pub fn merge_items(mut local: Vec<Item>, imported: Vec<Item>) -> Vec<Item> {
-    apply_imported_fields(&mut local, &imported);
+pub fn merge_items(local: Vec<Item>, imported: Vec<Item>) -> Vec<Item> {
+    merge_tree(local, imported, false)
+}
+
+/// External formats have no Handshaker usage or navigation state to restore.
+pub(crate) fn merge_external_items(local: Vec<Item>, imported: Vec<Item>) -> Vec<Item> {
+    merge_tree(local, imported, true)
+}
+
+fn merge_tree(mut local: Vec<Item>, imported: Vec<Item>, keep_usage: bool) -> Vec<Item> {
+    apply_imported_fields(&mut local, &imported, keep_usage);
     append_missing(&mut local, &imported, None);
     local
 }
 
-fn apply_imported_fields(local: &mut [Item], imported: &[Item]) {
+fn apply_imported_fields(local: &mut [Item], imported: &[Item], keep_usage: bool) {
     for incoming in imported {
         if let Some(slot) = find_item_mut(local, incoming.id()) {
             match (&mut *slot, incoming) {
                 (Item::Folder(dest), Item::Folder(src)) => {
                     dest.name = src.name.clone();
-                    dest.expanded = src.expanded;
+                    if !keep_usage {
+                        dest.expanded = src.expanded;
+                    }
+                }
+                (Item::Request(dest), Item::Request(src)) if keep_usage => {
+                    dest.name.clone_from(&src.name);
+                    dest.template.clone_from(&src.template);
                 }
                 (slot, src) => *slot = src.clone(),
             }
         }
         if let Item::Folder(src) = incoming {
-            apply_imported_fields(local, &src.items);
+            apply_imported_fields(local, &src.items, keep_usage);
         }
     }
 }

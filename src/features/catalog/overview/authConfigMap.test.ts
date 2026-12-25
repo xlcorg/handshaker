@@ -3,6 +3,16 @@ import { configToForm, formToConfig, AUTH_FORM_DEFAULTS } from "./authConfigMap"
 import type { SavedAuthConfigIpc } from "@/ipc/bindings";
 
 describe("authConfigMap", () => {
+  it("preserves Basic templates, credential whitespace and environment scope", () => {
+    const config: SavedAuthConfigIpc = {
+      kind: "basic",
+      username: " {{username}} ",
+      password: " {{password}}:suffix ",
+      environments: ["staging"],
+    };
+    expect(formToConfig(configToForm(config))).toEqual(config);
+  });
+
   it("maps oauth2 config to form and back (round trip)", () => {
     const cfg: SavedAuthConfigIpc = {
       kind: "oauth2_client_credentials",

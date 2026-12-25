@@ -206,6 +206,7 @@ mod tests {
             headers: vec![],
             body: HttpBody::None,
             auth: crate::auth::RequestAuth::Inherit,
+            import_review: None,
         };
         prepare(
             &t,
@@ -643,6 +644,7 @@ mod tests {
             headers: vec![],
             body: HttpBody::None,
             auth: crate::auth::RequestAuth::Inherit,
+            import_review: None,
         };
         let sender = crate::send::Sender::new(
             std::sync::Arc::new(crate::grpc::testing::FakeTransport::default()),

@@ -5,35 +5,66 @@
 
 use std::path::Path;
 
+use handshaker_core::auth::SavedAuthConfig;
 use handshaker_core::bundle::{self, Bundle};
+use handshaker_core::collections::Collection;
 use handshaker_core::error::CoreError;
 use tauri::State;
 
-use crate::ipc::bundle::{ImportResultIpc, ImportSummaryIpc};
+use crate::ipc::bundle::{ImportResultIpc, ImportSummaryIpc, PostmanImportIpc};
 use crate::ipc::collection::parse_collection_id;
 use crate::ipc::error::IpcError;
 use crate::state::AppState;
 
+// An external collection can introduce entirely new destinations. Do not let
+// them inherit credentials or a TLS exception from a local collection.
+fn check_postman_target(local: &Collection) -> Result<(), CoreError> {
+    if local.auth != SavedAuthConfig::None || local.skip_tls_verify {
+        return Err(CoreError::InvalidTarget(format!(
+            "Cannot update '{}'. Remove local collection authorization and enable TLS verification before reimporting from Postman.",
+            local.name
+        )));
+    }
+    Ok(())
+}
+
 impl AppState {
     /// Read + validate an export file and count how many of its collections /
     /// environments already exist locally. Does NOT mutate anything.
-    pub fn bundle_import_inspect_impl(&self, path: String) -> Result<ImportSummaryIpc, CoreError> {
-        let bundle = bundle::read_bundle(Path::new(&path))?;
-        let collections_existing = bundle
-            .collections
-            .iter()
-            .filter(|c| self.collection_store.get(c.id).is_some())
-            .count() as u32;
-        let environments_existing = bundle
+    pub fn bundle_import_inspect_impl(&self, paths: &[String]) -> Result<ImportSummaryIpc, CoreError> {
+        let bundle::ImportFile { bundle, postman, fingerprint } = bundle::read_import(paths)?;
+        let mut collections_existing = std::collections::HashSet::new();
+        for collection in &bundle.collections {
+            if let Some(local) = self.collection_store.get(collection.id) {
+                if !postman.is_empty() {
+                    check_postman_target(&local)?;
+                }
+                collections_existing.insert(collection.id);
+            }
+        }
+        let environments_existing: std::collections::HashSet<_> = bundle
             .environments
             .iter()
             .filter(|e| self.env_store.get(&e.name).is_some())
-            .count() as u32;
+            .map(|e| e.name.as_str())
+            .collect();
+        let postman = postman
+            .into_iter()
+            .map(|entry| {
+                let existing = match entry.collection_id {
+                    Some(id) => collections_existing.contains(&id),
+                    None => !entry.skipped_everything() && environments_existing.contains(entry.name.as_str()),
+                };
+                PostmanImportIpc::new(entry, existing)
+            })
+            .collect();
         Ok(ImportSummaryIpc {
             collections_total: bundle.collections.len() as u32,
-            collections_existing,
+            collections_existing: collections_existing.len() as u32,
             environments_total: bundle.environments.len() as u32,
-            environments_existing,
+            environments_existing: environments_existing.len() as u32,
+            fingerprint,
+            postman,
         })
     }
 
@@ -42,9 +73,17 @@ impl AppState {
     /// wins on shared keys); otherwise → add. Nothing is ever deleted; the active
     /// environment is untouched. Validation happens up front, so a foreign/corrupt
     /// file changes nothing.
-    pub fn bundle_import_apply_impl(&self, path: String) -> Result<ImportResultIpc, CoreError> {
+    pub fn bundle_import_apply_impl(&self, paths: &[String], fingerprint: &str) -> Result<ImportResultIpc, CoreError> {
+        let input = bundle::read_import(paths)?;
+        if input.fingerprint != fingerprint {
+            return Err(CoreError::InvalidTarget("The import changed. Select it again to review the changes.".into()));
+        }
+        let postman = !input.postman.is_empty();
+        let bundle = input.bundle;
+        if postman && bundle.collections.is_empty() && bundle.environments.is_empty() {
+            return Err(CoreError::InvalidTarget("No supported Postman data to import.".into()));
+        }
         let _guard = self.mcp_lock.lock().expect("profile lock");
-        let bundle = bundle::read_bundle(Path::new(&path))?;
 
         let mut collections_added = 0u32;
         let mut collections_updated = 0u32;
@@ -57,7 +96,12 @@ impl AppState {
             }
             if let Some(existing) = self.collection_store.get(imported.id) {
                 collections_updated += 1;
-                let merged = bundle::merge_collection(existing.clone(), imported);
+                let merged = if postman {
+                    check_postman_target(&existing)?;
+                    bundle::merge_postman_collection(existing.clone(), imported)
+                } else {
+                    bundle::merge_collection(existing.clone(), imported)
+                };
                 if merged != existing || merged.variables.keys().ne(existing.variables.keys()) {
                     before.push(existing);
                     after.push(merged);
@@ -71,33 +115,9 @@ impl AppState {
             self.commit_collections(before, after, "import")?;
         }
 
-        let mut environments_added = 0u32;
-        let mut environments_updated = 0u32;
-        for imported in bundle.environments {
-            match self.env_store.get(&imported.name) {
-                Some(mut existing) => {
-                    for (k, v) in imported.variables {
-                        existing.variables.insert(k, v);
-                    }
-                    if imported.color.is_some() {
-                        existing.color = imported.color;
-                    }
-                    self.env_store.upsert(existing)?;
-                    environments_updated += 1;
-                }
-                None => {
-                    self.env_store.upsert(imported)?;
-                    environments_added += 1;
-                }
-            }
-        }
+        let (environments_added, environments_updated) = self.env_store.merge_import(bundle.environments)?;
 
-        Ok(ImportResultIpc {
-            collections_added,
-            collections_updated,
-            environments_added,
-            environments_updated,
-        })
+        Ok(ImportResultIpc { collections_added, collections_updated, environments_added, environments_updated })
     }
 
     /// Gather collections (+ environments when `collection_id` is None) and write
@@ -132,18 +152,19 @@ pub async fn bundle_export(
 #[specta::specta]
 pub async fn bundle_import_inspect(
     state: State<'_, AppState>,
-    path: String,
+    paths: Vec<String>,
 ) -> Result<ImportSummaryIpc, IpcError> {
-    state.bundle_import_inspect_impl(path).map_err(IpcError::from)
+    state.bundle_import_inspect_impl(&paths).map_err(IpcError::from)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn bundle_import_apply(
     state: State<'_, AppState>,
-    path: String,
+    paths: Vec<String>,
+    fingerprint: String,
 ) -> Result<ImportResultIpc, IpcError> {
-    state.bundle_import_apply_impl(path).map_err(IpcError::from)
+    state.bundle_import_apply_impl(&paths, &fingerprint).map_err(IpcError::from)
 }
 
 #[cfg(test)]
@@ -158,6 +179,12 @@ mod tests {
     use crate::ipc::collection::{
         CollectionIpc, FolderIpc, GrpcTemplateIpc, ItemIpc, RequestTemplateIpc, SavedAuthConfigIpc, SavedRequestIpc,
     };
+
+    fn apply(state: &AppState, path: &Path) -> Result<ImportResultIpc, CoreError> {
+        let paths = [path.to_string_lossy().into_owned()];
+        let preview = state.bundle_import_inspect_impl(&paths)?;
+        state.bundle_import_apply_impl(&paths, &preview.fingerprint)
+    }
 
     fn empty_collection_ipc(id: u128, name: &str) -> CollectionIpc {
         CollectionIpc {
@@ -194,7 +221,8 @@ mod tests {
         target.collection_upsert_impl(empty_collection_ipc(1, "c1-local")).unwrap();
         target.env_upsert_impl(handshaker_core::env::Environment { name: "prod".into(), variables: IndexMap::new(), color: None }).unwrap();
 
-        let summary = target.bundle_import_inspect_impl(src.to_string_lossy().into_owned()).unwrap();
+        let summary = target.bundle_import_inspect_impl(&[src.to_string_lossy().into_owned()]).unwrap();
+        assert!(summary.postman.is_empty());
         assert_eq!(summary.collections_total, 2);
         assert_eq!(summary.collections_existing, 1); // c1
         assert_eq!(summary.environments_total, 2);
@@ -258,6 +286,124 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn postman_migration_previews_and_reimports_both_protocols_and_an_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = dir.path().join("store.json");
+        let environment = dir.path().join("dev.json");
+        let paths = [&collection, &environment].map(|p| p.to_string_lossy().into_owned());
+        let mut doc = serde_json::json!({
+            "$kind": "collection", "id": "test", "name": "Store",
+            "variables": [{"key":"id","value":"1"}],
+            "items": [
+                {"$kind":"grpc-request","name":"Read","url":"{{server}}","methodPath":"shop.Orders/Get"},
+                {"$kind":"http-request","name":"List","url":"https://example.test","method":"GET"}
+            ]
+        });
+        std::fs::write(&collection, doc.to_string()).unwrap();
+        std::fs::write(
+            &environment,
+            r#"{"name":"Dev","_postman_variable_scope":"environment",
+            "values":[{"key":"server","value":"example.test:443"},{"key":"keep","value":"skip","enabled":false}]}"#,
+        )
+        .unwrap();
+        let target = AppState::load(dir.path()).unwrap();
+        target.env_upsert_impl(env("Dev", &[("keep", "local")])).unwrap();
+        target.env_active_set_impl(Some("Dev".into())).await.unwrap();
+
+        let preview = target.bundle_import_inspect_impl(&paths).unwrap();
+        assert_eq!((preview.collections_existing, preview.environments_existing), (0, 1));
+        assert_eq!((preview.postman[0].requests, preview.postman[0].grpc_requests), (2, 1));
+        assert!(preview.postman[1].existing);
+        assert!(!serde_json::to_string(&preview).unwrap().contains("example.test"));
+        assert!(target.collection_list_impl().is_empty());
+        assert_eq!(target.env_store.get("Dev").unwrap().variables.len(), 1);
+        let result = target.bundle_import_apply_impl(&paths, &preview.fingerprint).unwrap();
+        assert_eq!((result.collections_added, result.environments_updated), (1, 1));
+
+        let mut local = target.collection_store.list().pop().unwrap();
+        let id = local.id;
+        let request_id = local.items[1].id();
+        local.pinned = true;
+        local.variables.insert("extra".into(), "stay".into());
+        target.collection_upsert_impl(CollectionIpc::from_core(local)).unwrap();
+        target.collection_bump_usage_impl(&id.0.to_string(), &request_id.0.to_string(), 123.0).unwrap();
+        doc["variables"][0]["value"] = "2".into();
+        doc["items"][1]["method"] = "HEAD".into();
+        std::fs::write(&collection, doc.to_string()).unwrap();
+        let next = target.bundle_import_inspect_impl(&paths).unwrap();
+        assert!(next.postman[0].existing);
+        target.bundle_import_apply_impl(&paths, &next.fingerprint).unwrap();
+        let revision = target.agent.catalog_revision();
+        target.bundle_import_apply_impl(&paths, &next.fingerprint).unwrap();
+        assert_eq!(target.agent.catalog_revision(), revision);
+        drop(target);
+
+        let restored = AppState::load(dir.path()).unwrap();
+        assert_eq!(restored.env_active_get_impl().await.as_deref(), Some("Dev"));
+        let dev = restored.env_store.get("Dev").unwrap();
+        assert_eq!(dev.variables["server"], "example.test:443");
+        assert_eq!(dev.variables["keep"], "local");
+        assert_eq!(restored.collection_store.list().len(), 1);
+        let store = restored.collection_store.get(id).unwrap();
+        assert!(store.pinned);
+        assert_eq!(store.variables["extra"], "stay");
+        assert_eq!(store.variables["id"], "2");
+        assert_eq!(store.items.len(), 2);
+        let handshaker_core::collections::Item::Request(req) = &store.items[1] else { panic!() };
+        assert_eq!((req.id, req.use_count, req.last_used_at), (request_id, 1, Some(123.0)));
+        let handshaker_core::collections::RequestTemplate::Http(http) = &req.template else { panic!() };
+        assert_eq!(http.method, handshaker_core::http::HttpMethod::Head);
+    }
+
+    #[test]
+    fn reimport_cannot_apply_local_auth_or_tls_exceptions_to_new_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store.json");
+        let paths = [file.to_string_lossy().into_owned()];
+        let mut doc = serde_json::json!({"$kind":"collection", "name":"Test","items":[]});
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let target = AppState::default();
+        apply(&target, &file).unwrap();
+        doc["items"] = serde_json::json!([
+            {"$kind":"grpc-request","name":"Read","url":"example.test:443","methodPath":"Api/Get","auth":{"type":"noauth"}},
+            {"$kind":"grpc-request","name":"List","url":"example.test:443","methodPath":"Api/List","auth":{"type":"bearer","credentials":{"token":"{{key}}"}}}
+        ]);
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let preview = target.bundle_import_inspect_impl(&paths).unwrap();
+        assert_eq!(preview.postman[0].requests, 2);
+        let mut local = CollectionIpc::from_core(target.collection_store.list().pop().unwrap());
+        local.auth =
+            SavedAuthConfigIpc::Basic { username: "user".into(), password: "{{key}}".into(), environments: vec![] };
+        target.collection_upsert_impl(local.clone()).unwrap();
+        assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
+        assert!(target.bundle_import_inspect_impl(&paths).is_err());
+        local.auth = SavedAuthConfigIpc::None;
+        local.skip_tls_verify = true;
+        target.collection_upsert_impl(local).unwrap();
+        assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
+        assert!(target.collection_store.list()[0].items.is_empty());
+    }
+
+    #[test]
+    fn a_changed_or_invalid_file_in_a_batch_leaves_the_profile_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("store.json");
+        let second = dir.path().join("env.json");
+        let paths = [&first, &second].map(|p| p.to_string_lossy().into_owned());
+        std::fs::write(first, r#"{"$kind":"collection","name":"Store","items":[]}"#).unwrap();
+        let target = AppState::default();
+        std::fs::write(&second, r#"{"name":"Dev","_postman_variable_scope":"environment","values":[]}"#).unwrap();
+        let preview = target.bundle_import_inspect_impl(&paths).unwrap();
+        std::fs::write(&second, r#"{"name":"Prod","_postman_variable_scope":"environment","values":[]}"#).unwrap();
+        assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
+        std::fs::write(&second, b"broken").unwrap();
+        assert!(target.bundle_import_inspect_impl(&paths).is_err());
+        assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
+        assert!(target.collection_store.list().is_empty());
+        assert!(target.env_store.list().is_empty());
+    }
+
     #[test]
     fn bundle_merge_publishes_all_changed_roots_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -272,8 +418,8 @@ mod tests {
         target.collection_upsert_impl(empty_collection_ipc(3, "unchanged")).unwrap();
         let revision = target.agent.catalog_revision();
 
-        target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
-        target.bundle_import_apply_impl(path.to_string_lossy().into_owned()).unwrap();
+        apply(&target, &path).unwrap();
+        apply(&target, &path).unwrap();
         assert_eq!(target.agent.catalog_revision(), revision + 1);
         let entries = versions::list(dir.path()).unwrap();
         assert_eq!(entries.len(), 4);
@@ -307,7 +453,7 @@ mod tests {
         target.env_upsert_impl(env("prod", &[("a", "1")])).unwrap();
         target.env_upsert_impl(env("keep", &[("x", "1")])).unwrap();
 
-        let result = target.bundle_import_apply_impl(src.to_string_lossy().into_owned()).unwrap();
+        let result = apply(&target, &src).unwrap();
         assert_eq!(result.collections_added, 1); // c2
         assert_eq!(result.collections_updated, 1); // c1
         assert_eq!(result.environments_added, 1); // staging
@@ -407,7 +553,7 @@ mod tests {
         let target = AppState::default();
         target.collection_upsert_impl(local).unwrap();
 
-        let result = target.bundle_import_apply_impl(src.to_string_lossy().into_owned()).unwrap();
+        let result = apply(&target, &src).unwrap();
         assert_eq!(result.collections_added, 0);
         assert_eq!(result.collections_updated, 1);
 
@@ -453,7 +599,7 @@ mod tests {
         let target = AppState::default();
         target.collection_upsert_impl(empty_collection_ipc(1, "keep")).unwrap();
 
-        assert!(target.bundle_import_apply_impl(bad.to_string_lossy().into_owned()).is_err());
+        assert!(target.bundle_import_apply_impl(&[bad.to_string_lossy().into_owned()], "").is_err());
         assert_eq!(target.collection_list_impl().len(), 1); // untouched
     }
 
@@ -469,7 +615,7 @@ mod tests {
         src_a.bundle_export_impl(a.to_string_lossy().into_owned(), None).unwrap();
         let tgt_a = AppState::default();
         tgt_a.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()) }).unwrap();
-        tgt_a.bundle_import_apply_impl(a.to_string_lossy().into_owned()).unwrap();
+        apply(&tgt_a, &a).unwrap();
         assert_eq!(tgt_a.env_store.get("e").unwrap().color.as_deref(), Some("blue"));
 
         // Imported color None preserves the existing color.
@@ -479,7 +625,7 @@ mod tests {
         src_b.bundle_export_impl(b.to_string_lossy().into_owned(), None).unwrap();
         let tgt_b = AppState::default();
         tgt_b.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()) }).unwrap();
-        tgt_b.bundle_import_apply_impl(b.to_string_lossy().into_owned()).unwrap();
+        apply(&tgt_b, &b).unwrap();
         assert_eq!(tgt_b.env_store.get("e").unwrap().color.as_deref(), Some("red"));
     }
 }

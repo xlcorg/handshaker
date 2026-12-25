@@ -4,14 +4,17 @@ import { SettingsGroup, SettingsRow } from "./SettingsDialog";
 import { exportBundle } from "@/features/catalog/transfer";
 import { useImportFlow } from "@/features/catalog/useImportFlow";
 import { ImportSummaryDialog } from "@/features/catalog/ImportSummaryDialog";
+import { messages } from "@/lib/messages";
 
 export function ImportExportPane() {
   const importFlow = useImportFlow();
+  const labels = messages.catalog.sidebar;
+  const copy = messages.settings.importExport;
   return (
-    <SettingsGroup title="Import / Export">
+    <SettingsGroup title={messages.settings.sections.importExport}>
       <SettingsRow
-        title="Export"
-        hint="Save all collections and environments to a JSON file."
+        title={labels.export}
+        hint={copy.exportHint}
         control={
           <Button
             variant="outline"
@@ -19,17 +22,22 @@ export function ImportExportPane() {
             onClick={() => void exportBundle(null, "handshaker-export.json")}
           >
             <Download />
-            Export
+            {labels.export}
           </Button>
         }
       />
       <SettingsRow
-        title="Import"
-        hint="Merge collections and environments from a file — nothing is deleted."
+        title={labels.import}
+        hint={copy.importHint}
         control={
-          <Button variant="outline" size="xs" onClick={() => void importFlow.start()}>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={importFlow.busy}
+            onClick={() => void importFlow.start()}
+          >
             <Upload />
-            Import
+            {labels.import}
           </Button>
         }
       />

@@ -156,7 +156,7 @@ export function SidebarShell({
                   <Download />
                   {m.export}
                 </DropdownMenuItem>
-                <DropdownMenuItem aria-label="import" onClick={() => void importFlow.start()}>
+                <DropdownMenuItem aria-label="import" disabled={importFlow.busy} onClick={() => void importFlow.start()}>
                   <Upload />
                   {m.import}
                 </DropdownMenuItem>

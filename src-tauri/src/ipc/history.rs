@@ -759,6 +759,7 @@ pub(crate) mod tests {
                         text: "{\"n\":1}".into(),
                     },
                     auth: RequestAuth::Inherit,
+                    import_review: None,
                 },
                 outcome: HttpOutcome::Response {
                     response: HttpResponse {

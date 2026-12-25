@@ -1,4 +1,7 @@
 import { useMemo } from "react";
+import { AlertTriangle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { messages } from "@/lib/messages";
 import type { HttpTemplateIpc } from "@/ipc/bindings";
 import { useCatalog } from "@/features/catalog/CatalogProvider";
 import { useEnvRevision } from "@/features/envs/envRevision";
@@ -59,6 +62,8 @@ export function HttpPanel({ draft, origin, originVars }: HttpPanelProps) {
     });
   const canSend = canSendHttp(draft);
   const submit = useSendHotkey(send, canSend);
+  const review = draft.template.import_review;
+  const warning = messages.http.importReview;
 
   return (
     <div className="flex h-full flex-col">
@@ -75,6 +80,27 @@ export function HttpPanel({ draft, origin, originVars }: HttpPanelProps) {
         resolveKey={key}
         variables={variables}
       />
+      {review && (
+        <div
+          role="alert"
+          className="flex flex-none items-center gap-3 border-b border-warn/30 bg-warn/[0.06] px-4 py-2 text-xs"
+        >
+          <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">{warning.title}</p>
+            {review.multipart && <p>{warning.multipart}</p>}
+            {review.ntlm && <p>{warning.ntlm}</p>}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => edit({ import_review: undefined })}
+          >
+            {warning.confirm}
+          </Button>
+        </div>
+      )}
       <FocusSplit
         request={
           <HttpRequestTabs

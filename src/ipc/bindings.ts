@@ -884,12 +884,12 @@ export const commands = {
     }
   },
   async bundleImportInspect(
-    path: string,
+    paths: string[],
   ): Promise<Result<ImportSummaryIpc, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("bundle_import_inspect", { path }),
+        data: await TAURI_INVOKE("bundle_import_inspect", { paths }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -897,12 +897,13 @@ export const commands = {
     }
   },
   async bundleImportApply(
-    path: string,
+    paths: string[],
+    fingerprint: string,
   ): Promise<Result<ImportResultIpc, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("bundle_import_apply", { path }),
+        data: await TAURI_INVOKE("bundle_import_apply", { paths, fingerprint }),
       };
     } catch (e) {
       if (e instanceof Error) throw e;
@@ -1216,6 +1217,7 @@ export type HttpBodyIpc =
 export type HttpEndingIpc =
   | { type: "status"; code: number }
   | { type: "fault"; kind: string };
+export type HttpImportReviewIpc = { multipart: boolean; ntlm: boolean };
 export type HttpMethodIpc =
   | "GET"
   | "POST"
@@ -1264,6 +1266,7 @@ export type HttpTemplateIpc = {
   headers: MetadataRowIpc[];
   body: HttpBodyIpc;
   auth: RequestAuthIpc;
+  import_review?: HttpImportReviewIpc;
 };
 /**
  * Result of applying an import (merge).
@@ -1282,6 +1285,8 @@ export type ImportSummaryIpc = {
   collections_existing: number;
   environments_total: number;
   environments_existing: number;
+  fingerprint: string;
+  postman: PostmanImportIpc[];
 };
 export type InvokeOutcomeIpc = {
   status_code: number;
@@ -1457,6 +1462,22 @@ export type OutboundMessageIpc = {
   preview: string;
   json: string;
 };
+export type PostmanImportIpc = {
+  kind: PostmanKindIpc;
+  existing: boolean;
+  name: string;
+  requests: number;
+  grpc_requests: number;
+  review_requests: number;
+  variables: number;
+  skipped_variables: number;
+  skipped_method: number;
+  skipped_body: number;
+  skipped_auth: number;
+  skipped_invalid: number;
+  has_scripts: boolean;
+};
+export type PostmanKindIpc = "collection" | "environment" | "globals";
 export type PreconditionViolationIpc = {
   kind: string;
   subject: string;
@@ -1521,6 +1542,12 @@ export type RestorePreviewIpc = {
 };
 export type SavedAuthConfigIpc =
   | { kind: "none" }
+  | {
+      kind: "basic";
+      username: string;
+      password: string;
+      environments?: string[];
+    }
   | {
       kind: "env_var";
       env_var: string;

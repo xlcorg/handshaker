@@ -38,7 +38,7 @@ impl FileEnvironmentStore {
 
     /// Serialize the given list to disk in its (user-meaningful) order.
     fn persist(&self, list: &[Environment]) -> Result<(), CoreError> {
-        atomic_write_json(&self.path, &Envelope::new(list.to_vec()))
+        atomic_write_json(&self.path, &Envelope::new(list))
     }
 }
 
@@ -67,6 +67,17 @@ impl EnvironmentStore for FileEnvironmentStore {
         self.persist(&next)?;
         *guard = next;
         Ok(())
+    }
+
+    fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
+        if imported.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        let (next, added, updated) = super::merged_import(&guard, imported)?;
+        self.persist(&next)?;
+        *guard = next;
+        Ok((added, updated))
     }
 
     fn delete(&self, name: &str) -> Result<(), CoreError> {
@@ -100,6 +111,55 @@ mod tests {
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
         }
+    }
+
+    #[test]
+    fn import_keeps_order_and_local_values_across_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        let mut prod = env("prod", &[("host", "old"), ("local", "kept")]);
+        prod.color = Some("red".into());
+        store.upsert(prod).unwrap();
+        store.upsert(env("dev", &[])).unwrap();
+
+        let counts = store.merge_import(vec![
+            env("qa", &[]),
+            env("prod", &[("host", "new"), ("port", "443")]),
+            Environment { color: Some("blue".into()), ..env("dev", &[]) },
+        ]).unwrap();
+        assert_eq!(counts, (1, 2));
+        let restored = FileEnvironmentStore::load(path).unwrap().list();
+        assert_eq!(restored, store.list());
+        assert_eq!(restored.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["prod", "dev", "qa"]);
+        assert_eq!(restored[0].color.as_deref(), Some("red"));
+        assert_eq!(restored[1].color.as_deref(), Some("blue"));
+        let vars: Vec<_> = restored[0].variables.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(vars, [("host", "new"), ("local", "kept"), ("port", "443")]);
+    }
+
+    #[test]
+    fn import_validates_the_entire_batch_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        assert_eq!(store.merge_import(vec![]).unwrap(), (0, 0));
+        assert!(store.merge_import(vec![env("valid", &[]), env("", &[])]).is_err());
+        assert!(store.list().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn failed_import_write_does_not_publish_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        store.upsert(env("keep", &[])).unwrap();
+        // A directory in the temporary file's place blocks the atomic write.
+        std::fs::create_dir(dir.path().join("environments.json.tmp")).unwrap();
+        assert!(store.merge_import(vec![env("new", &[])]).is_err());
+        assert_eq!(store.list(), [env("keep", &[])]);
+        assert_eq!(FileEnvironmentStore::load(path).unwrap().list(), store.list());
     }
 
     #[test]

@@ -13,6 +13,18 @@ Cross-platform desktop client (macOS + Windows) for exploring and invoking inter
 
 Under active development. Active specs/tickets live in `.scratch/`; shipped ones in `docs/archive/`.
 
+## Migrate from Postman
+
+1. Open **Settings → Import / Export**. Click **Import** and select your Postman collection ZIP and any separate environment or globals JSON files together. You can also select multiple collection JSON files (v2.0 or v2.1).
+2. For a [Postman v3](https://learning.postman.com/docs/use/use-collections/collections-schemas/) Native Git workspace, zip the `postman` directory and select that ZIP in the same file picker. This brings in HTTP and gRPC requests, folders, environments and variables together.
+3. Review the counts, updates and warnings before confirming. Choose the active environment after import. Globals appear as a separate environment. Imported values, including credentials, are stored in plain text on this device.
+
+Handshaker preserves variable templates, query parameters, headers, raw and URL-encoded bodies, and supported Basic, Bearer and API key settings. gRPC requests use inline messages, metadata and server reflection. Scripts never run. Referenced files, certificates and external schemas are not loaded.
+
+Requests without a URL need one before sending. Multipart text fields become URL-encoded form fields, with disabled placeholders for files. NTLM credentials are omitted. Review these changes in the HTTP editor to enable sending. The preview lists skipped requests and variables by reason.
+
+Reimporting the same export updates matching requests and variables and keeps local additions. Environments match by name. Collections use the Postman ID when present, otherwise the source path and name. A local collection with its own authorization or disabled TLS verification blocks a Postman update so new destinations cannot inherit those settings.
+
 ## Prerequisites
 
 - Rust **stable** ≥ 1.80 (workspace pins via `rust-toolchain.toml`).

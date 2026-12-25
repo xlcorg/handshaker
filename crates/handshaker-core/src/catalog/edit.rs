@@ -115,6 +115,7 @@ fn make_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<Item> {
             } else {
                 RequestAuth::Inherit
             },
+            import_review: None,
         })
     } else {
         RequestTemplate::Grpc(GrpcTemplate {

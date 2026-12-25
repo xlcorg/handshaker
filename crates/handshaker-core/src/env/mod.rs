@@ -32,6 +32,8 @@ pub trait EnvironmentStore: Send + Sync {
     fn get(&self, name: &str) -> Option<Environment>;
     /// Existing name ⇒ replace in place (position preserved). New name ⇒ append.
     fn upsert(&self, env: Environment) -> Result<(), CoreError>;
+    /// Merge the whole batch by name in one write. Returns (added, updated).
+    fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError>;
     /// Order-preserving removal. Idempotent for unknown names.
     fn delete(&self, name: &str) -> Result<(), CoreError>;
     /// Rearrange the whole set to exactly `names` — must be a permutation of
@@ -45,6 +47,32 @@ pub(crate) fn validate_env_name(name: &str) -> Result<(), CoreError> {
         return Err(CoreError::InvalidTarget(format!("invalid env name `{name}`")));
     }
     Ok(())
+}
+
+fn merged_import(
+    current: &[Environment],
+    imported: Vec<Environment>,
+) -> Result<(Vec<Environment>, u32, u32), CoreError> {
+    for env in &imported {
+        validate_env_name(&env.name)?;
+    }
+
+    let mut next: IndexMap<_, _> = current.iter().map(|e| (e.name.clone(), e.clone())).collect();
+    let mut added = 0;
+    let mut updated = 0;
+    for env in imported {
+        if let Some(existing) = next.get_mut(&env.name) {
+            existing.variables.extend(env.variables);
+            if env.color.is_some() {
+                existing.color = env.color;
+            }
+            updated += 1;
+        } else {
+            next.insert(env.name.clone(), env);
+            added += 1;
+        }
+    }
+    Ok((next.into_values().collect(), added, updated))
 }
 
 /// Validate `names` as an exact permutation of `current`'s names and return

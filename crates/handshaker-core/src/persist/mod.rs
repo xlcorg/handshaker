@@ -85,7 +85,7 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
 }
 
 /// Shared envelope-parsing + version gate.
-fn parse_envelope<T: DeserializeOwned>(bytes: &[u8], path: &Path) -> Result<T, CoreError> {
+pub(crate) fn parse_envelope<T: DeserializeOwned>(bytes: &[u8], path: &Path) -> Result<T, CoreError> {
     let env: Envelope<T> = serde_json::from_slice(bytes)
         .map_err(|e| CoreError::Persistence(format!("parse {}: {e}", path.display())))?;
     if env.schema_version > SCHEMA_VERSION {

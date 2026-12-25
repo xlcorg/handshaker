@@ -1323,6 +1323,7 @@ pub(crate) mod tests {
                     text: r#"{"sku":"a"}"#.into(),
                 },
                 auth,
+                import_review: None,
             }
         }
 

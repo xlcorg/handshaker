@@ -28,7 +28,7 @@ pub(crate) use resolve::{
     resolve_body, resolve_probe_target, resolve_request, resolve_request_without_body, CallAuth,
 };
 pub use store::CollectionStore;
-pub use template::{GrpcTemplate, HttpTemplate, RequestTemplate};
+pub use template::{GrpcTemplate, HttpImportReview, HttpTemplate, RequestTemplate};
 
 /// An ordered key/value row with an enabled flag: gRPC metadata, HTTP headers, query
 /// params, form fields. The value is a template. The key is literal, except in rows that
@@ -225,6 +225,7 @@ mod model_tests {
                     fields: vec![MetadataRow { key: "sku".into(), value: "A1".into(), enabled: true }],
                 },
                 auth: RequestAuth::Inherit,
+                import_review: None,
             }),
         });
 

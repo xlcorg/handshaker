@@ -1,6 +1,6 @@
 import type { SavedAuthConfigIpc } from "@/ipc/bindings";
 
-export type AuthFormKind = "none" | "bearer" | "apikey" | "oauth2";
+export type AuthFormKind = "none" | "bearer" | "basic" | "apikey" | "oauth2";
 
 export interface AuthForm {
   kind: AuthFormKind;
@@ -8,6 +8,9 @@ export interface AuthForm {
   envVar: string;
   headerName: string;
   prefix: string;
+  // Basic credentials are templates. Whitespace is part of each credential.
+  username: string;
+  password: string;
   // oauth2
   tokenUrl: string;
   clientId: string;
@@ -15,7 +18,7 @@ export interface AuthForm {
   scope: string; // space-separated; maps to scopes[]
   oauthHeaderName: string;
   oauthPrefix: string;
-  // env gating (env_var + oauth2). Empty = all environments.
+  // Empty = all environments.
   environments: string[];
 }
 
@@ -30,6 +33,8 @@ export const AUTH_FORM_DEFAULTS: AuthForm = {
   // normalizes back to the default only at persist (formToConfig).
   headerName: "",
   prefix: "",
+  username: "",
+  password: "",
   tokenUrl: "",
   clientId: "",
   clientSecret: "",
@@ -60,6 +65,14 @@ export function configToForm(config: SavedAuthConfigIpc): AuthForm {
         environments: config.environments ?? [],
       };
     }
+    case "basic":
+      return {
+        ...AUTH_FORM_DEFAULTS,
+        kind: "basic",
+        username: config.username,
+        password: config.password,
+        environments: config.environments ?? [],
+      };
     case "oauth2_client_credentials":
       return {
         ...AUTH_FORM_DEFAULTS,
@@ -95,6 +108,13 @@ export function formToConfig(form: AuthForm): SavedAuthConfigIpc {
         env_var: form.envVar.trim(),
         header_name: form.headerName.trim() || APIKEY_DEFAULT_HEADER,
         prefix: form.prefix,
+        environments: form.environments,
+      };
+    case "basic":
+      return {
+        kind: "basic",
+        username: form.username,
+        password: form.password,
         environments: form.environments,
       };
     case "oauth2":

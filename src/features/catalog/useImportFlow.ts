@@ -1,35 +1,58 @@
-import { useCallback, useState } from "react";
-import type { ImportSummaryIpc } from "@/ipc/bindings";
+import { useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { messages } from "@/lib/messages";
 import { useCatalog } from "./CatalogProvider";
-import { applyImport, pickAndInspectImport } from "./transfer";
+import { applyImport, pickAndInspectImport, type PendingImport } from "./transfer";
 
-export interface ImportFlow {
-  pending: { path: string; summary: ImportSummaryIpc } | null;
-  /** Open the file picker + inspect; opens the summary dialog on success. */
-  start: () => Promise<void>;
-  /** Apply the inspected import, then reload the catalog. */
-  confirm: () => Promise<void>;
-  cancel: () => void;
+// Both entry points stay locked through the catalog reload, even after the
+// confirmation dialog closes or the Settings pane unmounts.
+let busy = false;
+const listeners = new Set<() => void>();
+
+function setBusy(next: boolean) {
+  busy = next;
+  for (const listener of listeners) listener();
 }
 
-/** Shared import flow for the panel ⋯ menu and the Settings pane. */
-export function useImportFlow(): ImportFlow {
+async function runImportStep(label: string, work: () => Promise<void>) {
+  if (busy) return;
+  setBusy(true);
+  let progress: string | number | undefined;
+  const timer = setTimeout(() => {
+    progress = toast.loading(label);
+  }, 350);
+  try {
+    await work();
+  } finally {
+    clearTimeout(timer);
+    if (progress !== undefined) toast.dismiss(progress);
+    setBusy(false);
+  }
+}
+
+export function useImportFlow() {
   const cat = useCatalog();
-  const [pending, setPending] = useState<{ path: string; summary: ImportSummaryIpc } | null>(null);
+  const [pending, setPending] = useState<PendingImport | null>(null);
+  const isBusy = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => busy,
+  );
 
-  const start = useCallback(async () => {
-    const picked = await pickAndInspectImport();
-    if (picked) setPending(picked);
-  }, []);
+  const start = () =>
+    runImportStep(messages.catalog.transfer.preparing, async () => {
+      setPending(await pickAndInspectImport());
+    });
 
-  const confirm = useCallback(async () => {
-    if (!pending) return;
-    const res = await applyImport(pending.path);
-    setPending(null);
-    if (res) await cat.reload();
-  }, [pending, cat]);
+  const confirm = () =>
+    runImportStep(messages.catalog.transfer.importing, async () => {
+      if (!pending) return;
+      setPending(null);
+      const result = await applyImport(pending.paths, pending.summary.fingerprint);
+      if (result) await cat.reload();
+    });
 
-  const cancel = useCallback(() => setPending(null), []);
-
-  return { pending, start, confirm, cancel };
+  return { busy: isBusy, pending, start, confirm, cancel: () => setPending(null) };
 }

@@ -25,6 +25,10 @@ impl AppState {
                 Ok(Some(AuthCredentialsIpc::from_core(creds)))
             }
             SavedAuthConfig::None => Ok(None),
+            // This legacy command has no request context. Keep resolved passwords in core.
+            SavedAuthConfig::Basic(_) => Err(CoreError::Auth(
+                "Basic authentication is resolved when sending the request".into(),
+            )),
             SavedAuthConfig::EnvVar(c) => Ok(Some(AuthCredentialsIpc::from_core(materialize_env_var(&c)?))),
         }
     }
@@ -133,6 +137,16 @@ mod tests {
     async fn none_resolves_to_no_header() {
         let state = AppState::default();
         assert!(state.auth_resolve_impl(SavedAuthConfigIpc::None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn basic_templates_round_trip_without_exposing_a_resolved_header() {
+        let config: SavedAuthConfigIpc = serde_json::from_str(
+            r#"{"kind":"basic","username":"{{user}}","password":"{{password}}"}"#,
+        ).unwrap();
+        assert_eq!(SavedAuthConfigIpc::from_core(config.clone().into_core()), config);
+        let err = AppState::default().auth_resolve_impl(config).await.unwrap_err();
+        assert!(matches!(err, CoreError::Auth(_)));
     }
 
     #[tokio::test]

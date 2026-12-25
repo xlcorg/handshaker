@@ -7,7 +7,7 @@
 use indexmap::IndexMap;
 
 use handshaker_core::auth::{
-    EnvVarAuthConfig, OAuth2ClientCredentialsConfig, SavedAuthConfig,
+    BasicAuthConfig, EnvVarAuthConfig, OAuth2ClientCredentialsConfig, SavedAuthConfig,
 };
 use handshaker_core::collections::ids::{CollectionId, ItemId};
 use handshaker_core::collections::tree::ItemSnapshot;
@@ -51,6 +51,12 @@ pub(crate) fn parse_item_id(s: &str) -> Result<ItemId, CoreError> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedAuthConfigIpc {
     None,
+    Basic {
+        username: String,
+        password: String,
+        #[serde(default)]
+        environments: Vec<String>,
+    },
     EnvVar {
         env_var: String,
         header_name: String,
@@ -77,6 +83,11 @@ impl SavedAuthConfigIpc {
     pub fn from_core(c: SavedAuthConfig) -> Self {
         match c {
             SavedAuthConfig::None => Self::None,
+            SavedAuthConfig::Basic(b) => Self::Basic {
+                username: b.username,
+                password: b.password,
+                environments: b.environments,
+            },
             SavedAuthConfig::EnvVar(e) => Self::EnvVar {
                 env_var: e.env_var,
                 header_name: e.header_name,
@@ -98,6 +109,9 @@ impl SavedAuthConfigIpc {
     pub fn into_core(self) -> SavedAuthConfig {
         match self {
             Self::None => SavedAuthConfig::None,
+            Self::Basic { username, password, environments } => {
+                SavedAuthConfig::Basic(BasicAuthConfig { username, password, environments })
+            }
             Self::EnvVar { env_var, header_name, prefix, environments } => {
                 SavedAuthConfig::EnvVar(EnvVarAuthConfig { env_var, header_name, prefix, environments })
             }
