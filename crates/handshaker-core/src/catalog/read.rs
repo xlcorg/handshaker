@@ -59,7 +59,7 @@ fn flatten(
 pub(super) fn page(
     dir: &Path,
     records: &[Record],
-    config: &McpConfig,
+    config: &CatalogPolicy<'_>,
     tool: &str,
     args: &Value,
 ) -> Result<Value> {
@@ -81,7 +81,7 @@ pub(super) fn page(
         tool,
         filters,
         revisions,
-        &config.extra_redacted_headers,
+        config.extra_redacted_headers,
     ));
     let offset = if let Some(cursor) = args.get("cursor") {
         let bad = || conflict("stale_cursor", "/cursor");
@@ -192,7 +192,7 @@ pub(super) fn page(
                         let mut omitted = vec![];
                         node["template"] = policy::template(
                             req,
-                            &config.extra_redacted_headers,
+                            config.extra_redacted_headers,
                             "/template",
                             &mut omitted,
                         );

@@ -217,20 +217,28 @@ pub fn pending(dir: &Path) -> PathBuf {
     dir.join(".catalog-commit")
 }
 
+fn removed_roots(batch: &Batch) -> impl Iterator<Item = CollectionId> + '_ {
+    batch
+        .before
+        .iter()
+        .map(|r| r.collection.id)
+        .filter(move |id| !batch.after.iter().any(|r| r.collection.id == *id))
+}
+
 // Make every replacement writable and durable before committing either store.
 // On failure the stages drop without touching the old files or leaving a journal.
 fn stage_import(dir: &Path, journal: &Journal) -> std::result::Result<Vec<StagedFile>, CoreError> {
     let batch = &journal.batch;
-    if batch.environments.is_empty() {
-        return Ok(Vec::new());
-    }
     let profile = dir
         .parent()
         .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
-    let mut files = vec![stage_json(
-        &profile.join("environments.json"),
-        &Envelope::new(&batch.environments),
-    )?];
+    let mut files = Vec::new();
+    if !batch.environments.is_empty() {
+        files.push(stage_json(
+            &profile.join("environments.json"),
+            &Envelope::new(&batch.environments),
+        )?);
+    }
     for r in &batch.after {
         let path = dir.join(format!("{}.json", r.collection.id.0));
         files.push(stage_json(&path, &Envelope::new(r))?);
@@ -259,8 +267,12 @@ fn publish_import(
         .parent()
         .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
     let mut replaced = Vec::new();
-    let result = files.into_iter().try_for_each(|file| {
-        let path = file.path().to_owned();
+    let removals =
+        removed_roots(&journal.batch).map(|id| (dir.join(format!("{}.json", id.0)), None));
+    let replacements = files
+        .into_iter()
+        .map(|file| (file.path().to_owned(), Some(file)));
+    let result = removals.chain(replacements).try_for_each(|(path, file)| {
         let previous = match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -271,7 +283,10 @@ fn publish_import(
                 )))
             }
         };
-        file.publish()?;
+        match file {
+            Some(file) => file.publish()?,
+            None => remove(&path)?,
+        }
         replaced.push((path, previous));
         Ok(())
     });
@@ -307,14 +322,8 @@ fn apply(dir: &Path, journal: &Journal) -> std::result::Result<(), CoreError> {
     for r in &batch.after {
         atomic_write_json(&file(r.collection.id), &Envelope::new(r))?;
     }
-    for old in &batch.before {
-        if !batch
-            .after
-            .iter()
-            .any(|r| r.collection.id == old.collection.id)
-        {
-            remove(&file(old.collection.id))?;
-        }
+    for id in removed_roots(batch) {
+        remove(&file(id))?;
     }
     if !journal.config_unchanged {
         store_mcp_config(profile, &batch.config)?;
@@ -430,18 +439,21 @@ pub fn commit(
         next_index,
         config_unchanged,
     };
-    let staged = stage_import(dir, &journal).map_err(|_| {
-        let _ = versions::clean_staged(profile);
-        storage_error()
-    })?;
+    let staged = (journal.batch.reason == "import")
+        .then(|| stage_import(dir, &journal))
+        .transpose()
+        .map_err(|_| {
+            let _ = versions::clean_staged(profile);
+            storage_error()
+        })?;
     atomic_write_json(&pending(dir), &Envelope::new(&journal)).map_err(|_| {
         let _ = versions::clean_staged(profile);
         storage_error()
     })?;
-    if staged.is_empty() {
-        apply(dir, &journal)
+    if let Some(files) = staged {
+        publish_import(dir, &journal, files)
     } else {
-        publish_import(dir, &journal, staged)
+        apply(dir, &journal)
     }
     .map_err(|_| storage_error())?;
     let batch = journal.batch;

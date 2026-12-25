@@ -13,7 +13,7 @@ import type {
   HttpResponseIpc,
   HttpSendReportIpc,
   HttpTemplateIpc,
-} from "@/ipc/bindings";
+} from "@/ipc/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 // Monaco never mounts in jsdom; the stub exposes what the panel wires into it.

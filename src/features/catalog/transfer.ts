@@ -8,6 +8,8 @@ const copy = messages.catalog.transfer;
 
 function errMsg(e: unknown): string {
   const t = e as { message?: string; type?: string };
+  if (t?.type === "ImportChanged") return copy.importChanged;
+  if (t?.type === "EnvironmentImportConflict") return copy.environmentConflict;
   return t?.message ?? t?.type ?? copy.failed;
 }
 

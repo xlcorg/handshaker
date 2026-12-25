@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { RequestAuthIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { RequestAuthIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 import { HttpAuthTab } from "./HttpAuthTab";
 

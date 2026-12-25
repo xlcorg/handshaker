@@ -1,4 +1,9 @@
-import type { UrlProblemIpc } from "@/ipc/bindings";
+import type { UrlProblemIpc } from "@/ipc/client";
+
+const variableResolution = {
+  unresolved: (vars: string[]) => `Unresolved: ${vars.join(", ")}`,
+  cycle: (chain: string[]) => `Cycle: ${chain.join(" → ")}`,
+} as const;
 
 /**
  * Centralized, English-first UI copy. Direct-import (no t() / runtime i18n yet) — a
@@ -145,6 +150,19 @@ export const messages = {
       expandAll: "Expand all",
       export: "Export",
       import: "Import",
+      // The desktop control scripts also select these exact accessible names.
+      aria: {
+        filter: "collection-filter",
+        newItem: "new-item",
+        newRequest: "new-request",
+        newHttpRequest: "new-http-request",
+        newCollection: "new-collection",
+        collapseAll: "collapse all",
+        expandAll: "expand all",
+        collectionActions: "collection actions",
+        export: "export",
+        import: "import",
+      },
       defaultFolderName: "New folder",
       defaultCollectionName: "New collection",
     },
@@ -231,8 +249,12 @@ export const messages = {
       },
     },
     transfer: {
+      exportFileName: "handshaker-export.json",
+      collectionFileName: (name?: string) => `${name ?? "collection"}.json`,
       exportFilter: "Handshaker export",
       importFilter: "Handshaker or Postman exports",
+      importChanged: "The import changed. Select the files again to review the changes.",
+      environmentConflict: "Two environments would use the same name. Rename one and retry the import.",
       failed: "Operation failed",
       preparing: "Preparing import…",
       importing: "Importing collections and environments…",
@@ -434,8 +456,7 @@ export const messages = {
         openHint: (url: string) => `Open ${url}`,
         openFailed: (url: string) => `Could not open ${url}`,
         resolving: "Resolving…",
-        unresolved: (vars: string[]) => `Unresolved: ${vars.join(", ")}`,
-        cycle: (chain: string[]) => `Cycle: ${chain.join(" → ")}`,
+        ...variableResolution,
         emptyUrl: "No URL set",
         editAria: "Edit links",
         dialogTitle: "Links",
@@ -488,6 +509,7 @@ export const messages = {
     },
   },
   vars: {
+    ...variableResolution,
     suggest: {
       moreResults: (count: number) => `…${count} more — keep typing`,
     },
@@ -716,6 +738,7 @@ export const messages = {
       namePlaceholder: "e.g. prod",
       nameEmpty: "Name is required",
       nameTaken: "An environment with this name already exists",
+      notFound: "The environment no longer exists. Reopen the editor to refresh the list.",
       renameAria: "Rename environment",
       applyRenameAria: "Apply name",
       cancelRenameAria: "Cancel rename",

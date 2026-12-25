@@ -39,13 +39,28 @@ import type {
 } from "./bindings";
 
 export type {
+  CallRecordIpc,
+  CollectionIpc,
   EnvironmentIpc,
+  GrpcTemplateIpc,
+  HistoryPageIpc,
+  HttpMethodIpc,
+  HttpResponseIpc,
+  HttpSendReportIpc,
+  HttpTemplateIpc,
   ImportResultIpc,
   ImportSummaryIpc,
+  ItemIpc,
+  LiteralFieldsIpc,
   MessageSchemaIpc,
   PostmanImportIpc,
+  RequestAuthIpc,
+  RequestTemplateIpc,
   ResolutionReportIpc,
+  ResponseBodyIpc,
   SavedAuthConfigIpc,
+  SavedRequestIpc,
+  UrlProblemIpc,
 } from "./bindings";
 
 /**

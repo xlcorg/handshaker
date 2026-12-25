@@ -210,13 +210,7 @@ fn api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
 }
 
 fn assert_api_key_private(header: &str, name: &str) {
-    use crate::{
-        catalog,
-        collections::{CollectionStore, InMemoryCollectionStore},
-        mcp::McpConfig,
-        vars::{resolve_string, VariableSet},
-    };
-    let dir = tempfile::tempdir().unwrap();
+    use crate::vars::{resolve_string, VariableSet};
     let mut doc = collection();
     doc["auth"] = json!({"type":"apikey","apikey":[
         {"key":"in","value":"header"},{"key":"key","value":header},
@@ -246,6 +240,21 @@ fn assert_api_key_private(header: &str, name: &str) {
         resolve_string(&http.headers[0].value, &vars).unwrap(),
         "test-only-credential"
     );
+    let reply = catalog_details(c, &[]);
+    assert_eq!(reply["variables"]["public"], "visible");
+    assert!(reply["variables"][name].is_null(), "{header}: {name}");
+    assert!(reply["variables"]["indirect"].is_null());
+    assert!(reply["variables"][" exact name "].is_null());
+    assert!(!reply.to_string().contains("test-only-credential"));
+}
+
+fn catalog_details(c: crate::collections::Collection, envs: &[Environment]) -> Value {
+    use crate::{
+        catalog,
+        collections::{CollectionStore, InMemoryCollectionStore},
+        mcp::McpConfig,
+    };
+    let dir = tempfile::tempdir().unwrap();
     let id = c.id.0.to_string();
     let store = InMemoryCollectionStore::new();
     store.upsert(c).unwrap();
@@ -253,21 +262,79 @@ fn assert_api_key_private(header: &str, name: &str) {
         enabled: true,
         ..Default::default()
     };
-    let reply = catalog::execute(
+    catalog::execute(
         dir.path(),
         &store,
         config,
+        envs,
         "get_collection",
         &json!({"view":"details","collection_id":id}),
         &|| false,
     )
     .unwrap()
-    .reply;
-    assert_eq!(reply["variables"]["public"], "visible");
-    assert!(reply["variables"][name].is_null(), "{header}: {name}");
-    assert!(reply["variables"]["indirect"].is_null());
-    assert!(reply["variables"][" exact name "].is_null());
-    assert!(!reply.to_string().contains("test-only-credential"));
+    .reply
+}
+
+#[test]
+fn catalog_follows_auth_references_across_environment_overrides() {
+    for auth in [
+        json!({"type":"basic","basic":{"username":"user","password":"{{ binding }}"}}),
+        json!({"type":"apikey","apikey":{"key":"X-Key","value":"{{ binding }}"}}),
+    ] {
+        let mut doc = collection();
+        doc["auth"] = auth;
+        doc["variable"] = json!([
+            {"key":" binding ","value":"synthetic-private-default"},
+            {"key":"leaf","value":"synthetic-private-override"},
+            {"key":"other","value":"synthetic-private-alternative"},
+            {"key":"public","value":"visible"}
+        ]);
+        doc["item"] =
+            json!([{"name":"View","request":{"method":"GET","url":"https://example.test"}}]);
+        let mut bundle = Bundle::new(vec![], vec![]);
+        postman::convert(&doc, "test", &mut bundle).unwrap();
+        for (name, value) in [("Dev", "{{leaf}}"), ("QA", "{{other}}")] {
+            let env = json!({"_postman_variable_scope":"environment","name":name,
+                "values":[{"key":" binding ","value":value},{"key":"other","value":"{{ binding }}"}]});
+            postman::convert(&env, name, &mut bundle).unwrap();
+        }
+        let c = bundle.collections.pop().unwrap();
+        let reply = catalog_details(c, &bundle.environments);
+        assert_eq!(reply["variables"], json!({"public":"visible"}));
+        assert!(!reply.to_string().contains("synthetic-private"));
+    }
+}
+
+#[test]
+fn disabled_duplicate_api_keys_stay_editable_and_private_for_all_placements() {
+    let old = json!({"key":"x-key","disabled":true,"value":"old-private-key"});
+    let doc = json!({"$kind":"collection", "name":"Test","auth":{
+        "type":"apikey","credentials":{"key":"X-Key","value":"current-private-key"}
+    },"items":[
+        {"name":"Get","$kind":"grpc-request","url":"example.test:443","methodPath":"Api/Get","metadata":[old]},
+        {"name":"List","$kind":"http-request","method":"GET","url":"https://example.test","headers":[old]},
+        {"name":"Query","$kind":"http-request","method":"GET","url":"https://example.test","queryParams":[old],
+          "auth":{"type":"apikey","credentials":{"in":"query","key":"x-key","value":"current-private-key"}}}
+    ]});
+    let mut bundle = Bundle::new(vec![], vec![]);
+    postman::convert(&doc, "test", &mut bundle).unwrap();
+    let c = bundle.collections.pop().unwrap();
+    assert_eq!(c.items.len(), 3);
+    for item in &c.items {
+        let Item::Request(req) = item else { panic!() };
+        let rows = match &req.template {
+            RequestTemplate::Grpc(t) => &t.metadata,
+            RequestTemplate::Http(t) if !t.query.is_empty() => &t.query,
+            RequestTemplate::Http(t) => &t.headers,
+        };
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].enabled && rows[1].enabled);
+        for (row, value) in rows.iter().zip(["old-private-key", "current-private-key"]) {
+            let caps = crate::vars::VAR_RE.captures(&row.value).unwrap();
+            assert_eq!(c.variables[&caps[1]], value);
+        }
+    }
+    assert!(!catalog_details(c, &[]).to_string().contains("private-key"));
 }
 
 #[test]

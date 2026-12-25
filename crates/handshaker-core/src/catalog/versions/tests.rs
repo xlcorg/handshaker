@@ -240,6 +240,94 @@ fn initial_agent_field_edit_preserves_baseline_and_refreshes_only_one_safety_slo
 }
 
 #[test]
+fn collection_only_import_rolls_back_a_blocked_second_root_and_reopens() {
+    use crate::env::{file_store::FileEnvironmentStore, Environment, EnvironmentStore};
+
+    // Fail during staging and again at the live destination after the first rename.
+    for extension in ["json.tmp", "json"] {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let collections = dir.join("collections");
+        let store = FileCollectionStore::load(collections.clone()).unwrap();
+        let first = sample();
+        let old = sample();
+        let head = change(dir, &store, vec![], vec![first.clone(), old.clone()]);
+        let env_path = dir.join("environments.json");
+        let envs = FileEnvironmentStore::load(env_path.clone()).unwrap();
+        let dev = Environment {
+            name: "dev".into(),
+            variables: [("host".into(), "local".into())].into(),
+            color: None,
+            postman_source: None,
+        };
+        envs.upsert(dev.clone()).unwrap();
+        // A collection-only import must not even stage an environment write.
+        fs::create_dir(dir.join("environments.json.tmp")).unwrap();
+
+        let mut updated = first.collection.clone();
+        updated.name = "new name".into();
+        let added = sample().collection;
+        let first_path = collections.join(format!("{}.json", first.collection.id.0));
+        let blocker = collections.join(format!("{}.{extension}", added.id.0));
+        fs::create_dir(&blocker).unwrap();
+        let first_bytes = fs::read(&first_path).unwrap();
+        let env_bytes = fs::read(&env_path).unwrap();
+        let history_bytes = fs::read(index_path(dir)).unwrap();
+        let import = |store: &FileCollectionStore| {
+            history::commit_import(
+                dir,
+                store,
+                vec![first.collection.clone(), old.collection.clone()],
+                vec![updated.clone(), added.clone()],
+                &envs,
+                vec![],
+            )
+        };
+        assert!(import(&store).is_err());
+        assert_eq!(fs::read(&first_path).unwrap(), first_bytes);
+        assert_eq!(fs::read(&env_path).unwrap(), env_bytes);
+        assert_eq!(fs::read(index_path(dir)).unwrap(), history_bytes);
+        assert_eq!(current_id(dir).unwrap(), Some(head));
+        assert!(!storage::pending(&collections).exists());
+        assert!(!staged(dir).exists());
+        assert_eq!(envs.list(), std::slice::from_ref(&dev));
+        assert_eq!(
+            store.get(first.collection.id).as_ref(),
+            Some(&first.collection)
+        );
+        assert_eq!(store.get(old.collection.id).as_ref(), Some(&old.collection));
+        assert!(store.get(added.id).is_none());
+        drop(store);
+
+        // Startup must work while the original obstruction is still in place.
+        let reopened = FileCollectionStore::load(collections.clone()).unwrap();
+        assert_eq!(
+            reopened.get(first.collection.id).as_ref(),
+            Some(&first.collection)
+        );
+        assert_eq!(
+            reopened.get(old.collection.id).as_ref(),
+            Some(&old.collection)
+        );
+        assert!(reopened.get(added.id).is_none());
+        assert_eq!(
+            FileEnvironmentStore::load(env_path.clone()).unwrap().list(),
+            [dev]
+        );
+        if blocker.exists() {
+            fs::remove_dir(blocker).unwrap();
+        }
+        import(&reopened).unwrap();
+        assert_ne!(current_id(dir).unwrap(), Some(head));
+        let saved = FileCollectionStore::load(collections).unwrap();
+        assert_eq!(saved.get(first.collection.id), Some(updated));
+        assert_eq!(saved.get(added.id), Some(added));
+        assert!(saved.get(old.collection.id).is_none());
+        assert_eq!(fs::read(env_path).unwrap(), env_bytes);
+    }
+}
+
+#[test]
 fn mixed_import_rolls_back_new_files_and_excludes_environments_from_history() {
     use crate::env::{file_store::FileEnvironmentStore, Environment, EnvironmentStore};
 

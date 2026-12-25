@@ -19,7 +19,7 @@ use crate::{
     collections::{Collection, CollectionStore, Item},
     mcp::McpConfig,
 };
-use policy::Denial;
+use policy::{CatalogPolicy, Denial};
 use storage::{Receipt, Record};
 
 type Result<T> = std::result::Result<T, WireError>;
@@ -122,6 +122,7 @@ pub fn execute(
     dir: &Path,
     store: &dyn CollectionStore,
     mut config: McpConfig,
+    environments: &[crate::env::Environment],
     tool: &str,
     args: &Value,
     cancelled: &dyn Fn() -> bool,
@@ -135,8 +136,9 @@ pub fn execute(
         return Err(Denial::DeletionDisabled.at(""));
     }
     let records = store.catalog_snapshot();
+    let policy = CatalogPolicy::new(&config, environments);
     if schema::READS.contains(&tool) {
-        return read::page(dir, &records, &config, tool, args).map(Outcome::plain);
+        return read::page(dir, &records, &policy, tool, args).map(Outcome::plain);
     }
     let op = id(&args["operation_id"])?;
     let preview = args["dry_run"].as_bool().unwrap_or(deleting);
@@ -149,7 +151,7 @@ pub fn execute(
         }
         return Ok(Outcome::plain(old.reply));
     }
-    let mut plan = edit::plan(&records, &config, tool, args)?;
+    let mut plan = edit::plan(&records, &policy, tool, args)?;
     let before = plan.before;
     let mut after = Vec::new();
     for collection in plan.after {

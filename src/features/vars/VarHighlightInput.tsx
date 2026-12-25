@@ -8,9 +8,10 @@ import {
 } from "react";
 
 import { cn } from "@/lib/cn";
+import { messages } from "@/lib/messages";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { usePrefs } from "@/lib/use-prefs";
-import type { ResolutionReportIpc } from "@/ipc/bindings";
+import type { ResolutionReportIpc } from "@/ipc/client";
 
 import { idleResolveKey, type ResolveKey } from "@/features/workflow/resolveKey";
 import { useTokenResolveStates, useVarResolve } from "./useVarResolve";
@@ -122,9 +123,9 @@ export function VarHighlightInput({
   let tooltip: string | undefined;
   if (report) {
     if (report.cycle_chain)
-      tooltip = `Cycle: ${report.cycle_chain.join(" → ")}`;
+      tooltip = messages.vars.cycle(report.cycle_chain);
     else if (report.unresolved_vars.length > 0)
-      tooltip = `Unresolved: ${report.unresolved_vars.join(", ")}`;
+      tooltip = messages.vars.unresolved(report.unresolved_vars);
     else tooltip = report.resolved;
   }
 

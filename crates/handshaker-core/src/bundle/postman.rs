@@ -252,57 +252,6 @@ pub(super) fn convert(
     Ok(preview)
 }
 
-/// A dump can contain several workspaces with the same environment names.
-/// Reserve original names first so generating "Dev (2)" never hides the real one.
-pub(super) fn distinguish_environments(
-    entries: &mut [PostmanImport],
-    environments: &mut [Environment],
-    existing: &[Environment],
-) -> Result<(), CoreError> {
-    let destinations: HashMap<_, _> = existing
-        .iter()
-        .filter_map(|env| env.postman_source.map(|source| (source, env.name.clone())))
-        .collect();
-    let mut assigned: HashSet<_> = destinations.values().cloned().collect();
-    let mut reserved: HashSet<_> = environments
-        .iter()
-        .chain(existing)
-        .map(|e| e.name.clone())
-        .collect();
-    let mut suffixes = HashMap::new();
-    let mut active: Vec<_> = entries
-        .iter_mut()
-        .filter(|e| e.kind != PostmanKind::Collection && !e.skipped_everything())
-        .zip(environments)
-        .collect();
-    // Disambiguate in source order without changing the order in the preview.
-    active.sort_by_key(|(_, env)| env.postman_source);
-    let mut seen = HashSet::new();
-    for (entry, env) in active {
-        let source = env.postman_source.ok_or_else(invalid)?;
-        if !seen.insert(source) {
-            return Err(CoreError::InvalidTarget(
-                "The same Postman environment was selected more than once.".into(),
-            ));
-        }
-        if let Some(name) = destinations.get(&source) {
-            env.name.clone_from(name);
-        } else if !assigned.insert(env.name.clone()) {
-            let last = suffixes.entry(env.name.clone()).or_insert(1_u32);
-            loop {
-                *last += 1;
-                let candidate = format!("{} ({last})", env.name);
-                if reserved.insert(candidate.clone()) {
-                    env.name = candidate;
-                    break;
-                }
-            }
-        }
-        entry.name.clone_from(&env.name);
-    }
-    Ok(())
-}
-
 fn has_scripts(value: &Value) -> bool {
     ["event", "scripts"]
         .iter()
@@ -411,29 +360,53 @@ fn protect_api_key(
     id: ItemId,
     variables: &mut IndexMap<String, String>,
 ) {
-    // Both protocol converters append the helper after removing duplicates.
+    // Both protocol converters append the helper after removing active duplicates.
     let query = matches!(http::auth_helper(auth), Ok(http::AuthHelper::Query(_)));
-    let row = match template {
-        RequestTemplate::Grpc(t) => t.metadata.last_mut(),
-        RequestTemplate::Http(t) if query => t.query.last_mut(),
-        RequestTemplate::Http(t) => t.headers.last_mut(),
+    let rows = match template {
+        RequestTemplate::Grpc(t) => &mut t.metadata,
+        RequestTemplate::Http(t) if query => &mut t.query,
+        RequestTemplate::Http(t) => &mut t.headers,
     };
-    let Some(row) = row else { return };
+    let Some((helper, others)) = rows.split_last_mut() else {
+        return;
+    };
     // Catalog policy follows variable dependencies from sensitive headers and
     // variables. Preserve that chain even for a single innocuous-looking {{name}}.
-    if !query && header_is_sensitive(&row.key, &[]) {
+    if !query && header_is_sensitive(&helper.key, &[]) {
         return;
     }
-    if let Some(captures) = crate::vars::VAR_RE.captures(&row.value) {
-        if captures[0] == row.value && name_is_sensitive(&captures[1]) {
+    let base = format!("postman_api_key_{}", id.0.simple());
+    for (index, row) in others.iter_mut().enumerate() {
+        let matches = if query {
+            row.key == helper.key
+        } else {
+            row.key.eq_ignore_ascii_case(&helper.key)
+        };
+        if matches && !row.value.is_empty() {
+            store_credential(
+                &mut row.value,
+                format!("{base}_disabled_{index}"),
+                variables,
+            );
+        }
+    }
+    store_credential(&mut helper.value, base, variables);
+}
+
+fn store_credential(
+    value: &mut String,
+    mut name: String,
+    variables: &mut IndexMap<String, String>,
+) {
+    if let Some(captures) = crate::vars::VAR_RE.captures(value) {
+        if captures[0] == *value && name_is_sensitive(&captures[1]) {
             return;
         }
     }
-    let mut name = format!("postman_api_key_{}", id.0.simple());
     while variables.contains_key(&name) {
         name.push('_');
     }
-    let secret = std::mem::replace(&mut row.value, format!("{{{{{name}}}}}"));
+    let secret = std::mem::replace(value, format!("{{{{{name}}}}}"));
     variables.insert(name, secret);
 }
 

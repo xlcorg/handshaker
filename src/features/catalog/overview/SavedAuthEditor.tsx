@@ -1,7 +1,7 @@
 import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import { Key } from "lucide-react";
 import { ToggleGroup } from "@/components/ui/toggle-group";
-import type { ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { configToForm, formToConfig, type AuthForm } from "./authConfigMap";
 import type { VarCandidate } from "@/features/vars/candidates";
 import type { ResolveKey } from "@/features/workflow/resolveKey";

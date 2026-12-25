@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import type { SavedAuthConfigIpc } from "@/ipc/bindings";
 import { resolveKey } from "@/features/workflow/resolveKey";
 import { messages } from "@/lib/messages";
 import { SavedAuthEditor } from "./SavedAuthEditor";
@@ -17,7 +16,7 @@ vi.mock("@/ipc/client", () => ({
   },
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mockResolvedValue(undefined) }));
-import { ipc } from "@/ipc/client";
+import { ipc, type SavedAuthConfigIpc } from "@/ipc/client";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 const k = resolveKey({ collectionId: "k", envName: null, envRevision: 0 });

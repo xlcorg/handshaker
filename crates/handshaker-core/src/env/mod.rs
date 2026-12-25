@@ -60,10 +60,10 @@ pub(crate) fn validate_env_name(name: &str) -> Result<(), CoreError> {
 fn rename_in_place(current: &mut [Environment], previous: &str, mut env: Environment) -> Result<(), CoreError> {
     validate_env_name(&env.name)?;
     if env.name != previous && current.iter().any(|e| e.name == env.name) {
-        return Err(CoreError::InvalidTarget(format!("environment already exists: `{}`", env.name)));
+        return Err(CoreError::EnvironmentNameTaken);
     }
     let slot = current.iter_mut().find(|e| e.name == previous)
-        .ok_or_else(|| CoreError::InvalidTarget(format!("no such env: `{previous}`")))?;
+        .ok_or(CoreError::EnvironmentNotFound)?;
     env.postman_source = slot.postman_source;
     *slot = env;
     Ok(())
@@ -101,7 +101,7 @@ fn merged_import(
         validate_env_name(&env.name)?;
         if let Some(id) = env.postman_source {
             if destinations.insert(id, &env.name).is_some_and(|name| name != &env.name) {
-                return Err(CoreError::InvalidTarget("Environment name changed. Review the import again.".into()));
+                return Err(CoreError::ImportChanged);
             }
         }
     }
@@ -113,7 +113,7 @@ fn merged_import(
         if let Some(existing) = next.get_mut(&env.name) {
             if let Some(source) = env.postman_source {
                 if existing.postman_source.is_some_and(|id| id != source) {
-                    return Err(CoreError::InvalidTarget("Environment source changed. Review the import again.".into()));
+                    return Err(CoreError::EnvironmentImportConflict);
                 }
                 existing.postman_source = Some(source);
             }

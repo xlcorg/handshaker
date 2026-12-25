@@ -11,6 +11,7 @@ import { save, open } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { bumpEnvRevision } from "@/features/envs/envRevision";
 import { ipc } from "@/ipc/client";
+import { messages } from "@/lib/messages";
 import { exportBundle, pickAndInspectImport, applyImport } from "./transfer";
 
 beforeEach(() => vi.clearAllMocks());
@@ -91,10 +92,10 @@ describe("applyImport", () => {
   });
 
   it("does not refresh or report success for a changed file", async () => {
-    vi.mocked(ipc.bundleImportApply).mockRejectedValueOnce({ message: "Changed file" });
+    vi.mocked(ipc.bundleImportApply).mockRejectedValueOnce({ type: "ImportChanged" });
     expect(await applyImport(["/tmp/in.json"], "stale")).toBeNull();
     expect(bumpEnvRevision).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("Changed file");
+    expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.importChanged);
   });
 });

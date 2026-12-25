@@ -33,6 +33,10 @@ impl From<ConnectKind> for TransportKindIpc {
 #[serde(tag = "type")]
 pub enum IpcError {
     InvalidTarget { message: String },
+    EnvironmentNameTaken,
+    EnvironmentNotFound,
+    EnvironmentImportConflict,
+    ImportChanged,
     NotConnected,
     ReflectionDisabled { hint: String },
     Reflection { message: String },
@@ -80,6 +84,10 @@ impl From<CoreError> for IpcError {
     fn from(e: CoreError) -> Self {
         match e {
             CoreError::InvalidTarget(m) => IpcError::InvalidTarget { message: m },
+            CoreError::EnvironmentNameTaken => IpcError::EnvironmentNameTaken,
+            CoreError::EnvironmentNotFound => IpcError::EnvironmentNotFound,
+            CoreError::EnvironmentImportConflict => IpcError::EnvironmentImportConflict,
+            CoreError::ImportChanged => IpcError::ImportChanged,
             CoreError::NotConnected => IpcError::NotConnected,
             CoreError::ReflectionDisabled { hint } => IpcError::ReflectionDisabled { hint },
             CoreError::Reflection(m) => IpcError::Reflection { message: m },
@@ -146,6 +154,10 @@ mod tests {
     fn from_core_error_exhaustive() {
         let cases: Vec<CoreError> = vec![
             CoreError::InvalidTarget("t".into()),
+            CoreError::EnvironmentNameTaken,
+            CoreError::EnvironmentNotFound,
+            CoreError::EnvironmentImportConflict,
+            CoreError::ImportChanged,
             CoreError::NotConnected,
             CoreError::ReflectionDisabled { hint: "h".into() },
             CoreError::Reflection("r".into()),
@@ -177,7 +189,7 @@ mod tests {
             CoreError::InvalidOverride("kind".into()),
         ];
 
-        assert_eq!(cases.len(), 25, "Update this test when CoreError variants change");
+        assert_eq!(cases.len(), 29, "Update this test when CoreError variants change");
 
         for c in cases {
             // Smoke test: From impl must succeed for every variant. If a future CoreError variant

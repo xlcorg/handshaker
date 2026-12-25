@@ -12,7 +12,7 @@ use tauri::State;
 
 use crate::ipc::env::EnvironmentIpc;
 use crate::ipc::error::IpcError;
-use crate::state::AppState;
+use crate::state::{active_rename_path, AppState};
 
 impl AppState {
     /// Inner logic for `env_list`. Synchronous because the store's `list()` is sync.
@@ -48,24 +48,39 @@ impl AppState {
 
     /// Inner logic for `env_upsert`. Validation lives in `EnvironmentStore::upsert`.
     pub fn env_upsert_impl(&self, env: Environment) -> Result<(), CoreError> {
+        let _guard = self.mcp_lock.lock().expect("profile lock");
         self.env_store.upsert(env)
     }
 
     pub async fn env_rename_impl(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
         let mut active = self.active_env.write().await;
         let _guard = self.mcp_lock.lock().expect("profile lock");
-        if active.as_deref() != Some(previous) {
+        // Let the store validate a name conflict without ever selecting its owner.
+        if active.as_deref() != Some(previous) || self.env_store.get(&env.name).is_some() {
             return self.env_store.rename(previous, env);
         }
-        // Keep readers on the old selection until both writes succeed.
+        // Record only the two names. The environment file's atomic replacement
+        // determines which name is valid if the process exits between writes.
         let name = env.name.clone();
-        self.persist_active_env(Some(&name))?;
-        if let Err(error) = self.env_store.rename(previous, env) {
-            self.persist_active_env(Some(previous))?;
-            return Err(error);
+        let marker = self.active_env_path.as_deref().map(active_rename_path);
+        if let Some(path) = &marker {
+            atomic_write_json(path, &Envelope::new((previous, &name)))?;
+            if let Err(error) = self.persist_active_env(Some(&name)) {
+                let _ = std::fs::remove_file(path);
+                return Err(error);
+            }
         }
-        *active = Some(name);
-        Ok(())
+        let result = self.env_store.rename(previous, env);
+        if result.is_ok() {
+            *active = Some(name);
+        } else {
+            // Retain the marker if restoring the old selection also fails.
+            self.persist_active_env(Some(previous))?;
+        }
+        if let Some(path) = marker {
+            let _ = std::fs::remove_file(path);
+        }
+        result
     }
 
     /// Inner logic for `env_reorder`. Validation (exact permutation of the
@@ -237,6 +252,7 @@ mod tests {
         edited.variables.insert("extra".into(), "kept".into());
         state.env_rename_impl("Dev", edited.into()).await.unwrap();
         assert_eq!(state.env_active_get_impl().await.as_deref(), Some("Local"));
+        assert!(!dir.path().join("active_env.rename").exists());
         drop(state);
 
         let state = AppState::load(dir.path()).unwrap();
@@ -266,8 +282,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn env_rename_conflict_never_starts_an_active_selection_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = build_state(&[("dev", &[]), ("local", &[])], Some("dev"));
+        state.active_env_path = Some(dir.path().join("active_env.json"));
+        std::fs::create_dir(dir.path().join("active_env.rename.tmp")).unwrap();
+        let taken = state.env_store.get("local").unwrap();
+        assert!(matches!(
+            state.env_rename_impl("dev", taken).await,
+            Err(CoreError::EnvironmentNameTaken)
+        ));
+        assert!(!dir.path().join("active_env.json").exists());
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("dev"));
+    }
+
+    #[tokio::test]
     async fn env_rename_failed_write_restores_active_name_and_saved_environment() {
-        for blocker in ["active_env.json.tmp", "environments.json.tmp"] {
+        for blocker in ["active_env.rename.tmp", "active_env.json.tmp", "environments.json.tmp"] {
             let dir = tempfile::tempdir().unwrap();
             let state = AppState::load(dir.path()).unwrap();
             let mut env = Environment {
@@ -281,6 +312,7 @@ mod tests {
             std::fs::create_dir(dir.path().join(blocker)).unwrap();
             env.name = "local".into();
             assert!(state.env_rename_impl("dev", env).await.is_err());
+            assert!(!dir.path().join("active_env.rename").exists());
             assert_eq!(state.env_active_get_impl().await.as_deref(), Some("dev"));
             assert_eq!(state.env_list_impl()[0].name, "dev");
             drop(state);

@@ -5,7 +5,7 @@ import type {
   LiteralFieldsIpc,
   ResponseBodyIpc,
   SavedAuthConfigIpc,
-} from "@/ipc/bindings";
+} from "@/ipc/client";
 import type { ClientFault } from "@/features/workflow/netDiagnostics";
 import { formatByteCount } from "@/lib/grpc-status";
 import { newId } from "@/lib/ids";

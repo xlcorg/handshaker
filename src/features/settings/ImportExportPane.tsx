@@ -19,7 +19,7 @@ export function ImportExportPane() {
           <Button
             variant="outline"
             size="xs"
-            onClick={() => void exportBundle(null, "handshaker-export.json")}
+            onClick={() => void exportBundle(null, messages.catalog.transfer.exportFileName)}
           >
             <Download />
             {labels.export}

@@ -85,7 +85,7 @@ fn checked(records: &[Record], input: &Value, path: &str) -> Result<Record> {
     }
     Ok(rec.clone())
 }
-fn make_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<Item> {
+fn make_request(node: &Value, c: &Collection, cfg: &CatalogPolicy<'_>) -> Result<Item> {
     if c.skip_tls_verify {
         return Err(Denial::TlsVerificationDisabled.at(""));
     }
@@ -136,7 +136,7 @@ fn make_request(node: &Value, c: &Collection, cfg: &McpConfig) -> Result<Item> {
         template,
     }))
 }
-fn build(items: &[Value], c: &Collection, cfg: &McpConfig, depth: usize) -> Result<Vec<Item>> {
+fn build(items: &[Value], c: &Collection, cfg: &CatalogPolicy<'_>, depth: usize) -> Result<Vec<Item>> {
     if depth > 40 {
         return Err(invalid("/collection/items"));
     }
@@ -157,8 +157,8 @@ fn build(items: &[Value], c: &Collection, cfg: &McpConfig, depth: usize) -> Resu
     list.sort_by_key(|i| matches!(i, Item::Request(_)));
     Ok(list)
 }
-fn create(cfg: &McpConfig, value: &Value, p: &mut Plan) -> Result<Collection> {
-    policy::check_inputs(value, &cfg.extra_redacted_headers)?;
+fn create(cfg: &CatalogPolicy<'_>, value: &Value, p: &mut Plan) -> Result<Collection> {
+    policy::check_inputs(value, cfg.extra_redacted_headers)?;
     let mut c = Collection {
         id: CollectionId::new(),
         name: string(value, "name").into(),
@@ -252,7 +252,7 @@ fn insert(
     list.splice(at..at, items);
     Ok(())
 }
-fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &str) -> Result<()> {
+fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &CatalogPolicy<'_>, path: &str) -> Result<()> {
     let routing = [
         "url_template",
         "address_template",
@@ -282,9 +282,9 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
         return Err(invalid(&format!("{path}/protocol")));
     }
     let supplied = &op["patch"];
-    policy::check_inputs(supplied, &cfg.extra_redacted_headers)?;
+    policy::check_inputs(supplied, cfg.extra_redacted_headers)?;
     let mut hidden = vec![];
-    let view = policy::template(r, &cfg.extra_redacted_headers, "", &mut hidden);
+    let view = policy::template(r, cfg.extra_redacted_headers, "", &mut hidden);
     for (key, value) in supplied.as_object().unwrap() {
         if view.get(key).is_none() {
             return Err(Denial::ProtectedField.at(&format!("/{key}")));
@@ -314,7 +314,7 @@ fn patch(c: &mut Collection, req: ItemId, op: &Value, cfg: &McpConfig, path: &st
 }
 fn variable(
     c: &mut Collection,
-    cfg: &McpConfig,
+    cfg: &CatalogPolicy<'_>,
     op: &Value,
     p: &mut Plan,
     path: &str,
@@ -387,7 +387,7 @@ fn links(c: &mut Collection, op: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &str) -> Result<()> {
+fn edit(c: &mut Collection, cfg: &CatalogPolicy<'_>, op: &Value, p: &mut Plan, path: &str) -> Result<()> {
     let key = || p.resolve(&op["item"], &format!("{path}/item"));
     match string(op, "op") {
         "create_folder" | "add_request" => {
@@ -475,7 +475,7 @@ fn edit(c: &mut Collection, cfg: &McpConfig, op: &Value, p: &mut Plan, path: &st
     }
     Ok(())
 }
-fn remove(c: &mut Collection, cfg: &McpConfig, args: &Value, p: &mut Plan) -> Result<()> {
+fn remove(c: &mut Collection, cfg: &CatalogPolicy<'_>, args: &Value, p: &mut Plan) -> Result<()> {
     let locked = policy::protected_vars(c, cfg);
     let mut keys = BTreeSet::new();
     let mut indexes = BTreeSet::new();
@@ -538,7 +538,7 @@ pub(super) fn validate_size(items: &[Item], depth: usize, left: &mut usize) -> R
     }
     Ok(())
 }
-pub(super) fn plan(records: &[Record], cfg: &McpConfig, tool: &str, args: &Value) -> Result<Plan> {
+pub(super) fn plan(records: &[Record], cfg: &CatalogPolicy<'_>, tool: &str, args: &Value) -> Result<Plan> {
     let mut p = Plan::default();
     match tool {
         "create_collection" => {

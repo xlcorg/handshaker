@@ -76,7 +76,7 @@ impl AppState {
     pub fn bundle_import_apply_impl(&self, paths: &[String], fingerprint: &str) -> Result<ImportResultIpc, CoreError> {
         let input = bundle::read_import_for_profile(paths, &self.env_store.list())?;
         if input.fingerprint != fingerprint {
-            return Err(CoreError::InvalidTarget("The import changed. Select it again to review the changes.".into()));
+            return Err(CoreError::ImportChanged);
         }
         let postman = !input.postman.is_empty();
         let bundle = input.bundle;
@@ -392,6 +392,73 @@ mod tests {
         target.collection_upsert_impl(local).unwrap();
         assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
         assert!(target.collection_store.list()[0].items.is_empty());
+    }
+
+    #[test]
+    fn native_backup_keeps_different_sources_separate_and_updates_legacy_rows_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.json");
+        let state = AppState::default();
+        let mut local = env("Dev", &[("host", "local")]);
+        local.postman_source = Some(Uuid::from_u128(1));
+        state.env_upsert_impl(local.clone()).unwrap();
+
+        let mut incoming = env("Dev", &[("host", "other")]);
+        incoming.postman_source = Some(Uuid::from_u128(2));
+        let bundle = Bundle::new(vec![], vec![incoming, env("Dev (2)", &[])]);
+        bundle::write_bundle(&backup, &bundle).unwrap();
+        assert_eq!(apply(&state, &backup).unwrap().environments_added, 2);
+        assert_eq!(apply(&state, &backup).unwrap().environments_updated, 2);
+        assert_eq!(state.env_store.get("Dev").unwrap(), local);
+        assert_eq!(state.env_store.get("Dev (3)").unwrap().variables["host"], "other");
+
+        let legacy = Bundle::new(vec![], vec![env("Dev", &[("host", "restored")])]);
+        bundle::write_bundle(&backup, &legacy).unwrap();
+        assert_eq!(apply(&state, &backup).unwrap().environments_updated, 1);
+        let restored = state.env_store.get("Dev").unwrap();
+        assert_eq!(restored.postman_source, local.postman_source);
+        assert_eq!(restored.variables["host"], "restored");
+    }
+
+    #[tokio::test]
+    async fn native_backup_tracks_renamed_postman_environments_in_preview_and_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let postman = dir.path().join("dev.json");
+        let backup = dir.path().join("backup.json");
+        let paths = [backup.to_string_lossy().into_owned()];
+        std::fs::write(&postman, r#"{"name":"Dev","id":"one","_postman_variable_scope":"environment",
+            "values":[{"key":"host","value":"original"}]}"#).unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        apply(&state, &postman).unwrap();
+        let source = state.env_store.get("Dev").unwrap().postman_source.unwrap();
+        state.collection_upsert_impl(empty_collection_ipc(1, "Original")).unwrap();
+        state.bundle_export_impl(paths[0].clone(), None).unwrap();
+        let stale = state.bundle_import_inspect_impl(&paths).unwrap();
+
+        let local = env("Local", &[("host", "edited"), ("extra", "kept")]);
+        state.env_rename_impl("Dev", local).await.unwrap();
+        state.collection_upsert_impl(empty_collection_ipc(1, "Edited")).unwrap();
+        assert!(matches!(state.bundle_import_apply_impl(&paths, &stale.fingerprint), Err(CoreError::ImportChanged)));
+        assert_eq!(state.env_store.get("Local").unwrap().variables["host"], "edited");
+
+        let preview = state.bundle_import_inspect_impl(&paths).unwrap();
+        assert!(preview.postman.is_empty());
+        assert_eq!((preview.environments_total, preview.environments_existing), (1, 1));
+        let result = state.bundle_import_apply_impl(&paths, &preview.fingerprint).unwrap();
+        assert_eq!((result.environments_added, result.environments_updated), (0, 1));
+        assert_eq!(state.collection_list_impl()[0].name, "Original");
+        assert!(state.env_store.get("Dev").is_none());
+        let restored = state.env_store.get("Local").unwrap();
+        assert_eq!(restored.postman_source, Some(source));
+        assert_eq!(restored.variables["host"], "original");
+        assert_eq!(restored.variables["extra"], "kept");
+
+        // The source match and a second, legacy row must never overwrite one another.
+        let mut ambiguous = read_bundle(&backup).unwrap();
+        ambiguous.environments.push(env("Local", &[("host", "unrelated")]));
+        bundle::write_bundle(&backup, &ambiguous).unwrap();
+        assert!(matches!(state.bundle_import_inspect_impl(&paths), Err(CoreError::EnvironmentImportConflict)));
+        assert_eq!(state.env_store.get("Local").unwrap(), restored);
     }
 
     #[test]

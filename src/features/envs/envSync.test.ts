@@ -8,7 +8,6 @@ vi.mock("@/ipc/client", () => ({
     envRename: vi.fn(),
     envActiveSet: vi.fn(),
     envDelete: vi.fn(),
-    envReorder: vi.fn(),
   },
 }));
 
@@ -53,8 +52,6 @@ function ops(steps: readonly SyncStep[]): string[] {
         return `upsert ${step.goal.name}`;
       case "rename":
         return `rename ${step.previous} to ${step.goal.name}`;
-      case "reorder":
-        return `reorder ${step.names.join(",")}`;
       case "deactivate":
         return "deactivate";
       default:
@@ -86,10 +83,6 @@ function apply(store: StoreObservation, step: SyncStep): StoreObservation {
       if (store.active === step.name)
         throw new Error(`cannot delete active ${step.name}`);
       return { ...store, names: store.names.filter((n) => n !== step.name) };
-    case "reorder":
-      if ([...step.names].sort().join() !== [...store.names].sort().join())
-        throw new Error("not a permutation");
-      return { ...store, names: [...step.names] };
   }
 }
 
@@ -114,12 +107,24 @@ describe("planSync", () => {
     expect(plan.index).toBe(1);
   });
 
-  it("does not delete the old name when a retried rename finds it already gone", () => {
+  it("keeps the current position when a preceding environment was deleted", () => {
+    const seen: StoreObservation = { names: ["b", "c"], active: "b" };
+    const plan = planSync(goal("d"), stored("b", 1), seen);
+    expect(ops(plan.steps)).toEqual(["rename b to d"]);
+    expect(plan.steps.reduce(apply, seen)).toEqual({
+      names: ["d", "c"],
+      active: "d",
+    });
+    expect(plan.index).toBe(0);
+  });
+
+  it("preserves the current order when a retried rename finds the old name gone", () => {
     const plan = planSync(goal("b2"), stored("b", 1, ["b2"]), {
       names: ["a", "c", "b2"],
       active: "b2",
     });
-    expect(ops(plan.steps)).toEqual(["upsert b2", "reorder a,b2,c"]);
+    expect(ops(plan.steps)).toEqual(["upsert b2"]);
+    expect(plan.index).toBe(2);
     expect(plan.activated).toBe("b2");
   });
 
@@ -149,11 +154,14 @@ describe("planSync", () => {
       { name: "local", color: null, variables: {} },
     ]);
     vi.mocked(ipc.envActiveGet).mockResolvedValue("dev");
-    vi.mocked(ipc.envRename).mockRejectedValueOnce({ type: "InvalidTarget" });
+    vi.mocked(ipc.envRename).mockRejectedValueOnce({ type: "EnvironmentNameTaken" });
     const fp = stored("dev", 0);
     const requested = goal("local");
     const outcome = await syncEnv(requested, fp);
-    expect(outcome.ok).toBe(false);
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: { detail: messages.envs.editor.nameTaken },
+    });
     expect(afterSync(fp, requested, outcome)).toEqual(fp);
     expect(ipc.envDelete).not.toHaveBeenCalled();
   });

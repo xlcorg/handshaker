@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::http::{auth_helper, effective_auth, rows, AuthHelper, Skip};
+use super::http::{auth_helper, effective_auth, remove_active_header, rows, AuthHelper, Skip};
 use crate::auth::SavedAuthConfig;
 use crate::collections::GrpcTemplate;
 use crate::grpc::GrpcTarget;
@@ -18,7 +18,7 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<G
         match auth_helper(config)? {
             AuthHelper::Off => auth = SavedAuthConfig::Off,
             AuthHelper::Basic(basic) => {
-                metadata.retain(|r| !r.enabled || !r.key.eq_ignore_ascii_case("authorization"));
+                remove_active_header(&mut metadata, "authorization");
                 auth = SavedAuthConfig::Basic(basic);
             }
             AuthHelper::Query(_) => return Err(Skip::Auth),
@@ -27,7 +27,7 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<G
                 // collection credential added later overwrite or accompany it.
                 auth = SavedAuthConfig::Off;
                 row.key.make_ascii_lowercase();
-                metadata.retain(|r| !r.enabled || !r.key.eq_ignore_ascii_case(&row.key));
+                remove_active_header(&mut metadata, &row.key);
                 metadata.push(row);
             }
         }

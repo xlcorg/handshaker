@@ -25,6 +25,7 @@ impl Lab {
             self.dir.path(),
             &self.store,
             self.cfg(),
+            &[],
             tool,
             &args,
             &|| false,
@@ -565,6 +566,7 @@ fn backup_failure_and_cancellation_leave_the_saved_tree_intact() {
             profile,
             &lab.store,
             lab.cfg(),
+            &[],
             "edit_collection",
             &args,
             &|| true

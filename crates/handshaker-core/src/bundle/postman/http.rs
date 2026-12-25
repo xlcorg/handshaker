@@ -75,9 +75,7 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<H
     match auth_helper(auth)? {
         AuthHelper::Off => (),
         AuthHelper::Basic(config) => {
-            template
-                .headers
-                .retain(|r| !r.enabled || !r.key.eq_ignore_ascii_case("authorization"));
+            remove_active_header(&mut template.headers, "authorization");
             template.auth = RequestAuth::Override(SavedAuthConfig::Basic(config));
         }
         AuthHelper::Query(row) => {
@@ -86,13 +84,17 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<H
             template.query.push(row);
         }
         AuthHelper::Header(row) => {
-            template
-                .headers
-                .retain(|r| !r.enabled || !r.key.eq_ignore_ascii_case(&row.key));
+            remove_active_header(&mut template.headers, &row.key);
             template.headers.push(row);
         }
     }
     Ok(template)
+}
+
+// The auth helper overrides active rows. Preserve disabled alternatives for
+// editing and apply the same credential protection to them in the importer.
+pub(super) fn remove_active_header(rows: &mut Vec<MetadataRow>, name: &str) {
+    rows.retain(|r| !r.enabled || !r.key.eq_ignore_ascii_case(name));
 }
 
 // Postman rows can contain URL escapes. Handshaker encodes rows at send time.

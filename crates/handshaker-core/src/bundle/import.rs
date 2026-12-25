@@ -2,7 +2,7 @@
 //! data dumps and zipped Native Git workspaces. Archive entries are never extracted.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -179,6 +179,72 @@ pub fn read_import(paths: &[String]) -> Result<ImportFile, CoreError> {
     read_import_for_profile(paths, &[])
 }
 
+/// Native backups keep Postman identities alongside legacy name-only rows.
+/// Match known sources to their current local names and reserve every original
+/// name before allocating suffixes for unrelated sources with the same name.
+fn distinguish_environments(
+    environments: &mut [Environment],
+    existing: &[Environment],
+) -> Result<(), CoreError> {
+    if environments.is_empty() {
+        return Ok(());
+    }
+    let mut destinations = HashMap::new();
+    let mut assigned = HashSet::new();
+    for env in existing {
+        if let Some(source) = env.postman_source {
+            if destinations.insert(source, &env.name).is_some() {
+                return Err(CoreError::EnvironmentImportConflict);
+            }
+            assigned.insert(env.name.clone());
+        }
+    }
+    let mut reserved: HashSet<_> = environments
+        .iter()
+        .chain(existing)
+        .map(|e| e.name.clone())
+        .collect();
+    let mut sourced = vec![];
+    for env in environments.iter_mut() {
+        if let Some(source) = env.postman_source {
+            sourced.push((source, env));
+        } else {
+            // Legacy backups update by name, even if the local row now has an ID.
+            assigned.insert(env.name.clone());
+        }
+    }
+    // Disambiguate in source order without changing the order in the preview.
+    sourced.sort_by_key(|(source, _)| *source);
+    let mut seen = HashSet::new();
+    let mut suffixes = HashMap::new();
+    for (source, env) in sourced {
+        if !seen.insert(source) {
+            return Err(invalid(
+                "The same Postman environment was selected more than once.",
+            ));
+        }
+        if let Some(name) = destinations.get(&source) {
+            env.name.clone_from(name);
+        } else if !assigned.insert(env.name.clone()) {
+            let last = suffixes.entry(env.name.clone()).or_insert(1_u32);
+            loop {
+                *last += 1;
+                let candidate = format!("{} ({last})", env.name);
+                if reserved.insert(candidate.clone()) {
+                    env.name = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    // A rename can point a tagged row at a name also claimed by a legacy row.
+    let mut names = HashSet::new();
+    if environments.iter().any(|env| !names.insert(&env.name)) {
+        return Err(CoreError::EnvironmentImportConflict);
+    }
+    Ok(())
+}
+
 /// Match environments against persistent source IDs before preview and apply.
 pub fn read_import_for_profile(
     paths: &[String],
@@ -222,13 +288,17 @@ pub fn read_import_for_profile(
             "No Postman collections, environments or globals were found.",
         ));
     }
-    if !native {
-        postman::distinguish_environments(&mut postman, &mut bundle.environments, existing)?;
-        // A concurrent import may have claimed a name since the preview.
-        for env in &bundle.environments {
-            reader.digest.update((env.name.len() as u64).to_le_bytes());
-            reader.digest.update(env.name.as_bytes());
-        }
+    distinguish_environments(&mut bundle.environments, existing)?;
+    let active = postman
+        .iter_mut()
+        .filter(|e| e.kind != postman::PostmanKind::Collection && !e.skipped_everything());
+    for (entry, env) in active.zip(&bundle.environments) {
+        entry.name.clone_from(&env.name);
+    }
+    // A concurrent rename or import may have changed the destinations since preview.
+    for env in &bundle.environments {
+        reader.digest.update((env.name.len() as u64).to_le_bytes());
+        reader.digest.update(env.name.as_bytes());
     }
     Ok(ImportFile {
         bundle,

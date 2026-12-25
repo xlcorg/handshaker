@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Sidebar, SidebarHeader, SidebarContent, SidebarGroupLabel } from "@/components/ui/sidebar";
 import { newId } from "@/lib/ids";
-import type { ItemIpc, SavedRequestIpc } from "@/ipc/bindings";
+import type { ItemIpc, SavedRequestIpc } from "@/ipc/client";
 import { useCatalog } from "./CatalogProvider";
 import { newHttpRequestDraft, newRequestDraft, openSavedRequest } from "./actions";
 import { messages } from "@/lib/messages";
@@ -94,24 +94,24 @@ export function SidebarShell({
             onChange={(e) => setFilter(e.target.value)}
             placeholder={m.filterPlaceholder}
             className="h-7 text-xs"
-            aria-label="collection-filter"
+            aria-label={m.aria.filter}
           />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="icon-sm" variant="ghost" aria-label="new-item" className="size-7">
+              <Button size="icon-sm" variant="ghost" aria-label={m.aria.newItem} className="size-7">
                 <Plus className="size-4" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem aria-label="new-request" onClick={() => addRequest()}>
+              <DropdownMenuItem aria-label={m.aria.newRequest} onClick={() => addRequest()}>
                 <FilePlus />
                 {m.newRequest}
               </DropdownMenuItem>
-              <DropdownMenuItem aria-label="new-http-request" onClick={() => addHttpRequest()}>
+              <DropdownMenuItem aria-label={m.aria.newHttpRequest} onClick={() => addHttpRequest()}>
                 <Globe />
                 {m.newHttpRequest}
               </DropdownMenuItem>
-              <DropdownMenuItem aria-label="new-collection" onClick={() => void onNewCollection()}>
+              <DropdownMenuItem aria-label={m.aria.newCollection} onClick={() => void onNewCollection()}>
                 <FolderPlus />
                 {m.newCollection}
               </DropdownMenuItem>
@@ -126,7 +126,7 @@ export function SidebarShell({
               size="icon-sm"
               variant="ghost"
               className="size-5 text-muted-foreground"
-              aria-label="collapse all"
+              aria-label={m.aria.collapseAll}
               title={m.collapseAll}
               disabled={filterActive || visible.length === 0}
               onClick={() => treeRef.current?.collapseAll()}
@@ -137,7 +137,7 @@ export function SidebarShell({
               size="icon-sm"
               variant="ghost"
               className="size-5 text-muted-foreground"
-              aria-label="expand all"
+              aria-label={m.aria.expandAll}
               title={m.expandAll}
               disabled={filterActive || visible.length === 0}
               onClick={() => treeRef.current?.expandAll()}
@@ -147,16 +147,16 @@ export function SidebarShell({
             <SortControl value={sortKey} onChange={onChangeSort} />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="icon-sm" variant="ghost" aria-label="collection actions" className="size-5 text-muted-foreground">
+                <Button size="icon-sm" variant="ghost" aria-label={m.aria.collectionActions} className="size-5 text-muted-foreground">
                   <MoreHorizontal className="size-3.5" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem aria-label="export" onClick={() => void exportBundle(null, "handshaker-export.json")}>
+                <DropdownMenuItem aria-label={m.aria.export} onClick={() => void exportBundle(null, messages.catalog.transfer.exportFileName)}>
                   <Download />
                   {m.export}
                 </DropdownMenuItem>
-                <DropdownMenuItem aria-label="import" disabled={importFlow.busy} onClick={() => void importFlow.start()}>
+                <DropdownMenuItem aria-label={m.aria.import} disabled={importFlow.busy} onClick={() => void importFlow.start()}>
                   <Upload />
                   {m.import}
                 </DropdownMenuItem>
@@ -188,7 +188,7 @@ export function SidebarShell({
           onDeleteCollection={cat.deleteCollection}
           onExportCollection={(id) => {
             const c = cat.tree.find((x) => x.id === id);
-            void exportBundle(id, `${c?.name ?? "collection"}.json`);
+            void exportBundle(id, messages.catalog.transfer.collectionFileName(c?.name));
           }}
           onAddRequest={() => addRequest()}
           onAddHttpRequest={() => addHttpRequest()}

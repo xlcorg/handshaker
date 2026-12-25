@@ -396,7 +396,7 @@ fn protected(r: &Record, config: &McpConfig) -> bool {
     let c = &r.collection;
     if c.auth != SavedAuthConfig::None
         || c.skip_tls_verify
-        || !policy::protected_vars(c, config).is_empty()
+        || !policy::protected_vars(c, &policy::CatalogPolicy::new(config, &[])).is_empty()
     {
         return true;
     }

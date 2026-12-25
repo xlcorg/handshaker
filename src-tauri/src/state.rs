@@ -17,6 +17,7 @@ use handshaker_core::grpc::{
     ContractCache, ContractRead, FileContractCache, InMemoryContractCache, TonicTransport,
 };
 use handshaker_core::history::FileHistoryStore;
+use handshaker_core::persist::{atomic_write_json, read_json_or_recover, Envelope};
 use handshaker_core::send::Sender;
 use handshaker_core::stream::StreamRegistry;
 use handshaker_core::ui_state::FileUiStateStore;
@@ -25,6 +26,10 @@ use tokio::sync::{Notify, RwLock};
 /// Per-request cancel registry: `request_id` → `Notify` fired by `grpc_cancel`.
 /// std `Mutex` — locked only for insert/remove/lookup, never across `.await`.
 pub type InFlight = Mutex<HashMap<String, Arc<Notify>>>;
+
+pub(crate) fn active_rename_path(selection: &Path) -> PathBuf {
+    selection.with_extension("rename")
+}
 
 /// Process-unique suffix for the throwaway `default()` ui-state dir. Combines the
 /// pid with a monotonic counter so concurrent `default()` instances never collide.
@@ -158,8 +163,22 @@ impl AppState {
         // corrupt active_env.json is quarantined rather than bricking startup.
         let active_env_path = data_dir.join("active_env.json");
         let mut active_recovered: Vec<std::path::PathBuf> = Vec::new();
-        let persisted: Option<String> =
-            handshaker_core::persist::read_json_or_recover(&active_env_path, &mut active_recovered)?;
+        let mut persisted: Option<String> =
+            read_json_or_recover(&active_env_path, &mut active_recovered)?;
+        let marker = active_rename_path(&active_env_path);
+        let pending: Option<(String, String)> = read_json_or_recover(&marker, &mut active_recovered)?;
+        if let Some((previous, next)) = pending {
+            // Only a dangling selection matching this rename needs repair. Keep
+            // a completed rename, a later selection or an explicit deselection.
+            if persisted.as_deref() == Some(next.as_str())
+                && env_store.get(&next).is_none()
+                && env_store.get(&previous).is_some()
+            {
+                atomic_write_json(&active_env_path, &Envelope::new(&previous))?;
+                persisted = Some(previous);
+            }
+            let _ = std::fs::remove_file(marker);
+        }
         let validated = match persisted {
             Some(name) if env_store.get(&name).is_some() => Some(name),
             _ => None,
@@ -221,6 +240,54 @@ mod tests {
         drop(state);
         let state2 = AppState::load(dir.path()).unwrap();
         assert_eq!(state2.env_active_get_impl().await, Some("prod".to_string()));
+    }
+
+    #[tokio::test]
+    async fn active_env_rename_recovers_at_each_write_boundary_and_ignores_stale_markers() {
+        use handshaker_core::persist::read_json;
+
+        for (stored_name, selection, expected) in [
+            ("dev", Some("dev"), Some("dev")),       // marker only
+            ("dev", Some("local"), Some("dev")),     // selection changed
+            ("local", Some("local"), Some("local")), // both files changed
+            ("dev", Some("qa"), Some("qa")),         // later selection
+            ("dev", None, None),                     // explicit deselection
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let selection_path = dir.path().join("active_env.json");
+            let marker = active_rename_path(&selection_path);
+            let envs = FileEnvironmentStore::load(dir.path().join("environments.json")).unwrap();
+            for name in [stored_name, "qa"] {
+                envs.upsert(Environment {
+                    name: name.into(),
+                    variables: Default::default(),
+                    color: None,
+                    postman_source: None,
+                })
+                .unwrap();
+            }
+            atomic_write_json(&marker, &Envelope::new(("dev", "local"))).unwrap();
+            atomic_write_json(&selection_path, &Envelope::new(selection)).unwrap();
+
+            let state = AppState::load(dir.path()).unwrap();
+            assert_eq!(state.env_active_get_impl().await.as_deref(), expected);
+            let saved: Option<String> = read_json(&selection_path).unwrap();
+            assert_eq!(saved.as_deref(), expected);
+            assert!(!marker.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn active_env_rename_marker_never_replaces_a_corrupt_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let selection = dir.path().join("active_env.json");
+        let marker = active_rename_path(&selection);
+        std::fs::write(&selection, b"broken").unwrap();
+        atomic_write_json(&marker, &Envelope::new(("dev", "local"))).unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        assert_eq!(state.env_active_get_impl().await, None);
+        assert!(!marker.exists());
+        assert!(state.take_recovered()[0].contains("active_env.json.corrupt"));
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ import { draftFromTemplate, recordedTemplateOf, templateOf } from "./mapping";
 import { newStep, type Step } from "@/features/workflow/model";
 import { newHttpStep } from "@/features/http/model";
 import { narrow } from "@/test/narrow";
-import type { GrpcTemplateIpc, HttpTemplateIpc, RequestTemplateIpc } from "@/ipc/bindings";
+import type { GrpcTemplateIpc, HttpTemplateIpc, RequestTemplateIpc } from "@/ipc/client";
 
 function step(over: Partial<Step> = {}): Step {
   return {

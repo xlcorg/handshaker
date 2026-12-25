@@ -31,8 +31,7 @@ export type SyncStep =
     }
   | { readonly op: "activate"; readonly name: EnvName }
   | { readonly op: "deactivate" }
-  | { readonly op: "delete"; readonly name: EnvName }
-  | { readonly op: "reorder"; readonly names: readonly string[] };
+  | { readonly op: "delete"; readonly name: EnvName };
 
 export interface SyncPlan {
   readonly steps: readonly SyncStep[];
@@ -108,13 +107,8 @@ export function planSync(
     names = names.filter((n) => n !== name);
   }
   if (goal === null) return { steps, index: -1, activated: null };
-  if (fp.kind === "new")
-    return { steps, index: names.indexOf(goal.name), activated };
-  const want = names.filter((n) => n !== goal.name);
-  want.splice(Math.min(fp.index, want.length), 0, goal.name);
-  if (want.some((n, i) => n !== names[i]))
-    steps.push({ op: "reorder", names: want });
-  return { steps, index: want.indexOf(goal.name), activated };
+  // Rename preserves the current position. Other edits may have shifted it since opening.
+  return { steps, index: names.indexOf(goal.name), activated };
 }
 
 export function afterSync(
@@ -221,8 +215,6 @@ function run(step: SyncStep): Promise<void> {
       return ipc.envActiveSet(null);
     case "delete":
       return ipc.envDelete(step.name);
-    case "reorder":
-      return ipc.envReorder([...step.names]);
   }
 }
 
@@ -239,6 +231,10 @@ function toSaveFailure(e: unknown, message: string): SaveFailure {
     typeof e === "object" && e !== null
       ? (e as { type?: unknown; message?: unknown })
       : {};
+  if (err.type === "EnvironmentNameTaken")
+    return { message, detail: messages.envs.editor.nameTaken };
+  if (err.type === "EnvironmentNotFound")
+    return { message, detail: messages.envs.editor.notFound };
   const detail =
     typeof err.message === "string"
       ? err.message

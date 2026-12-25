@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { messages } from "@/lib/messages";
-import type { HttpTemplateIpc } from "@/ipc/bindings";
+import type { HttpTemplateIpc } from "@/ipc/client";
 import { useCatalog } from "@/features/catalog/CatalogProvider";
 import { useEnvRevision } from "@/features/envs/envRevision";
 import { resolveKey } from "@/features/workflow/resolveKey";

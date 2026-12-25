@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { configToForm, formToConfig, AUTH_FORM_DEFAULTS } from "./authConfigMap";
-import type { SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { SavedAuthConfigIpc } from "@/ipc/client";
 
 describe("authConfigMap", () => {
   it("shows a gRPC auth opt-out as no credentials in the shared form", () => {

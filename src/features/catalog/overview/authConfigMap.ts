@@ -1,4 +1,4 @@
-import type { SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { SavedAuthConfigIpc } from "@/ipc/client";
 
 export type AuthFormKind = "none" | "bearer" | "basic" | "apikey" | "oauth2";
 

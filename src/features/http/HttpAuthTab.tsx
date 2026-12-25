@@ -1,6 +1,6 @@
 import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import { ToggleGroup } from "@/components/ui/toggle-group";
-import type { RequestAuthIpc, ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/bindings";
+import type { RequestAuthIpc, ResolutionReportIpc, SavedAuthConfigIpc } from "@/ipc/client";
 import { AuthSchemeFields } from "@/features/catalog/overview/AuthSchemeFields";
 import { configToForm, formToConfig, type AuthForm } from "@/features/catalog/overview/authConfigMap";
 import type { VarCandidate } from "@/features/vars/candidates";

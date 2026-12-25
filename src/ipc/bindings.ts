@@ -1316,6 +1316,10 @@ export type InvokeOutcomeIpc = {
 };
 export type IpcError =
   | { type: "InvalidTarget"; message: string }
+  | { type: "EnvironmentNameTaken" }
+  | { type: "EnvironmentNotFound" }
+  | { type: "EnvironmentImportConflict" }
+  | { type: "ImportChanged" }
   | { type: "NotConnected" }
   | { type: "ReflectionDisabled"; hint: string }
   | { type: "Reflection"; message: string }
