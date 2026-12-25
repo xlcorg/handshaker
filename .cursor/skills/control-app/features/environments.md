@@ -93,6 +93,9 @@ together with the pill text. The active name is also written to
   dialog open.
 - A full export includes environments. A one-collection export writes
   `environments: []`. See `collections.md`.
+- Import can also add or update environments from Postman environment and
+  globals files. Globals become a regular environment. The active environment
+  stays unchanged. After apply, the pill list refreshes without a remount.
 - Duplicate names surface the inline error `An environment with this name already exists` and do not write.
 - Sort resets to `Oldest first` each time the editor opens. The `VARIABLE`
   header is a button.

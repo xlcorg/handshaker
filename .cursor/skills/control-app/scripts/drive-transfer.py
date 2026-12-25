@@ -263,6 +263,20 @@ def load_data(path: Path):
     return json.loads(path.read_text())["data"]
 
 
+def load_collection(path: Path):
+    """Read a collection file and drop the local catalog_stamps field.
+
+    Import and other catalog commits write `catalog_stamps` beside the
+    collection body (`crates/handshaker-core/src/catalog/storage.rs`). The
+    export bundle and a freshly seeded file omit that field. Round-trip
+    checks compare the authored collection, not the stamp UUIDs.
+    """
+    data = load_data(path)
+    if isinstance(data, dict):
+        data.pop("catalog_stamps", None)
+    return data
+
+
 def diff(a, b, path: str = "") -> str | None:
     if isinstance(a, bool) or isinstance(b, bool):
         if a != b:
@@ -539,14 +553,24 @@ def latest(method: str) -> dict:
 def start_echo() -> subprocess.Popen:
     if ECHO_LOG.exists():
         ECHO_LOG.unlink()
+    import socket
+
+    probe = socket.socket()
+    try:
+        probe.bind(("127.0.0.1", 8765))
+    except OSError as exc:
+        raise DriveError("port 8765 is already in use") from exc
+    finally:
+        probe.close()
     env = os.environ.copy()
     env["HTTP_ECHO_LOG"] = str(ECHO_LOG)
     env["HTTP_ECHO_PORT"] = "8765"
     proc = subprocess.Popen([sys.executable, str(ECHO)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 5
-    import socket
 
     while time.time() < deadline:
+        if proc.poll() is not None:
+            raise DriveError("http echo exited before listen")
         try:
             with socket.create_connection(("127.0.0.1", 8765), timeout=0.2):
                 return proc
@@ -627,7 +651,7 @@ def main() -> None:
         )
         shot("transfer-source-sidebar")
         source = data_dir()
-        stored = load_data(source / "collections" / f"{CID}.json")
+        stored = load_collection(source / "collections" / f"{CID}.json")
         stored_envs = load_data(source / "environments.json")
         require_same(stored, build_collection(), "loaded collection vs seed")
         require_same(stored_envs, [build_env()], "loaded environments vs seed")
@@ -685,7 +709,7 @@ def main() -> None:
         bad.write_text("{ not json\n")
         arm(str(bad))
         open_actions("import")
-        bad_toast = wait_toast("parse", timeout=10)
+        bad_toast = wait_toast("Invalid JSON", timeout=10)
         print(f"corrupt toast: {bad_toast}", flush=True)
         shot("transfer-import-corrupt")
         if (data_dir() / "collections" / f"{CID}.json").exists():
@@ -695,7 +719,7 @@ def main() -> None:
         wrong.write_text(json.dumps({"schema_version": 1, "data": {"kind": "other", "collections": [], "environments": []}}))
         arm(str(wrong))
         open_actions("import")
-        kind_toast = wait_toast("not a Handshaker export", timeout=10)
+        kind_toast = wait_toast("invalid or requires a newer version", timeout=10)
         print(f"kind toast: {kind_toast}", flush=True)
         shot("transfer-import-wrong-kind")
 
@@ -705,7 +729,7 @@ def main() -> None:
         )
         arm(str(future))
         open_actions("import")
-        version_toast = wait_toast("unsupported schema", timeout=10)
+        version_toast = wait_toast("invalid or requires a newer version", timeout=10)
         print(f"version toast: {version_toast}", flush=True)
         shot("transfer-import-schema")
 
@@ -724,7 +748,7 @@ def main() -> None:
         print(f"import toast: {imported_toast}", flush=True)
         shot("transfer-import-done")
         target = data_dir()
-        require_same(load_data(target / "collections" / f"{CID}.json"), stored, "imported collection")
+        require_same(load_collection(target / "collections" / f"{CID}.json"), stored, "imported collection")
         envs_after = load_data(target / "environments.json")
         dev = next(env for env in envs_after if env.get("name") == "dev")
         require_same(dev, build_env(), "imported dev environment")
@@ -749,7 +773,7 @@ def main() -> None:
         )
         click('xpath=//*[@role="menuitem"][normalize-space()="Duplicate"]')
         time.sleep(0.5)
-        extra_ids = _request_ids(load_data(target / "collections" / f"{CID}.json")) - _request_ids(stored)
+        extra_ids = _request_ids(load_collection(target / "collections" / f"{CID}.json")) - _request_ids(stored)
         print(f"local duplicate ids: {sorted(extra_ids)}", flush=True)
 
         arm(str(all_path))
@@ -763,7 +787,7 @@ def main() -> None:
         begin_toast()
         click('xpath=//*[@role="alertdialog"]//button[normalize-space()="Import"]')
         wait_toast("Imported")
-        reimported = load_data(target / "collections" / f"{CID}.json")
+        reimported = load_collection(target / "collections" / f"{CID}.json")
         kept = extra_ids & _request_ids(reimported)
         if not extra_ids:
             raise DriveError("reimport check added no local request")

@@ -12,7 +12,8 @@ placeholder `Empty collection` is visible under the field.
 - New collection, new gRPC request, and new HTTP request from the `+` menu (`aria-label="new-item"`, then `new-collection`, `new-request`, or `new-http-request`).
 - Open a collection overview (`aria-label="open-collection"`) with tabs Overview, Authorization, Variables, and `aria-label="close-overview"`.
 - Collapse / expand all, sort (`aria-label="sort-collections"`), pin. The pin button is `aria-label="pin-collection"` while unpinned and `aria-label="unpin-collection"` while pinned.
-- Export and import of one JSON format, `handshaker-export`. Sidebar `aria-label="collection actions"`, the collection row menu, and Settings → Import / Export. `scripts/drive-transfer.py` drives all of those paths.
+- Export writes one JSON format, `handshaker-export`. Import accepts that bundle, or Postman collection / environment / globals JSON and ZIP files. Sidebar `aria-label="collection actions"`, the collection row menu, and Settings → Import / Export. `scripts/drive-transfer.py` drives the Handshaker round trip. The same `collection actions` menu also opens [Version history](version-history.md).
+- Delete a collection from the row `More options` menu. The confirm title is `Delete collection?` and the body is `To undo this deletion, switch all collections to an earlier version from Version history.`
 - Command palette. Ctrl+K and Ctrl+P (`paletteChords` in `src/features/catalog/paletteHotkey.ts`, physical `code` `KeyK` or `KeyP`). The dialog's screen-reader title is `Command palette`. The search placeholder is `Search collections and requests…`. Choosing a collection calls `onOpenCollection`, which opens the overview and reveals that row in the sidebar.
 - Save destination from the host. The unbound Save dialog (`Save request`) pre-selects a collection with `defaultPickTarget` (`src/features/catalog/savePicker.ts`): the collection name's tokens are a prefix of the address host, env words such as `local` and `staging` dropped. The selected row is `[aria-label="save-destination"] [role="treeitem"][aria-selected="true"]`. `Recommended location` is a different chip: `suggestSaveTarget` names a folder after the service (`test.Echo` → folder `Echo`) and its button is `Add`.
 
@@ -63,21 +64,33 @@ Export and import:
 python3 .cursor/skills/control-app/scripts/drive-transfer.py
 ```
 
-`drive-transfer.py` starts and stops `scripts/http-echo.py`. It does not start the gRPC echo server.
+`drive-transfer.py` starts and stops `scripts/http-echo.py` on port 8765. Stop any other echo on that port first. It does not start the gRPC echo server.
+
+Postman import uses the same native picker. Name a collection file
+`*.postman_collection.json` and an environment file
+`*.postman_environment.json`. Reuse the `drive-transfer.py` dialog stub, arm
+those paths, click Import, and wait for `Import from Postman?`. Confirm
+`Import`. The sidebar gains the collection and the env pill lists the
+environment. The active environment stays unchanged.
 
 The Round trip fixture's collection auth is OAuth2 client-credentials. An HTTP item stored as `{ "kind": "none" }` inherits that scheme (see [HTTP request](http.md)): POST, PATCH, DELETE, HEAD, and OPTIONS arrive as `authorization: Bearer tok-echo-client`. GET stores its own Bearer `env_var` (`HS_BEARER`). PUT stores its own API key and sends no `authorization`. The fixture does not use request `{ "kind": "off" }`.
 
-The only format is an envelope written by `persist`. `schema_version` is 1.
+Export writes an envelope by `persist`. `schema_version` is 1.
 `data.kind` is `handshaker-export`. `data.collections` and `data.environments`
-follow. Postman, Insomnia, OpenAPI, HAR, and cURL are not import paths.
+follow. Import also accepts Postman v2.0/v2.1 collection JSON, Postman
+environment and globals JSON, and ZIP archives (including a zipped Native Git
+workspace). The open dialog is multi-select, filter
+`Handshaker or Postman exports`, extensions `json` and `zip`. A Handshaker
+export cannot share a selection with Postman files. Insomnia, OpenAPI, HAR,
+and cURL are not import paths.
 
 | Entry | What the file contains |
 | --- | --- |
-| Sidebar `aria-label="collection actions"`, then `aria-label="export"` | Every collection and every environment. Default name `handshaker-export.json`. |
+| Sidebar `aria-label="collection actions"`, then `aria-label="export"` | Every collection and every environment. Default name `handshaker-export.json`. The same menu also lists `Version history`. |
 | Collection row `aria-label="More options"`, then menuitem `Export` | That collection. `environments` is `[]`. Default name is the collection name plus `.json`. The More options button is `opacity-0` until hover. WebDriver can still click it. The collection row's button is the following sibling of `div[data-node-id="<id>"]`. |
 | Settings rail button `Import / Export`, then `Export` | Same bytes as the sidebar all-export. |
-| Sidebar `aria-label="import"` | Opens the file, then `Import collections?`. |
-| Settings `Import` | Same confirm dialog. |
+| Sidebar `aria-label="import"` | Opens the file picker, then a confirm dialog. |
+| Settings `Import` | Same picker and confirm dialog. |
 
 The native save and open dialogs are GTK windows. WebDriver does not see them.
 `drive-transfer.py` proves `app_version` travels as `ipc://localhost/app_version`,
@@ -85,12 +98,14 @@ then wraps `window.fetch` so only `plugin:dialog` save and open return a path.
 `bundle_export`, `bundle_import_inspect`, and `bundle_import_apply` stay real.
 The confirm dialog, the toasts, and the catalog reload stay real.
 
-Confirm title is `Import collections?`. Buttons are `Cancel` and `Import`.
+A Handshaker bundle confirm title is `Import collections?`. Buttons are `Cancel` and `Import`.
 The body starts `N collections and M environments will be imported.` When ids or
 environment names already exist it adds `K already exist and will be updated.`,
 or `1 already exists and will be updated.` when that count is 1. It always
 continues `Matching items are updated. Items only on this machine are kept. Nothing is deleted.`
-Export toast is `Exported`. Import
+A Postman selection uses title `Import from Postman?` and lists each source
+with HTTP / gRPC / variable counts. Globals become a regular environment.
+Scripts are skipped and never run. Export toast is `Exported`. Import
 toast is `Imported — A added, U updated`. The toaster duration is 1500ms.
 Mark existing `[data-sonner-toast]` nodes before the click, or the next wait
 sees a toast that already expired.
@@ -99,9 +114,14 @@ A clean load with no collection files seeds `My Collection` before the import
 appears, so the sidebar shows that row plus the imported names. Display sort
 defaults to alpha. Item order inside a collection is the array order in the file.
 
-Corrupt JSON toasts `parse <path>: ...` and does not write. Kind `other`
-toasts `not a Handshaker export file (kind \`other\`)`. `schema_version` 2
-toasts `unsupported schema v2 in <path> (this build supports up to v1)`.
+Corrupt JSON toasts `Invalid JSON at line L, column C.` and does not write.
+A Handshaker envelope whose kind is not `handshaker-export`, or whose
+`schema_version` this build cannot read, toasts
+`This Handshaker export is invalid or requires a newer version of Handshaker.`
+An unrecognized file toasts
+`Select a Handshaker export or a Postman collection, environment or globals file.`
+A Postman environment file is recognized when the name ends with
+`.postman_environment.json` or the parent folder is `environment`.
 
 Same collection name with a new id is kept as a second row. Same collection
 id merges. Collection settings (name, auth, variables, TLS, links) come from
@@ -154,9 +174,14 @@ match and that folder chip are independent.
 
 ## Gotchas
 
-- Any load whose collection list is empty writes `My Collection`
-  (`useCatalogTree` reload). A successful create on that profile is a second
-  file. A seeded non-empty profile does not get another `My Collection`.
+- A fresh profile whose catalog history has not started seeds `My Collection`
+  (`useCatalogTree` initial load, `catalog_initialize`). A successful create
+  on that profile is a second file. After that seed, deleting the last
+  collection leaves the sidebar empty across reload. Restore it from
+  [Version history](version-history.md).
+- After a catalog commit, a collection file may include `catalog_stamps`
+  (`crates/handshaker-core/src/catalog/storage.rs`). Export bundles omit that
+  field. `drive-transfer.py` ignores it when comparing imported files.
 - The new row is focused in `[aria-label="rename-input"]`. Blur with the same
   text cancels edit mode and keeps the name. Blur with different text renames
   it. Read the input before clicking anywhere else.
