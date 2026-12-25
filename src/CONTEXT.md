@@ -1,84 +1,118 @@
-# Frontend (`src/`) — контекст
+# Frontend (`src/`) context
 
-React 18 UI. Говорит с ядром только через фасад `src/ipc/client.ts`
-(единственный потребитель генерируемого `src/ipc/bindings.ts`).
+The React 18 UI communicates with core only through the `src/ipc/client.ts`
+facade, the sole consumer of the generated `src/ipc/bindings.ts`.
 
 ## Language
 
-**Body completion**:
-Чистый ответ на вопрос «что покажет suggest-виджет в этой позиции тела запроса» —
-`computeCompletion(fullText, caretOffset, {schema, vars})` в
-`src/features/bodyview/completion.ts`. Единственный дом ветвления var-vs-schema,
-range-математики и правил вставки; Monaco-регистрация и auto-trigger в BodyView —
-только потребители (`source: "vars" | "schema" | null`).
-_Avoid_: повторная реализация ветвления в провайдере или обработчиках клавиш.
+**Body completion**
 
-**Method kind в UI**:
-Термин — в `crates/handshaker-core/CONTEXT.md`. UI вычисляет вид метода из каталога
-рефлексии в одном месте панели; пока каталога нет, вид **неизвестен** (не «unary»): бейджа
-нет, контролы как у unary. Пока вызов жив, контролы следуют виду, с которым он открыт; без
-каталога — виду последнего выполненного вызова шага.
-_Avoid_: хранить вид на черновике / сохранённом запросе; считать неизвестный вид unary.
+The pure function `computeCompletion(fullText, caretOffset, {schema, vars})` in
+`src/features/bodyview/completion.ts` determines which suggestions to show at
+the caret in a request body. It chooses between variables and schema, computes
+replacement ranges, and defines the insertion rules. Monaco registration and
+the automatic trigger in BodyView both consume its result
+(`source: "vars" | "schema" | null`).
 
-**Call record**:
-Одна завершённая wire-попытка из Focus, замороженная в момент терминального перехода.
-Неизменяема, ключ — request id попытки; это не Step. Пишет её только
-`src/features/workflow/callLifecycle.ts` (через `historyStore.record`), фичи не пишут.
-_Avoid_: обрезать запрос записи (ядро режет только сообщения и inline JSON).
+_Avoid_ repeating this decision in the completion provider or key handlers.
 
-**Call history**:
-Ограниченный (200) персистентный журнал call records, новые сверху. Порядок и лимит
-задаёт только ядро (`retain_newest`), фронтенд не сортирует. Показывает его History dock:
-строка открывает запрос в Focus без отправки, Re-run отправляет один раз и даёт новую запись.
-Очистка всего журнала — `historyStore.clear` после подтверждения в доке: ядро одним переименованием уносит каталог `history/` в соседний `history.clearing/` и удаляет его, так что сбой оставляет журнал либо целым, либо пустым.
-_Avoid_: путать с executed step — снимком выполненного вызова в памяти; история его не
-питает и не питается им.
+**Method kind in the UI**
 
-**Edit buffer (буфер правки)**:
-Редактируемый блок Collection Overview (Variables, Links, Auth) держит правку в
-локальном буфере: persist на каждое изменение, но обратно из стора буфер
-пересеивается только при смене коллекции — эхо persist→reload и внешние изменения
-открытую правку не затирают.
-_Avoid_: полностью управляемое поле, чьё значение выводится из стора на каждый рендер.
+See `crates/handshaker-core/CONTEXT.md` for the definition. One place in the panel
+derives the method kind from the reflection catalog. Until the catalog loads,
+the kind is **unknown**. The UI hides the badge and shows the unary controls.
+During a live call, the controls follow the kind the call opened with. When the
+catalog is unavailable, the step's last executed call supplies the fallback kind.
 
-**Empty auth header/prefix**:
-Пустой Header name в auth-конфиге — состояние только буфера правки. При persist
-пусто → дефолт вида (`authorization` / `x-api-key`); стор пустого header name
-не хранит, нормализация — момент сохранения, не момент ввода. Обратная сторона
-той же нормализации — **placeholder seeding**: `configToForm` сеет поле Header name
-пустым, когда сохранённое значение равно дефолту вида, так что дефолт показывается
-серым placeholder'ом, а не как ввод пользователя. Prefix при этом **не**
-placeholder-mapped: пустой prefix round-trip'ится как пустой («no prefix» — значимое
-состояние), поле prefix у API key всегда видимо и редактируемо.
-_Avoid_: показывать дефолтный header как значение поля или прятать сохранённый prefix.
+_Avoid_ storing the kind on a draft or saved request, or treating an unknown
+kind as unary.
 
-**Bearer — presentation label**:
-Bearer не хранится как отдельный вид: `env_var` с header `authorization` + prefix
-`Bearer ` рендерится как Bearer, в какой бы вкладке его ни ввели. Одна каноническая
-пара → одно каноническое представление; переворот вкладки после re-open принят.
-_Avoid_: хранить «выбранную вкладку» — вид выводится из пары header/prefix.
+**Call record**
 
-**Смена вида auth — риск затирания (accepted risk)**:
-Переключение вида авторизации persist'ится немедленно, и стор держит только
-активный вариант конфига; поля неактивного варианта не сохраняются параллельно.
-Единственная защита — локальный буфер правки, пересеиваемый только при смене
-коллекции. Toast/undo нет — потеря полей прежнего вида при переключении принята
-сознательно.
-_Avoid_: undo-стек или хранение всех вариантов «на всякий случай» — стор всегда
-про один активный вариант.
+An immutable snapshot of one completed call attempt from Focus. The snapshot
+captures the attempt as it enters a terminal state and uses its request ID as
+the key. A call record is separate from a Step. Only
+`src/features/workflow/callLifecycle.ts` writes records through
+`historyStore.record`.
 
-**Мёртвые имена окружений в «Apply in environments»**:
-Имя в gating-списке `environments`, которого больше нет в env-списке (окружение
-удалили/переименовали), помечается зачёркнутым (line-through + hint «deleted») и в
-поповере, и в кнопке-сводке; его можно снять галочкой, чтобы вычистить список.
-Каскада на переименование/удаление окружения нет — само гейтинг-поведение не
-меняется (мёртвое имя просто никогда не матчится).
-_Avoid_: скрывать мёртвые имена или автоматически вычищать их из стора.
+_Avoid_ truncating the recorded request. Core truncates only messages and inline
+JSON.
 
-**«Get token» vs Send — область резолва (accepted risk)**:
-Кнопка «Get token» резолвит `{{vars}}` в OAuth2-полях только против активного
-окружения; Send те же поля резолвит против env + переменных коллекции. Расхождение
-областей принято сознательно — «Get token» сохраняет строгое (env-only) поведение
-тест-воркфлоу.
-_Avoid_: считать подсветку в OAuth2-полях (env + collection) обещанием того, что
-разрешит «Get token».
+**Call history**
+
+A persistent log of up to 200 call records, newest first. Core alone controls
+the order and limit through `retain_newest`. The History dock displays the records
+in that order. Opening a row loads its request into Focus without sending it.
+Re-run sends it once and creates a new record.
+
+After confirmation in the dock, `historyStore.clear` clears the entire log.
+Core renames `history/` to the adjacent `history.clearing/` in one operation,
+then deletes the renamed directory. A failure leaves history either intact
+or empty.
+
+_Avoid_ confusing call history with an executed step, the in-memory snapshot
+of a completed call. Neither supplies data to the other.
+
+**Edit buffer**
+
+Each editable section of Collection Overview (Variables, Links, Auth) keeps a
+local edit buffer. It persists every change and reseeds from the store only
+when the collection changes. A reload after a save or an external update
+leaves the current edit intact.
+
+_Avoid_ deriving the field value from the store on every render.
+
+**Empty auth header/prefix**
+
+Only the edit buffer can hold an empty Header name. On save, an empty name
+becomes the default for that auth kind (`authorization` or `x-api-key`).
+The store always holds a nonempty name. Normalization happens at save time,
+so it leaves typing uninterrupted.
+
+**Placeholder seeding** applies the same rule in reverse. When the saved name
+matches the default, `configToForm` leaves Header name empty so the default
+appears as a gray placeholder. An empty Prefix means “no prefix” and stays
+empty across saves. The API key Prefix field is always visible and editable.
+
+_Avoid_ displaying the default header as an entered value or hiding a saved
+prefix.
+
+**Bearer — presentation label**
+
+The UI displays an `env_var` configuration with header `authorization` and
+prefix `Bearer ` as Bearer regardless of which tab the user filled in.
+This pair always has the same presentation, so the selected tab can change
+when the user reopens the form.
+
+_Avoid_ persisting a separate Bearer kind or the selected tab. The header and
+prefix determine the presentation.
+
+**Switching auth kinds can discard fields (accepted risk)**
+
+Changing the auth kind saves the new choice immediately. The store retains
+only the active configuration. The local edit buffer, which reseeds only when
+the collection changes, provides the only protection. Switching kinds can
+discard the previous fields without a toast or an undo action. The design
+accepts this risk.
+
+_Avoid_ adding an undo stack or retaining inactive configurations as a precaution.
+
+**Stale names in “Apply in environments”**
+
+If an environment is deleted or renamed, its old name remains in the
+`environments` list. Both the popover and the summary button show the name
+with a strikethrough and a “deleted” hint. The user can uncheck it to remove
+it. Renames and deletions do not cascade to the list. A stale name never
+matches the active environment.
+
+_Avoid_ hiding stale names or automatically removing them from the store.
+
+**Resolution scope for “Get token” and Send (accepted risk)**
+
+“Get token” resolves `{{vars}}` in OAuth2 fields against the active environment
+alone. Send resolves the same fields against both the environment and the
+collection variables. The test workflow deliberately keeps the narrower scope
+for “Get token”.
+
+_Avoid_ assuming “Get token” can resolve everything highlighted in the OAuth2
+fields. Highlighting covers both scopes.

@@ -1,8 +1,10 @@
-# Specs and tickets are written in English
+# Write project documentation in English
 
-All documents under `.scratch/` and `docs/archive/` (specs, tickets, wayfinder maps,
-legacy plans) are written in English — headings, prose, status lines.
+Use English for all repository documentation, including headings, prose,
+captions, examples, and status lines in guides, context maps, architecture
+decisions, plans, specs, and tickets. This applies to work in `.scratch/` and
+to documents committed under `docs/`, including `docs/archive/`.
 
-Code identifiers, file paths, and quoted UI strings stay verbatim regardless of
-language. Conversation language does not matter: even when the discussion runs
-in Russian, the written spec/ticket is English.
+Write pull request titles and descriptions in English. Keep identifiers,
+file paths, quoted UI strings, and test data verbatim. Communicate with
+the project owner in Russian.
