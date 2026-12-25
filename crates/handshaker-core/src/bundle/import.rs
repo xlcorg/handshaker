@@ -32,12 +32,33 @@ pub struct ImportFile {
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 50_000;
 
-fn invalid(message: &str) -> CoreError {
-    CoreError::InvalidTarget(message.into())
+/// Import failures carry only facts needed to explain the failure. Never
+/// forward document excerpts, filesystem paths or parser diagnostics.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImportProblem {
+    ReadFailed,
+    TooManyFiles,
+    TooLarge,
+    TooDeep,
+    InvalidJson { line: u32, column: u32 },
+    InvalidYaml,
+    InvalidDefinition,
+    InvalidArchive,
+    UnsafeArchivePath,
+    InvalidBackup,
+    MixedFormats,
+    UnsupportedFormat,
+    NoData,
+    DuplicateEnvironment,
+    DuplicateCollection,
+    DuplicateItem,
+    ProtectedCollection { name: String },
 }
 
-fn io_error(error: std::io::Error) -> CoreError {
-    CoreError::Persistence(error.to_string())
+impl From<ImportProblem> for CoreError {
+    fn from(problem: ImportProblem) -> Self {
+        Self::Import(problem)
+    }
 }
 
 #[derive(Default)]
@@ -53,15 +74,15 @@ impl Reader {
     fn read(&mut self, path: &Path, file: impl Read, standalone: bool) -> Result<(), CoreError> {
         self.files += 1;
         if self.files > MAX_ENTRIES {
-            return Err(invalid("Too many files in the import."));
+            return Err(ImportProblem::TooManyFiles.into());
         }
         let mut bytes = vec![];
         file.take(MAX_BYTES - self.bytes + 1)
             .read_to_end(&mut bytes)
-            .map_err(io_error)?;
+            .map_err(|_| ImportProblem::ReadFailed)?;
         self.bytes += bytes.len() as u64;
         if self.bytes > MAX_BYTES {
-            return Err(invalid("The import exceeds 128 MiB of uncompressed data."));
+            return Err(ImportProblem::TooLarge.into());
         }
         // Length-prefix both the path (names also define the Native Git tree)
         // and the data, so confirmation is bound to the entire selection.
@@ -71,24 +92,25 @@ impl Reader {
         }
         let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         if native_git::matches(path) {
-            let doc =
-                serde_yaml_ng::from_slice(data).map_err(|_| invalid("Invalid Postman YAML."))?;
+            let doc = serde_yaml_ng::from_slice(data).map_err(|_| ImportProblem::InvalidYaml)?;
             self.documents.push((path.to_owned(), doc));
             return Ok(());
         }
-        let mut doc: Value = serde_json::from_slice(data).map_err(|e| {
-            CoreError::Persistence(format!(
-                "Invalid JSON at line {}, column {}.",
-                e.line(),
-                e.column()
-            ))
-        })?;
+        // Both coordinates fit u32 because the decoded input is capped at 128 MiB.
+        let mut doc: Value =
+            serde_json::from_slice(data).map_err(|e| ImportProblem::InvalidJson {
+                line: e.line() as u32,
+                column: e.column() as u32,
+            })?;
         if doc.get("schema_version").is_some() {
             if !standalone {
-                return Err(invalid("Import a Handshaker export separately."));
+                return Err(ImportProblem::MixedFormats.into());
             }
             drop(doc);
-            self.native = Some(validate(parse_envelope(data, path)?)?);
+            let bundle = parse_envelope(data, path)
+                .and_then(validate)
+                .map_err(|_| ImportProblem::InvalidBackup)?;
+            self.native = Some(bundle);
             return Ok(());
         }
         // The API wraps the same documents that the export UI writes directly.
@@ -111,22 +133,20 @@ impl Reader {
     }
 
     fn archive(&mut self, file: File) -> Result<(), CoreError> {
-        let mut zip = ZipArchive::new(file).map_err(|_| invalid("Invalid Postman ZIP file."))?;
+        let mut zip = ZipArchive::new(file).map_err(|_| ImportProblem::InvalidArchive)?;
         if zip.len() > MAX_ENTRIES {
-            return Err(invalid("Too many entries in the Postman ZIP file."));
+            return Err(ImportProblem::TooManyFiles.into());
         }
         for i in 0..zip.len() {
-            let entry = zip
-                .by_index(i)
-                .map_err(|_| invalid("Cannot read the Postman ZIP file."))?;
+            let entry = zip.by_index(i).map_err(|_| ImportProblem::InvalidArchive)?;
             let path = entry
                 .enclosed_name()
-                .ok_or_else(|| invalid("Invalid path in Postman ZIP file."))?;
+                .ok_or(ImportProblem::UnsafeArchivePath)?;
             if !entry.is_file() || path.starts_with("__MACOSX") {
                 continue;
             }
             if path.components().count() > 48 {
-                return Err(invalid("Too many nested folders in the Postman ZIP file."));
+                return Err(ImportProblem::TooDeep.into());
             }
             if relevant(&path) || (path.parent() == Some(Path::new("")) && json_file(&path)) {
                 self.read(&path, entry, false)?;
@@ -220,9 +240,7 @@ fn distinguish_environments(
     let mut suffixes = HashMap::new();
     for (source, env) in sourced {
         if !seen.insert(source) {
-            return Err(invalid(
-                "The same Postman environment was selected more than once.",
-            ));
+            return Err(ImportProblem::DuplicateEnvironment.into());
         }
         if let Some(name) = destinations.get(&source) {
             env.name.clone_from(name);
@@ -257,7 +275,7 @@ pub fn read_import_for_profile(
         let selected = path.as_os_str().as_encoded_bytes();
         reader.digest.update((selected.len() as u64).to_le_bytes());
         reader.digest.update(selected);
-        let file = File::open(path).map_err(io_error)?;
+        let file = File::open(path).map_err(|_| ImportProblem::ReadFailed)?;
         if zip_file(path) {
             reader.archive(file)?;
         } else {
@@ -277,17 +295,13 @@ pub fn read_import_for_profile(
         let preview = postman::convert(&doc, &path.to_string_lossy(), &mut bundle)?;
         if let Some(id) = preview.collection_id {
             if !sources.insert(id) {
-                return Err(invalid(
-                    "The same Postman collection was selected more than once.",
-                ));
+                return Err(ImportProblem::DuplicateCollection.into());
             }
         }
         postman.push(preview);
     }
     if postman.is_empty() && !native {
-        return Err(invalid(
-            "No Postman collections, environments or globals were found.",
-        ));
+        return Err(ImportProblem::NoData.into());
     }
     if native {
         native_auth::restore_environments(&mut bundle, existing)?;

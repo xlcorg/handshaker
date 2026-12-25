@@ -1,8 +1,54 @@
 //! IPC DTOs for the import/export bundle commands.
 
-use handshaker_core::bundle::{PostmanImport, PostmanKind};
+use handshaker_core::bundle::{ImportProblem, PostmanImport, PostmanKind};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+
+#[derive(Debug, Serialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ImportProblemIpc {
+    ReadFailed,
+    TooManyFiles,
+    TooLarge,
+    TooDeep,
+    InvalidJson { line: u32, column: u32 },
+    InvalidYaml,
+    InvalidDefinition,
+    InvalidArchive,
+    UnsafeArchivePath,
+    InvalidBackup,
+    MixedFormats,
+    UnsupportedFormat,
+    NoData,
+    DuplicateEnvironment,
+    DuplicateCollection,
+    DuplicateItem,
+    ProtectedCollection { name: String },
+}
+
+impl From<ImportProblem> for ImportProblemIpc {
+    fn from(problem: ImportProblem) -> Self {
+        match problem {
+            ImportProblem::ReadFailed => Self::ReadFailed,
+            ImportProblem::TooManyFiles => Self::TooManyFiles,
+            ImportProblem::TooLarge => Self::TooLarge,
+            ImportProblem::TooDeep => Self::TooDeep,
+            ImportProblem::InvalidJson { line, column } => Self::InvalidJson { line, column },
+            ImportProblem::InvalidYaml => Self::InvalidYaml,
+            ImportProblem::InvalidDefinition => Self::InvalidDefinition,
+            ImportProblem::InvalidArchive => Self::InvalidArchive,
+            ImportProblem::UnsafeArchivePath => Self::UnsafeArchivePath,
+            ImportProblem::InvalidBackup => Self::InvalidBackup,
+            ImportProblem::MixedFormats => Self::MixedFormats,
+            ImportProblem::UnsupportedFormat => Self::UnsupportedFormat,
+            ImportProblem::NoData => Self::NoData,
+            ImportProblem::DuplicateEnvironment => Self::DuplicateEnvironment,
+            ImportProblem::DuplicateCollection => Self::DuplicateCollection,
+            ImportProblem::DuplicateItem => Self::DuplicateItem,
+            ImportProblem::ProtectedCollection { name } => Self::ProtectedCollection { name },
+        }
+    }
+}
 
 /// Result of inspecting an export file before applying it (no mutation).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -15,7 +15,7 @@ use crate::persist::{atomic_write_json, read_json, Envelope};
 
 mod import;
 mod postman;
-pub use import::{read_import, read_import_for_profile, ImportFile};
+pub use import::{read_import, read_import_for_profile, ImportFile, ImportProblem};
 pub use postman::{merge_postman_collection, PostmanImport, PostmanKind};
 
 /// Self-describing tag stored in every export file.

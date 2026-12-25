@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use handshaker_core::auth::SavedAuthConfig;
-use handshaker_core::bundle::{self, Bundle};
+use handshaker_core::bundle::{self, Bundle, ImportProblem};
 use handshaker_core::collections::Collection;
 use handshaker_core::error::CoreError;
 use tauri::State;
@@ -20,10 +20,7 @@ use crate::state::AppState;
 // them inherit credentials or a TLS exception from a local collection.
 fn check_postman_target(local: &Collection) -> Result<(), CoreError> {
     if local.auth != SavedAuthConfig::None || local.skip_tls_verify {
-        return Err(CoreError::InvalidTarget(format!(
-            "Cannot update '{}'. Remove local collection authorization and enable TLS verification before reimporting from Postman.",
-            local.name
-        )));
+        return Err(ImportProblem::ProtectedCollection { name: local.name.clone() }.into());
     }
     Ok(())
 }
@@ -81,7 +78,7 @@ impl AppState {
         let postman = !input.postman.is_empty();
         let bundle = input.bundle;
         if postman && bundle.collections.is_empty() && bundle.environments.is_empty() {
-            return Err(CoreError::InvalidTarget("No supported Postman data to import.".into()));
+            return Err(ImportProblem::NoData.into());
         }
         let _guard = self.mcp_lock.lock().expect("profile lock");
 
@@ -92,7 +89,7 @@ impl AppState {
         let mut seen = std::collections::HashSet::new();
         for imported in bundle.collections {
             if !seen.insert(imported.id) {
-                return Err(CoreError::InvalidTarget("Duplicate collection in bundle".into()));
+                return Err(ImportProblem::DuplicateCollection.into());
             }
             if let Some(existing) = self.collection_store.get(imported.id) {
                 collections_updated += 1;
@@ -386,7 +383,10 @@ mod tests {
             SavedAuthConfigIpc::Basic { username: "user".into(), password: "{{key}}".into(), environments: vec![] };
         target.collection_upsert_impl(local.clone()).unwrap();
         assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
-        assert!(target.bundle_import_inspect_impl(&paths).is_err());
+        assert!(matches!(
+            target.bundle_import_inspect_impl(&paths),
+            Err(CoreError::Import(ImportProblem::ProtectedCollection { name })) if name == "Test"
+        ));
         local.auth = SavedAuthConfigIpc::None;
         local.skip_tls_verify = true;
         target.collection_upsert_impl(local).unwrap();

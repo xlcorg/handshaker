@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::Bundle;
+use super::{Bundle, ImportProblem};
 use crate::agent::redact::{header_is_sensitive, name_is_sensitive};
 use crate::auth::SavedAuthConfig;
 use crate::collections::{
@@ -103,17 +103,11 @@ impl PostmanImport {
                 }
             }
             Value::Null => (),
-            _ => return Err(invalid()),
+            _ => return Err(ImportProblem::UnsupportedFormat.into()),
         }
         self.variables = vars.len() as u32;
         Ok(vars)
     }
-}
-
-fn invalid() -> CoreError {
-    CoreError::InvalidTarget(
-        "Expected a Handshaker export or a Postman collection, environment or globals file.".into(),
-    )
 }
 
 fn name(value: &Value) -> Option<&str> {
@@ -146,18 +140,18 @@ pub(super) fn convert(
         let kind = match scope.as_str() {
             Some("environment") => PostmanKind::Environment,
             Some("globals" | "global") => PostmanKind::Globals,
-            _ => return Err(invalid()),
+            _ => return Err(ImportProblem::UnsupportedFormat.into()),
         };
         let base = name(&doc["name"])
             .or_else(|| (kind == PostmanKind::Globals).then_some("Postman Globals"))
-            .ok_or_else(invalid)?;
+            .ok_or(ImportProblem::UnsupportedFormat)?;
         let mut preview = PostmanImport {
             kind,
             name: base.into(),
             ..Default::default()
         };
         if !doc["values"].is_array() && !doc["values"].is_object() {
-            return Err(invalid());
+            return Err(ImportProblem::UnsupportedFormat.into());
         }
         let variables = preview.variables(&doc["values"])?;
         if !preview.skipped_everything() {
@@ -185,7 +179,7 @@ pub(super) fn convert(
         (doc, &doc["items"], &doc["variables"], &doc["id"])
     } else {
         if !doc["info"]["schema"].as_str().is_some_and(v2_schema) {
-            return Err(invalid());
+            return Err(ImportProblem::UnsupportedFormat.into());
         }
         (
             &doc["info"],
@@ -194,7 +188,7 @@ pub(super) fn convert(
             &doc["info"]["_postman_id"],
         )
     };
-    let title = name(&info["name"]).ok_or_else(invalid)?;
+    let title = name(&info["name"]).ok_or(ImportProblem::UnsupportedFormat)?;
     let mut preview = PostmanImport {
         name: title.into(),
         has_scripts: has_scripts(doc),
@@ -210,7 +204,9 @@ pub(super) fn convert(
     let rows = if v3 && rows.is_null() {
         &[][..]
     } else {
-        rows.as_array().ok_or_else(invalid)?.as_slice()
+        rows.as_array()
+            .ok_or(ImportProblem::UnsupportedFormat)?
+            .as_slice()
     };
     let mut ids = ItemIds {
         collection: id,
@@ -273,9 +269,7 @@ fn items(
     depth: usize,
 ) -> Result<Vec<Item>, CoreError> {
     if depth > 40 {
-        return Err(CoreError::InvalidTarget(
-            "Postman folders are nested too deeply.".into(),
-        ));
+        return Err(ImportProblem::TooDeep.into());
     }
     let mut result = Vec::new();
     let mut occurrences = HashMap::new();
@@ -291,9 +285,7 @@ fn items(
             let key = format!("{folder}:id:{raw}:1");
             let id = ItemId(Uuid::new_v5(&ids.collection, key.as_bytes()));
             if !ids.explicit.insert(id) {
-                return Err(CoreError::InvalidTarget(
-                    "Duplicate item ID in Postman collection.".into(),
-                ));
+                return Err(ImportProblem::DuplicateItem.into());
             }
             id
         } else {
@@ -306,7 +298,10 @@ fn items(
         if folder {
             let children = row.get("item").or_else(|| row.get("items"));
             let children = match children {
-                Some(children) => children.as_array().ok_or_else(invalid)?.as_slice(),
+                Some(children) => children
+                    .as_array()
+                    .ok_or(ImportProblem::UnsupportedFormat)?
+                    .as_slice(),
                 None => &[],
             };
             let auth = http::effective_auth(row, auth);

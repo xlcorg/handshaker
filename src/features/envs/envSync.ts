@@ -9,7 +9,6 @@ export type Footprint =
   | {
       readonly kind: "stored";
       readonly name: EnvName;
-      readonly index: number;
       readonly strays: readonly EnvName[];
     };
 
@@ -35,16 +34,11 @@ export type SyncStep =
 
 export interface SyncPlan {
   readonly steps: readonly SyncStep[];
-  readonly index: number;
   readonly activated: EnvName | null;
 }
 
 export type SyncOutcome =
-  | {
-      readonly ok: true;
-      readonly activated: EnvName | null;
-      readonly index: number;
-    }
+  | { readonly ok: true; readonly activated: EnvName | null }
   | {
       readonly ok: false;
       readonly error: SaveFailure;
@@ -63,7 +57,7 @@ function plainWrite(goal: EnvGoal | null, fp: Footprint): SyncPlan | null {
     fp.strays.length > 0
   )
     return null;
-  return { steps: [{ op: "upsert", goal }], index: fp.index, activated: null };
+  return { steps: [{ op: "upsert", goal }], activated: null };
 }
 
 export function planSync(
@@ -76,21 +70,20 @@ export function planSync(
   const ours = footprintNames(fp);
   const target = goal?.name ?? null;
   const steps: SyncStep[] = [];
-  let names = [...seen.names];
+  const remaining = new Set(seen.names);
   let selected = seen.active;
   if (goal) {
     // A previous rename may have completed before a later cleanup step failed.
     const previous =
       fp.kind === "stored"
-        ? (ours.find((name) => names.includes(name)) ?? fp.name)
+        ? (ours.find((name) => remaining.has(name)) ?? fp.name)
         : null;
     if (previous !== null && previous !== goal.name) {
       steps.push({ op: "rename", previous, goal });
-      names = names.map((name) => (name === previous ? goal.name : name));
+      remaining.delete(previous);
       if (selected === previous) selected = goal.name;
     } else {
       steps.push({ op: "upsert", goal });
-      if (!names.includes(goal.name)) names.push(goal.name);
     }
   }
   const activeIsOurs =
@@ -102,13 +95,11 @@ export function planSync(
     steps.push({ op: "activate", name: activated });
   const active = activated ?? selected;
   for (const name of ours) {
-    if (name === target || name === active || !names.includes(name)) continue;
+    if (name === target || name === active || !remaining.has(name)) continue;
     steps.push({ op: "delete", name });
-    names = names.filter((n) => n !== name);
+    remaining.delete(name);
   }
-  if (goal === null) return { steps, index: -1, activated: null };
-  // Rename preserves the current position. Other edits may have shifted it since opening.
-  return { steps, index: names.indexOf(goal.name), activated };
+  return { steps, activated };
 }
 
 export function afterSync(
@@ -116,13 +107,7 @@ export function afterSync(
   goal: EnvGoal,
   outcome: SyncOutcome,
 ): Footprint {
-  if (outcome.ok)
-    return {
-      kind: "stored",
-      name: goal.name,
-      index: outcome.index,
-      strays: [],
-    };
+  if (outcome.ok) return { kind: "stored", name: goal.name, strays: [] };
   if (outcome.wroteGoal === false || footprintNames(fp).includes(goal.name))
     return fp;
   return { ...fp, strays: [...fp.strays, goal.name] };
@@ -188,7 +173,7 @@ async function writeEnv(
       await run(step);
       if (step.op === "upsert" || step.op === "rename") wroteGoal = true;
     }
-    return { ok: true, activated: plan.activated, index: plan.index };
+    return { ok: true, activated: plan.activated };
   } catch (e) {
     return {
       ok: false,

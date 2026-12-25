@@ -32,15 +32,13 @@ function goal(name: string): EnvGoal {
     name: storedName(name),
     color: null,
     variables: [["host", "h"]],
-    index: 0,
   });
 }
 
-function stored(name: string, index: number, strays: string[] = []): Footprint {
+function stored(name: string, strays: string[] = []): Footprint {
   return {
     kind: "stored",
     name: storedName(name),
-    index,
     strays: strays.map(storedName),
   };
 }
@@ -90,7 +88,7 @@ const failed = { ok: false, error: { message: "disk full" } } as const;
 
 describe("planSync", () => {
   it("writes an in-place edit as one upsert without reading the store", () => {
-    const plan = planSync(goal("b"), stored("b", 1), {
+    const plan = planSync(goal("b"), stored("b"), {
       names: ["b"],
       active: null,
     });
@@ -98,38 +96,32 @@ describe("planSync", () => {
   });
 
   it("renames the active environment in place, preserving its position", () => {
-    const plan = planSync(goal("b2"), stored("b", 1), {
+    const seen: StoreObservation = {
       names: ["a", "b", "c"],
       active: "b",
-    });
+    };
+    const plan = planSync(goal("b2"), stored("b"), seen);
     expect(ops(plan.steps)).toEqual(["rename b to b2"]);
     expect(plan.activated).toBe("b2");
-    expect(plan.index).toBe(1);
-  });
-
-  it("keeps the current position when a preceding environment was deleted", () => {
-    const seen: StoreObservation = { names: ["b", "c"], active: "b" };
-    const plan = planSync(goal("d"), stored("b", 1), seen);
-    expect(ops(plan.steps)).toEqual(["rename b to d"]);
     expect(plan.steps.reduce(apply, seen)).toEqual({
-      names: ["d", "c"],
-      active: "d",
+      names: ["a", "b2", "c"],
+      active: "b2",
     });
-    expect(plan.index).toBe(0);
   });
 
   it("preserves the current order when a retried rename finds the old name gone", () => {
-    const plan = planSync(goal("b2"), stored("b", 1, ["b2"]), {
+    const seen: StoreObservation = {
       names: ["a", "c", "b2"],
       active: "b2",
-    });
+    };
+    const plan = planSync(goal("b2"), stored("b", ["b2"]), seen);
     expect(ops(plan.steps)).toEqual(["upsert b2"]);
-    expect(plan.index).toBe(2);
     expect(plan.activated).toBe("b2");
+    expect(plan.steps.reduce(apply, seen)).toEqual(seen);
   });
 
   it("deletes the stray of a failed rename on the next write", () => {
-    const fp = afterSync(stored("b", 1), goal("b2"), failed);
+    const fp = afterSync(stored("b"), goal("b2"), failed);
     const plan = planSync(goal("b3"), fp, {
       names: ["a", "b", "c", "b2"],
       active: "a",
@@ -139,7 +131,7 @@ describe("planSync", () => {
   });
 
   it("uses the last stored name when another rename follows a failed cleanup", () => {
-    const plan = planSync(goal("b3"), stored("b", 1, ["b2"]), {
+    const plan = planSync(goal("b3"), stored("b", ["b2"]), {
       names: ["a", "b2", "c"],
       active: "a",
     });
@@ -155,7 +147,7 @@ describe("planSync", () => {
     ]);
     vi.mocked(ipc.envActiveGet).mockResolvedValue("dev");
     vi.mocked(ipc.envRename).mockRejectedValueOnce({ type: "EnvironmentNameTaken" });
-    const fp = stored("dev", 0);
+    const fp = stored("dev");
     const requested = goal("local");
     const outcome = await syncEnv(requested, fp);
     expect(outcome).toMatchObject({
@@ -167,14 +159,18 @@ describe("planSync", () => {
   });
 
   it("creates by upserting and activating the new environment", () => {
+    const seen: StoreObservation = { names: ["a", "b"], active: "a" };
     const plan = planSync(
       goal("dev"),
       { kind: "new", strays: [] },
-      { names: ["a", "b"], active: "a" },
+      seen,
     );
     expect(ops(plan.steps)).toEqual(["upsert dev", "activate dev"]);
     expect(plan.activated).toBe("dev");
-    expect(plan.index).toBe(2);
+    expect(plan.steps.reduce(apply, seen)).toEqual({
+      names: ["a", "b", "dev"],
+      active: "dev",
+    });
   });
 
   it("sweeps the stray of a failed create when there is no goal", () => {
@@ -188,12 +184,12 @@ describe("planSync", () => {
   it("converges on the same store after a rename fails at any step", () => {
     const start: StoreObservation = { names: ["a", "b", "c"], active: "b" };
     const target = goal("b2");
-    const first = planSync(target, stored("b", 1), start);
+    const first = planSync(target, stored("b"), start);
     for (let done = 0; done < first.steps.length; done++) {
       const partial = first.steps.slice(0, done).reduce(apply, start);
       const retry = planSync(
         target,
-        afterSync(stored("b", 1), target, failed),
+        afterSync(stored("b"), target, failed),
         partial,
       );
       expect(retry.steps.reduce(apply, partial)).toEqual({
@@ -201,7 +197,6 @@ describe("planSync", () => {
         active: "b2",
       });
       expect(retry.activated).toBe("b2");
-      expect(retry.index).toBe(1);
     }
   });
 });
@@ -209,7 +204,7 @@ describe("planSync", () => {
 describe("planDelete", () => {
   it("clears the active environment before deleting it", () => {
     const seen: StoreObservation = { names: ["a", "b", "c"], active: "b" };
-    const steps = planDelete(stored("b", 1), seen);
+    const steps = planDelete(stored("b"), seen);
     expect(ops(steps)).toEqual(["deactivate", "delete b"]);
     expect(steps.reduce(apply, seen)).toEqual({
       names: ["a", "c"],
@@ -220,7 +215,7 @@ describe("planDelete", () => {
   it("keeps another active environment and sweeps the strays of a failed rename", () => {
     expect(
       ops(
-        planDelete(stored("b", 1, ["b2"]), {
+        planDelete(stored("b", ["b2"]), {
           names: ["a", "b", "b2"],
           active: "a",
         }),
@@ -228,7 +223,7 @@ describe("planDelete", () => {
     ).toEqual(["delete b", "delete b2"]);
     expect(
       ops(
-        planDelete(stored("b", 1, ["b2"]), {
+        planDelete(stored("b", ["b2"]), {
           names: ["a", "b", "b2"],
           active: "b2",
         }),
@@ -237,7 +232,7 @@ describe("planDelete", () => {
   });
 
   it("has nothing left to do when a retry finds the environment gone", () => {
-    expect(planDelete(stored("b", 1), { names: ["a"], active: null })).toEqual(
+    expect(planDelete(stored("b"), { names: ["a"], active: null })).toEqual(
       [],
     );
   });
@@ -276,8 +271,8 @@ describe("deleteEnvironment", () => {
       async (name) => void calls.push(`delete ${name}`),
     );
 
-    const write = syncEnv(goal("b"), stored("b", 1));
-    const removal = deleteEnvironment(stored("b", 1));
+    const write = syncEnv(goal("b"), stored("b"));
+    const removal = deleteEnvironment(stored("b"));
     await vi.waitFor(() => expect(calls).toEqual(["upsert"]));
     expect(ipc.envList).not.toHaveBeenCalled();
 
@@ -293,7 +288,7 @@ describe("deleteEnvironment", () => {
       type: "Io",
       message: "disk full",
     });
-    await expect(deleteEnvironment(stored("b", 1))).resolves.toEqual({
+    await expect(deleteEnvironment(stored("b"))).resolves.toEqual({
       ok: false,
       error: {
         message: messages.envs.editor.deleteFailed,

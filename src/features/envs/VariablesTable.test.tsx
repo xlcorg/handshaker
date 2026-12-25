@@ -23,7 +23,7 @@ const hidden = { kind: "hidden" } as const;
 function editorWith(vars: Record<string, string>): EditorState {
   const name = storedName("dev");
   return initEditor(
-    { name, color: null, variables: Object.entries(vars), index: 0 },
+    { name, color: null, variables: Object.entries(vars) },
     [{ name }],
   );
 }

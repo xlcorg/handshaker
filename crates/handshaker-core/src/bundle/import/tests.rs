@@ -563,7 +563,10 @@ fn environment_sources_survive_reverse_order_local_edits_restart_and_subset_impo
     assert!(store.get(&original[0].name).is_none());
     let fresh = read_import_for_profile(&paths[1..], &store.list()).unwrap();
     assert_eq!(fresh.postman[0].name, "Local");
-    assert!(read_import(&[paths[0].clone(), paths[0].clone()]).is_err());
+    assert!(matches!(
+        read_import(&[paths[0].clone(), paths[0].clone()]),
+        Err(CoreError::Import(ImportProblem::DuplicateEnvironment))
+    ));
 }
 
 #[test]
@@ -587,14 +590,29 @@ fn unsupported_or_ambiguous_documents_and_future_native_versions_are_rejected() 
         assert!(load(&path).is_err());
     }
     fs::write(&path, b"not-json-sensitive").unwrap();
-    assert!(!load(&path).unwrap_err().to_string().contains("sensitive"));
+    assert!(matches!(
+        load(&path),
+        Err(CoreError::Import(ImportProblem::InvalidJson {
+            line: 1,
+            ..
+        }))
+    ));
+    let invalid_backup = json!({"schema_version":1,"data":{"kind":"synthetic-private","collections":[],"environments":[]}});
+    fs::write(&path, invalid_backup.to_string()).unwrap();
+    assert!(matches!(
+        load(&path),
+        Err(CoreError::Import(ImportProblem::InvalidBackup))
+    ));
     let path = dir.path().join("bad.zip");
     let mut zip = ZipWriter::new(File::create(&path).unwrap());
     zip.start_file("../collection/escape.json", SimpleFileOptions::default())
         .unwrap();
     zip.write_all(collection().to_string().as_bytes()).unwrap();
     drop(zip.finish().unwrap());
-    assert!(load(&path).is_err());
+    assert!(matches!(
+        load(&path),
+        Err(CoreError::Import(ImportProblem::UnsafeArchivePath))
+    ));
 }
 
 #[test]
@@ -639,4 +657,46 @@ fn computed_api_key_dependencies_stay_out_of_catalog_responses() {
         assert!(details["variables"]["leaf"].is_null());
         assert!(!details.to_string().contains("synthetic-private"));
     }
+}
+
+#[test]
+fn computed_basic_password_resolves_locally_but_stays_out_of_catalog_details() {
+    use crate::auth::{RequestAuth, SavedAuthConfig};
+    use crate::vars::{resolve_string, VariableSet};
+
+    let mut doc = collection();
+    doc["auth"] = json!({"type":"basic","basic":{"username":"user","password":"{{binding}}"}});
+    doc["variable"] = json!([{"key":"leaf","value":"synthetic-private"}]);
+    doc["item"] = json!([{"name":"View","request":"https://example.test"}]);
+    let env = json!({"_postman_variable_scope":"environment","name":"Dev","values":[
+        {"key":"binding","value":"{{{{pick}}}}"},{"key":"pick","value":"leaf"}
+    ]});
+    let mut bundle = Bundle::new(vec![], vec![]);
+    postman::convert(&doc, "test", &mut bundle).unwrap();
+    postman::convert(&env, "dev", &mut bundle).unwrap();
+    let c = bundle.collections.pop().unwrap();
+    let Item::Request(req) = &c.items[0] else {
+        panic!()
+    };
+    let RequestTemplate::Http(http) = &req.template else {
+        panic!()
+    };
+    let RequestAuth::Override(SavedAuthConfig::Basic(basic)) = &http.auth else {
+        panic!()
+    };
+    let vars = VariableSet {
+        env: &bundle.environments[0]
+            .variables
+            .clone()
+            .into_iter()
+            .collect(),
+        collection: &c.variables.clone().into_iter().collect(),
+    };
+    assert_eq!(
+        resolve_string(&basic.password, &vars).unwrap(),
+        "synthetic-private"
+    );
+    let details = catalog_details(c, &bundle.environments);
+    assert!(details["variables"]["leaf"].is_null());
+    assert!(!details.to_string().contains("synthetic-private"));
 }

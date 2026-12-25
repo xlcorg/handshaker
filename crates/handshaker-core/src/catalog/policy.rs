@@ -149,10 +149,18 @@ pub fn refs(text: &str) -> impl Iterator<Item = &str> {
 // Resolution uses literal names, including spaces and '$' prefixes. Keep
 // protecting the normalized spelling too, as in older catalog policies.
 fn credential_refs(text: &str) -> impl Iterator<Item = &str> {
-    exact_refs(text).flat_map(|key| {
-        let trimmed = key.trim();
-        std::iter::once(key).chain((key != trimmed).then_some(trimmed))
-    })
+    credential_edges(text).map(|(key, _)| key)
+}
+
+fn credential_edges(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    crate::vars::VAR_RE
+        .captures_iter(text)
+        .flat_map(move |cap| {
+            let key = cap.get(1).unwrap().as_str();
+            let followed = cap.get(0).unwrap().end() < text.len();
+            let trimmed = key.trim();
+            std::iter::once((key, followed)).chain((key != trimmed).then_some((trimmed, followed)))
+        })
 }
 
 // A later substitution can form a new {{name}} from an unmatched opening
@@ -169,13 +177,23 @@ fn can_build_reference(text: &str) -> bool {
 #[derive(Default)]
 pub(super) struct VariableRefs {
     names: BTreeSet<String>,
+    followed: BTreeSet<String>,
+    open_end: bool,
     computed: bool,
 }
 
 impl VariableRefs {
     fn add_text(&mut self, text: &str) {
-        self.computed |= can_build_reference(text);
-        self.names.extend(credential_refs(text).map(str::to_owned));
+        // A trailing opening brace is inert in a standalone password. It can
+        // start a placeholder only if a caller appends another fragment.
+        self.open_end |= text.ends_with('{');
+        self.computed |= can_build_reference(text.trim_end_matches('{'));
+        for (key, followed) in credential_edges(text) {
+            self.names.insert(key.to_owned());
+            if followed {
+                self.followed.insert(key.to_owned());
+            }
+        }
     }
 
     // Scan actual templates. Serializing first would escape literal names.
@@ -202,11 +220,11 @@ impl VariableRefs {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        !self.computed && self.names.is_empty()
+        !self.computed && !self.open_end && self.names.is_empty()
     }
 
     fn protects_template(&self, inputs: &Self) -> bool {
-        inputs.computed || inputs.names.iter().any(|key| self.contains(key))
+        inputs.computed || inputs.open_end || inputs.names.iter().any(|key| self.contains(key))
     }
 
     fn protects_text(&self, text: &str) -> bool {
@@ -334,6 +352,10 @@ pub fn protected_vars(c: &Collection, config: &CatalogPolicy<'_>) -> VariableRef
 /// Credential dependencies and redacted fields remain private in both cases.
 fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) -> VariableRefs {
     let mut protected = VariableRefs::default();
+    let mut ordinary = VariableRefs::default();
+    for link in &c.links {
+        ordinary.add_text(&link.url);
+    }
     protected.add_template(&json!(c.auth));
     walk(&c.items, &mut |it| {
         if let Item::Request(req) = it {
@@ -349,51 +371,82 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
                 || !visible(req, config.extra_redacted_headers)
             {
                 protected.add_template(&v);
+            } else {
+                ordinary.add_template(&v);
             }
         }
     });
     if protected.computed {
         return protected;
     }
-    let keys = &mut protected.names;
     for (k, v) in &c.variables {
         if sensitive(k)
             || credential_refs(v).any(sensitive)
             || unsafe_text(v)
             || (v.contains("://") && protected_url(v))
         {
-            keys.insert(k.clone());
+            protected.names.insert(k.clone());
         }
     }
-    keys.extend(
-        config
-            .env_inputs
-            .keys()
-            .copied()
-            .filter(|key| sensitive(key))
-            .map(str::to_owned),
-    );
-    let mut pending = keys.iter().cloned().collect::<Vec<_>>();
-    while let Some(k) = pending.pop() {
-        let local = c.variables.get(&k);
-        let overrides = config.env_inputs.get(k.as_str());
-        if local.is_some_and(|v| can_build_reference(v)) || overrides.is_some_and(|v| v.computed) {
-            protected.computed = true;
-            return protected;
+    // Start at the collection, never at every credential in the profile.
+    // A public header or link can reach a sensitive name through aliases.
+    // Revisit a key when either its protection or its suffix context changes.
+    let mut pending = protected
+        .names
+        .union(&ordinary.names)
+        .map(|name| {
+            (
+                name.clone(),
+                protected.names.contains(name),
+                protected.followed.contains(name) || ordinary.followed.contains(name),
+            )
+        })
+        .collect::<Vec<_>>();
+    // A computed name in an ordinary field can select any environment
+    // credential. Only follow those possible roots if such a field is reached.
+    let mut possible_credentials = config
+        .env_inputs
+        .keys()
+        .copied()
+        .filter(|key| sensitive(key))
+        .map(|key| (key.to_owned(), true, true));
+    if ordinary.computed {
+        pending.extend(&mut possible_credentials);
+    }
+    let mut visited = BTreeSet::new();
+    while let Some((name, private, followed)) = pending.pop() {
+        let private = private || sensitive(&name);
+        if !visited.insert((name.clone(), private, followed)) {
+            continue;
         }
-        let local = local.into_iter().flat_map(|v| credential_refs(v));
-        let overrides = overrides
-            .into_iter()
-            .flat_map(|v| v.names.iter().map(String::as_str));
-        for key in local.chain(overrides) {
-            if keys.insert(key.to_owned()) {
-                pending.push(key.to_owned())
+        if private {
+            protected.names.insert(name.clone());
+        }
+        let mut local = VariableRefs::default();
+        if let Some(value) = c.variables.get(&name) {
+            local.add_text(value);
+        }
+        for inputs in std::iter::once(&local).chain(config.env_inputs.get(name.as_str())) {
+            if inputs.computed || followed && inputs.open_end {
+                if private {
+                    protected.computed = true;
+                    return protected;
+                }
+                pending.extend(&mut possible_credentials);
+            }
+            for input in &inputs.names {
+                pending.push((
+                    input.clone(),
+                    private,
+                    followed || inputs.followed.contains(input),
+                ));
             }
         }
     }
     // A placeholder that expands to a private dependency is private too.
     // Follow only the reverse edges here so unrelated inputs stay reusable.
     if usage == VarUse::NewRequest {
+        let keys = &mut protected.names;
         let mut aliases = BTreeMap::<_, Vec<_>>::new();
         for (name, value) in &c.variables {
             if can_build_reference(value) {
@@ -404,13 +457,22 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
             }
         }
         for (&name, inputs) in &config.env_inputs {
-            if inputs.computed {
+            if inputs.computed || inputs.open_end {
                 keys.insert(name.to_owned());
             }
             for input in &inputs.names {
                 aliases.entry(input.as_str()).or_default().push(name);
             }
         }
+        // A newly authored request may be the first reference to an alias of
+        // an environment credential. Keep those aliases out of new templates.
+        keys.extend(
+            aliases
+                .keys()
+                .copied()
+                .filter(|key| sensitive(key))
+                .map(str::to_owned),
+        );
         let mut pending = keys.iter().cloned().collect::<Vec<_>>();
         while let Some(key) = pending.pop() {
             for alias in aliases.remove(key.as_str()).unwrap_or_default() {

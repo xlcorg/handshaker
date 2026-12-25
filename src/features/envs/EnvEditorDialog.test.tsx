@@ -864,6 +864,20 @@ describe("create", () => {
 });
 
 describe("rename", () => {
+  it("keeps the current position when a preceding environment was deleted after opening", async () => {
+    installStore([STAGE, PROD, { ...PROD, name: "local" }], "prod");
+    const user = userEvent.setup();
+    const spies = renderEditor("prod");
+    await user.click(screen.getByRole("button", { name: m.renameAria }));
+    await ipc.envDelete("stage");
+    const input = screen.getByLabelText(m.nameLabel);
+    await user.clear(input);
+    await user.type(input, "production{Enter}");
+    await waitFor(() => expect(spies.onStored).toHaveBeenCalled());
+    expect(store.envs.map((env) => env.name)).toEqual(["production", "local"]);
+    expect(ipc.envReorder).not.toHaveBeenCalled();
+  });
+
   it("renaming the active environment keeps it active, and Enter returns focus to Rename", async () => {
     const user = userEvent.setup();
     const spies = renderEditor("prod");

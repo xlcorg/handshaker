@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use super::{invalid, CoreError};
+use super::{CoreError, ImportProblem};
 
 type Document = (PathBuf, Value);
 
@@ -79,7 +79,7 @@ pub(super) fn assemble(
             continue;
         }
         if !doc.is_object() {
-            return Err(invalid("Expected a Postman YAML object."));
+            return Err(ImportProblem::InvalidYaml.into());
         }
         let file = stem(&path);
         if file.ends_with(".environment") || file.ends_with(".globals") {
@@ -117,9 +117,7 @@ pub(super) fn assemble(
         }
         if file == "definition" {
             if doc["$kind"] != "collection" || folder.definition.replace(doc).is_some() {
-                return Err(invalid(
-                    "Invalid or duplicate Postman collection definition.",
-                ));
+                return Err(ImportProblem::InvalidDefinition.into());
             }
         } else {
             if doc["name"].is_null() {

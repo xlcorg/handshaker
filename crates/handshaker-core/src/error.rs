@@ -15,6 +15,8 @@ pub enum CoreError {
     EnvironmentNotFound,
     #[error("environment_import_conflict")]
     EnvironmentImportConflict,
+    #[error("import: {0:?}")]
+    Import(crate::bundle::ImportProblem),
     #[error("import_changed")]
     ImportChanged,
     #[error("not connected")]

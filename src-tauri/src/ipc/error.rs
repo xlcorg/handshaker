@@ -5,6 +5,7 @@ use handshaker_core::CoreError;
 use serde::Serialize;
 use specta::Type;
 
+use crate::ipc::bundle::ImportProblemIpc;
 use crate::ipc::http::UrlProblemIpc;
 use crate::ipc::MethodKindIpc;
 
@@ -37,6 +38,7 @@ pub enum IpcError {
     EnvironmentNotFound,
     EnvironmentImportConflict,
     ImportChanged,
+    Import { problem: ImportProblemIpc },
     NotConnected,
     ReflectionDisabled { hint: String },
     Reflection { message: String },
@@ -88,6 +90,7 @@ impl From<CoreError> for IpcError {
             CoreError::EnvironmentNotFound => IpcError::EnvironmentNotFound,
             CoreError::EnvironmentImportConflict => IpcError::EnvironmentImportConflict,
             CoreError::ImportChanged => IpcError::ImportChanged,
+            CoreError::Import(problem) => IpcError::Import { problem: problem.into() },
             CoreError::NotConnected => IpcError::NotConnected,
             CoreError::ReflectionDisabled { hint } => IpcError::ReflectionDisabled { hint },
             CoreError::Reflection(m) => IpcError::Reflection { message: m },
@@ -158,6 +161,7 @@ mod tests {
             CoreError::EnvironmentNotFound,
             CoreError::EnvironmentImportConflict,
             CoreError::ImportChanged,
+            CoreError::Import(handshaker_core::bundle::ImportProblem::DuplicateEnvironment),
             CoreError::NotConnected,
             CoreError::ReflectionDisabled { hint: "h".into() },
             CoreError::Reflection("r".into()),
@@ -189,7 +193,7 @@ mod tests {
             CoreError::InvalidOverride("kind".into()),
         ];
 
-        assert_eq!(cases.len(), 29, "Update this test when CoreError variants change");
+        assert_eq!(cases.len(), 30, "Update this test when CoreError variants change");
 
         for c in cases {
             // Smoke test: From impl must succeed for every variant. If a future CoreError variant
@@ -206,6 +210,21 @@ mod tests {
         // Tagged union with discriminator "type"
         assert!(json.contains(r#""type":"ServiceNotFound""#));
         assert!(json.contains(r#""service":"foo.Bar""#));
+    }
+
+    #[test]
+    fn import_errors_keep_their_kind_and_only_structured_context() {
+        use handshaker_core::bundle::ImportProblem;
+        use serde_json::json;
+
+        for (problem, expected) in [
+            (ImportProblem::DuplicateEnvironment, json!({"type":"duplicate_environment"})),
+            (ImportProblem::InvalidJson { line: 3, column: 8 }, json!({"type":"invalid_json","line":3,"column":8})),
+            (ImportProblem::ProtectedCollection { name: "Orders".into() }, json!({"type":"protected_collection","name":"Orders"})),
+        ] {
+            let error = IpcError::from(CoreError::Import(problem));
+            assert_eq!(json!(error), json!({"type":"Import","problem":expected}));
+        }
     }
 
     #[test]

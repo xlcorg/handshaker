@@ -1,4 +1,4 @@
-import type { UrlProblemIpc } from "@/ipc/client";
+import type { ImportProblemIpc, UrlProblemIpc } from "@/ipc/client";
 
 const variableResolution = {
   unresolved: (vars: string[]) => `Unresolved: ${vars.join(", ")}`,
@@ -256,7 +256,49 @@ export const messages = {
       importChanged: "The import changed. Select the files again to review the changes.",
       environmentConflict:
         "Handshaker cannot match environments safely. Check for duplicate names and conflicting authorization settings, then try again.",
-      failed: "Operation failed",
+      importProblem: (p: ImportProblemIpc): string => {
+        switch (p.type) {
+          case "read_failed":
+            return "Cannot read the selected files. Check that they exist and are accessible.";
+          case "too_many_files":
+            return "Select fewer files or split the archive into smaller ZIP files.";
+          case "too_large":
+            return "Import up to 128 MiB of uncompressed data at a time.";
+          case "too_deep":
+            return "Too many nested folders. Reduce the folder depth and try again.";
+          case "invalid_json":
+            return `Invalid JSON at line ${p.line}, column ${p.column}.`;
+          case "invalid_yaml":
+            return "Check the YAML in the Postman workspace.";
+          case "invalid_definition":
+            return "A Postman collection definition is invalid or appears more than once.";
+          case "invalid_archive":
+            return "Cannot read the Postman ZIP file. Check the archive and try again.";
+          case "unsafe_archive_path":
+            return "The ZIP file contains an invalid path. Create a new archive and try again.";
+          case "invalid_backup":
+            return "This Handshaker export is invalid or requires a newer version of Handshaker.";
+          case "mixed_formats":
+            return "Import a Handshaker export separately from other files.";
+          case "unsupported_format":
+            return "Select a Handshaker export or a Postman collection, environment or globals file.";
+          case "no_data":
+            return "No supported collections, environments or globals were found.";
+          case "duplicate_environment":
+            return "The same environment appears more than once. Select only one copy.";
+          case "duplicate_collection":
+            return "The same collection appears more than once. Select only one copy.";
+          case "duplicate_item":
+            return "Two items in a Postman collection have the same ID. Check the export.";
+          case "protected_collection":
+            return `Cannot update "${p.name}". Remove local collection authorization and enable TLS verification before reimporting from Postman.`;
+        }
+      },
+      importFailed: "Cannot import the selected files. Check the export and try again.",
+      saveFailed: "Cannot save the import. Check available disk space and write permissions.",
+      fileDialogFailed: "Cannot open the file dialog. Try again.",
+      exportMissing: "This collection is unavailable. Select another collection and try again.",
+      exportFailed: "Cannot save the export. Choose a writable location and try again.",
       preparing: "Preparing import…",
       importing: "Importing collections and environments…",
       exported: "Exported",

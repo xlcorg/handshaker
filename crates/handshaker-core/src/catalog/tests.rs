@@ -8,6 +8,7 @@ use tempfile::{tempdir, TempDir};
 struct Lab {
     dir: TempDir,
     store: FileCollectionStore,
+    environments: Vec<crate::env::Environment>,
 }
 impl Lab {
     fn new() -> Self {
@@ -18,14 +19,31 @@ impl Lab {
             ..Default::default()
         };
         store_mcp_config(dir.path(), &cfg).unwrap();
-        Self { dir, store }
+        Self {
+            dir,
+            store,
+            environments: vec![],
+        }
+    }
+    fn with_env(vars: &[(&str, &str)]) -> Self {
+        let mut lab = Self::new();
+        lab.environments.push(crate::env::Environment {
+            name: "Dev".into(),
+            variables: vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            color: None,
+            postman_source: None,
+        });
+        lab
     }
     fn call(&self, tool: &str, args: Value) -> Result<Value> {
         execute(
             self.dir.path(),
             &self.store,
             self.cfg(),
-            &[],
+            &self.environments,
             tool,
             &args,
             &|| false,
@@ -466,6 +484,118 @@ fn ordinary_variables_are_editable_and_credential_dependencies_stay_private() {
         .unwrap();
     assert_eq!(result["matches"].as_array().unwrap().len(), 1);
     assert_eq!(result["matches"][0]["breadcrumb"], json!(["Visible"]));
+}
+
+#[test]
+fn unrelated_environment_credentials_do_not_lock_the_catalog() {
+    let lab = Lab::with_env(&[("api_key", "abc{"), ("password", "{{{{pick}}}}")]);
+    let root = lab.create("Ordinary", 0);
+    let mut c = lab.store.list().remove(0);
+    c.variables.insert("region".into(), "north".into());
+    lab.store.upsert(c).unwrap();
+    let details = lab.get(&root);
+    assert_eq!(details["variables"], json!({"region":"north"}));
+    lab.edit(
+        &details,
+        json!([{"op":"set_variable","key":"region","value":"east"}]),
+    )
+    .unwrap();
+    assert_eq!(lab.get(&root)["variables"]["region"], "east");
+    let mut c = lab.store.list().remove(0);
+    c.variables.insert("other".into(), "{{{{pick}}}}".into());
+    lab.store.upsert(c).unwrap();
+    assert_eq!(lab.get(&root)["variables"]["region"], "east");
+}
+
+#[test]
+fn ordinary_headers_and_links_still_protect_sensitive_environment_dependencies() {
+    for (field, template) in [
+        ("header", "{{api_key}}"),
+        ("header", "{{{{pick}}}}"),
+        ("header", "{{dynamic}}"),
+        ("header", "{{bridge}}"),
+        ("link", "{{bridge}}"),
+    ] {
+        let lab = Lab::with_env(&[
+            ("api_key", "{{leaf}}"),
+            ("indirect", "{{api_key}}"),
+            ("pick", "api_key"),
+            ("dynamic", "{{open}}{{pick}}}}"),
+            ("open", "{{"),
+        ]);
+        let root = lab.create("Dependent", 1);
+        let mut c = lab.store.list().remove(0);
+        c.variables.insert("region".into(), "north".into());
+        c.variables
+            .insert("leaf".into(), "synthetic-private".into());
+        if template == "{{bridge}}" {
+            c.variables.insert("bridge".into(), "{{indirect}}".into());
+        }
+        if field == "link" {
+            c.links.push(crate::collections::CollectionLink {
+                name: "Docs".into(),
+                url: format!("https://example.test/{template}"),
+            });
+        } else {
+            let Item::Request(req) = &mut c.items[0] else {
+                panic!()
+            };
+            let RequestTemplate::Http(http) = &mut req.template else {
+                panic!()
+            };
+            http.headers.push(crate::collections::MetadataRow {
+                key: "X-Trace".into(),
+                value: template.into(),
+                enabled: true,
+            });
+        }
+        lab.store.upsert(c).unwrap();
+        let details = lab.get(&root);
+        assert_eq!(details["variables"]["region"], "north");
+        assert!(!details.to_string().contains("synthetic-private"));
+        let err = lab
+            .edit(
+                &details,
+                json!([{"op":"set_variable","key":"leaf","value":"new"}]),
+            )
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("protected_variable"));
+    }
+}
+
+#[test]
+fn a_trailing_brace_in_a_password_needs_a_continuation_to_form_a_reference() {
+    let lab = Lab::with_env(&[("password", "abc{"), ("alias", "{{password}}")]);
+    let root = lab.create("Dependent", 1);
+    for (template, computed) in [
+        ("{{password}}", false),
+        ("{{alias}}", false),
+        ("{{password}}{leaf}}", true),
+        ("{{alias}}{leaf}}", true),
+    ] {
+        let mut c = lab.store.list().remove(0);
+        c.variables.insert("region".into(), "north".into());
+        c.variables
+            .insert("leaf".into(), "synthetic-private".into());
+        let Item::Request(req) = &mut c.items[0] else {
+            panic!()
+        };
+        let RequestTemplate::Http(http) = &mut req.template else {
+            panic!()
+        };
+        http.headers = vec![crate::collections::MetadataRow {
+            key: "X-Trace".into(),
+            value: template.into(),
+            enabled: true,
+        }];
+        lab.store.upsert(c).unwrap();
+        let details = lab.get(&root);
+        if computed {
+            assert!(!details.to_string().contains("synthetic-private"));
+        } else {
+            assert_eq!(details["variables"]["region"], "north");
+        }
+    }
 }
 
 #[test]

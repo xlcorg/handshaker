@@ -1282,6 +1282,24 @@ export type HttpTemplateIpc = {
   auth: RequestAuthIpc;
   import_review?: HttpImportReviewIpc;
 };
+export type ImportProblemIpc =
+  | { type: "read_failed" }
+  | { type: "too_many_files" }
+  | { type: "too_large" }
+  | { type: "too_deep" }
+  | { type: "invalid_json"; line: number; column: number }
+  | { type: "invalid_yaml" }
+  | { type: "invalid_definition" }
+  | { type: "invalid_archive" }
+  | { type: "unsafe_archive_path" }
+  | { type: "invalid_backup" }
+  | { type: "mixed_formats" }
+  | { type: "unsupported_format" }
+  | { type: "no_data" }
+  | { type: "duplicate_environment" }
+  | { type: "duplicate_collection" }
+  | { type: "duplicate_item" }
+  | { type: "protected_collection"; name: string };
 /**
  * Result of applying an import (merge).
  */
@@ -1320,6 +1338,7 @@ export type IpcError =
   | { type: "EnvironmentNotFound" }
   | { type: "EnvironmentImportConflict" }
   | { type: "ImportChanged" }
+  | { type: "Import"; problem: ImportProblemIpc }
   | { type: "NotConnected" }
   | { type: "ReflectionDisabled"; hint: string }
   | { type: "Reflection"; message: string }

@@ -29,7 +29,6 @@ const prod: OpenEnv = {
     ["host", "api:443"],
     ["port", "443"],
   ],
-  index: 0,
 };
 const envs: EnvSummary[] = [
   { name: storedName("prod") },
@@ -83,7 +82,7 @@ function edit(target: CellRef, text: string): PaneAction[] {
 }
 
 const done: PaneAction = { type: "leave", target: { to: "close" } };
-const ok = { ok: true, activated: null, index: 0 } as const;
+const ok = { ok: true, activated: null } as const;
 const closed = {
   type: "leave",
   outcome: { kind: "closed" },
@@ -526,7 +525,6 @@ describe("create", () => {
     const landed = settleStep(created.state, sync.rev, {
       ok: true,
       activated: storedName("dev"),
-      index: 2,
     });
     expect(landed.effects).toContainEqual({ type: "stored", activated: "dev" });
     expect(leaves(landed.effects)).toEqual([
@@ -539,7 +537,6 @@ describe("create", () => {
     expect(landed.state.footprint).toEqual({
       kind: "stored",
       name: "dev",
-      index: 2,
       strays: [],
     });
   });

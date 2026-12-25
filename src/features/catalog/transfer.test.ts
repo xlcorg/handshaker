@@ -29,6 +29,17 @@ describe("exportBundle", () => {
     expect(toast.success).toHaveBeenCalled();
   });
 
+  it("distinguishes a missing collection from a write failure", async () => {
+    vi.mocked(save).mockResolvedValue("/tmp/out.json");
+    vi.mocked(ipc.bundleExport).mockRejectedValueOnce({ type: "InvalidTarget" });
+    await exportBundle("col-1", "x.json");
+    expect(toast.error).toHaveBeenLastCalledWith(messages.catalog.transfer.exportMissing);
+    vi.mocked(ipc.bundleExport).mockRejectedValueOnce({ type: "Persistence" });
+    await exportBundle(null, "all.json");
+    expect(toast.error).toHaveBeenLastCalledWith(messages.catalog.transfer.exportFailed);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("is a no-op when the save dialog is cancelled", async () => {
     (save as ReturnType<typeof vi.fn>).mockResolvedValue(null);
     await exportBundle(null, "all.json");
@@ -56,7 +67,8 @@ describe("pickAndInspectImport", () => {
   it("inspects multiple Postman files together and reports errors without applying", async () => {
     const files = ["/tmp/settings.json", "/tmp/export.zip"];
     (open as ReturnType<typeof vi.fn>).mockResolvedValue(files);
-    vi.mocked(ipc.bundleImportInspect).mockRejectedValueOnce({ message: "Invalid data" });
+    const problem = { type: "duplicate_environment" } as const;
+    vi.mocked(ipc.bundleImportInspect).mockRejectedValueOnce({ type: "Import", problem });
     expect(await pickAndInspectImport()).toBeNull();
     expect(open).toHaveBeenCalledWith({
       directory: false,
@@ -65,7 +77,21 @@ describe("pickAndInspectImport", () => {
     });
     expect(ipc.bundleImportInspect).toHaveBeenCalledWith(files);
     expect(ipc.bundleImportApply).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("Invalid data");
+    expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.importProblem(problem));
+  });
+
+  it("shows JSON coordinates and keeps raw parser diagnostics out of notifications", async () => {
+    vi.mocked(open).mockResolvedValue("/tmp/in.json");
+    vi.mocked(ipc.bundleImportInspect).mockRejectedValueOnce({
+      type: "Import",
+      problem: { type: "invalid_json", line: 12, column: 8 },
+    });
+    expect(await pickAndInspectImport()).toBeNull();
+    expect(toast.error).toHaveBeenLastCalledWith("Invalid JSON at line 12, column 8.");
+    vi.mocked(ipc.bundleImportInspect).mockRejectedValueOnce({ message: "synthetic-private" });
+    expect(await pickAndInspectImport()).toBeNull();
+    expect(toast.error).toHaveBeenLastCalledWith(messages.catalog.transfer.importFailed);
+    expect(ipc.bundleImportApply).not.toHaveBeenCalled();
   });
 
   it("reports an ambiguous environment match before applying the backup", async () => {
@@ -75,6 +101,13 @@ describe("pickAndInspectImport", () => {
     expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.environmentConflict);
     expect(ipc.bundleImportApply).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("reports picker failures without inspecting any file", async () => {
+    vi.mocked(open).mockRejectedValueOnce(new Error("synthetic-private"));
+    expect(await pickAndInspectImport()).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.fileDialogFailed);
+    expect(ipc.bundleImportInspect).not.toHaveBeenCalled();
   });
 
   it("returns null when cancelled", async () => {
@@ -98,6 +131,16 @@ describe("applyImport", () => {
     expect(ipc.bundleImportApply).toHaveBeenCalledWith(["/tmp/in.json"], "preview");
     expect(bumpEnvRevision).toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("identifies the protected collection without reporting success", async () => {
+    const problem = { type: "protected_collection", name: "Orders" } as const;
+    vi.mocked(ipc.bundleImportApply).mockRejectedValueOnce({ type: "Import", problem });
+    expect(await applyImport(["/tmp/in.json"], "preview")).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.importProblem(problem));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Orders"));
+    expect(bumpEnvRevision).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("does not refresh or report success for a changed file", async () => {

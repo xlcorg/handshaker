@@ -196,7 +196,7 @@ export function initEditor(
   const { draft, seq } = draftFromStored(env, 0);
   return {
     footprint: env
-      ? { kind: "stored", name: env.name, index: env.index, strays: [] }
+      ? { kind: "stored", name: env.name, strays: [] }
       : { kind: "new", strays: [] },
     draft,
     save: createQueue(env ? goalFromStored(env) : null),
