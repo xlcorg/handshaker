@@ -230,6 +230,7 @@ fn dev_env() -> Environment {
         name: "dev".into(),
         variables: IndexMap::new(),
         color: None,
+        postman_source: None,
     }
 }
 

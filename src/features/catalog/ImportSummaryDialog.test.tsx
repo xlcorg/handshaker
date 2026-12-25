@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { ImportSummaryIpc, PostmanImportIpc } from "@/ipc/bindings";
+import type { ImportSummaryIpc, PostmanImportIpc } from "@/ipc/client";
 import { ImportSummaryDialog } from "./ImportSummaryDialog";
 
 const summary: ImportSummaryIpc = {
@@ -15,6 +15,7 @@ const summary: ImportSummaryIpc = {
 const collection: PostmanImportIpc = {
   kind: "collection",
   existing: true,
+  skipped_everything: false,
   name: "Billing",
   requests: 3,
   grpc_requests: 1,
@@ -43,6 +44,7 @@ describe("ImportSummaryDialog", () => {
     const env: PostmanImportIpc = {
       kind: "environment",
       existing: true,
+      skipped_everything: false,
       name: "Staging",
       requests: 0,
       grpc_requests: 0,
@@ -105,7 +107,15 @@ describe("ImportSummaryDialog", () => {
           collections_existing: 0,
           environments_total: 0,
           environments_existing: 0,
-          postman: [{ ...collection, existing: false, requests: 0, grpc_requests: 0, review_requests: 0, variables: 0 }],
+          postman: [{
+            ...collection,
+            existing: false,
+            skipped_everything: true,
+            requests: 0,
+            grpc_requests: 0,
+            review_requests: 0,
+            variables: 0,
+          }],
         }}
         onConfirm={onConfirm}
         onCancel={vi.fn()}
@@ -118,6 +128,42 @@ describe("ImportSummaryDialog", () => {
     expect(action).toBeDisabled();
     action.click();
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("uses the importer's skip decision even without a known reason to display", () => {
+    const skippedGlobals: PostmanImportIpc = {
+      kind: "globals",
+      name: "Shared",
+      existing: false,
+      skipped_everything: true,
+      requests: 0,
+      grpc_requests: 0,
+      review_requests: 0,
+      variables: 0,
+      skipped_variables: 0,
+      skipped_method: 0,
+      skipped_body: 0,
+      skipped_auth: 0,
+      skipped_invalid: 0,
+      has_scripts: false,
+    };
+    render(
+      <ImportSummaryDialog
+        open
+        summary={{
+          ...summary,
+          collections_total: 1,
+          environments_total: 0,
+          environments_existing: 0,
+          postman: [collection, skippedGlobals],
+        }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Globals · Skipped")).toBeVisible();
+    expect(screen.queryByText(/globals become a regular environment/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^import$/i })).toBeEnabled();
   });
 
   it("fires onConfirm when Import is clicked", async () => {

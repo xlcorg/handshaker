@@ -37,6 +37,7 @@ fn folder() -> Item {
 
 fn batch(before: Vec<Record>, after: Vec<Record>, reason: &str) -> Batch {
     Batch {
+        environments: vec![],
         before,
         after,
         reason: reason.into(),
@@ -236,6 +237,59 @@ fn initial_agent_field_edit_preserves_baseline_and_refreshes_only_one_safety_slo
     assert!(!fs::read_to_string(index_path(dir))
         .unwrap()
         .contains("never-copy-to-the-index"));
+}
+
+#[test]
+fn mixed_import_rolls_back_new_files_and_excludes_environments_from_history() {
+    use crate::env::{file_store::FileEnvironmentStore, Environment, EnvironmentStore};
+
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let collections = dir.join("collections");
+    let store = FileCollectionStore::load(collections.clone()).unwrap();
+    let env_path = dir.join("environments.json");
+    let envs = FileEnvironmentStore::load(env_path.clone()).unwrap();
+    let environment = Environment {
+        name: "dev".into(),
+        variables: [("value".into(), "env-only-value".into())].into(),
+        color: None,
+        postman_source: None,
+    };
+    let roots = vec![sample().collection, sample().collection];
+    let import = || {
+        history::commit_import(
+            dir,
+            &store,
+            vec![],
+            roots.clone(),
+            &envs,
+            vec![environment.clone()],
+        )
+    };
+    // Both files stage. The last destination blocks publication of the batch.
+    let file = |i: usize| collections.join(format!("{}.json", roots[i].id.0));
+    fs::create_dir(file(1)).unwrap();
+    assert!(import().is_err());
+    assert!(envs.list().is_empty());
+    assert!(store.list().is_empty());
+    assert!(!env_path.exists());
+    assert!(!file(0).exists());
+    assert!(!storage::pending(&collections).exists());
+    assert!(list(dir).unwrap().is_empty());
+
+    fs::remove_dir(file(1)).unwrap();
+    import().unwrap();
+    assert_eq!(store.list().len(), 2);
+    assert_eq!(envs.list(), [environment]);
+    let index = Index::read(dir).unwrap();
+    assert!(!fs::read_to_string(index_path(dir))
+        .unwrap()
+        .contains("env-only-value"));
+    for id in index.files() {
+        assert!(!fs::read_to_string(payload(dir, id))
+            .unwrap()
+            .contains("env-only-value"));
+    }
 }
 
 #[test]

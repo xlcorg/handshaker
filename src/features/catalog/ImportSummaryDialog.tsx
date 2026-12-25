@@ -8,7 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import type { ImportSummaryIpc, PostmanImportIpc } from "@/ipc/bindings";
+import type { ImportSummaryIpc, PostmanImportIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 
 const copy = messages.catalog.importDialog;
@@ -69,7 +69,6 @@ function PostmanPreview({ summary, blocked }: { summary: ImportSummaryIpc; block
         >
           {entries.map((entry, index) => {
             const skipped = skippedReasons(entry);
-            const excluded = !!skipped && !entry.requests && !entry.variables;
             return (
               <li key={index} className="space-y-0.5 px-3 py-2">
                 <div className="flex items-start justify-between gap-2">
@@ -78,10 +77,10 @@ function PostmanPreview({ summary, blocked }: { summary: ImportSummaryIpc; block
                   </span>
                   <span className="shrink-0">
                     {m.kinds[entry.kind]}
-                    {excluded ? ` · ${m.skipped}` : entry.existing && ` · ${m.update}`}
+                    {entry.skipped_everything ? ` · ${m.skipped}` : entry.existing && ` · ${m.update}`}
                   </span>
                 </div>
-                {entries.length > 1 && !excluded && (
+                {entries.length > 1 && !entry.skipped_everything && (
                   <p>{m.counts(entry.requests, entry.grpc_requests, entry.variables)}</p>
                 )}
                 {entries.length > 1 && entry.review_requests > 0 && (
@@ -94,7 +93,7 @@ function PostmanPreview({ summary, blocked }: { summary: ImportSummaryIpc; block
         </ul>
         <div className="space-y-1 text-xs">
           {entries.some((entry) => entry.has_scripts) && <p>{m.scripts}</p>}
-          {!blocked && entries.some((entry) => entry.kind === "globals") && <p>{m.globals}</p>}
+          {entries.some((entry) => entry.kind === "globals" && !entry.skipped_everything) && <p>{m.globals}</p>}
           {existing > 0 && <p className="text-foreground">{m.merge(existing)}</p>}
           {!blocked && <p>{m.plaintext}</p>}
         </div>

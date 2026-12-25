@@ -488,6 +488,7 @@ fn recover_a_transfer_at_every_publication_boundary() {
         let mut config = lab.cfg();
         storage::bind(&mut config, &storage::execution_keys(&after));
         let batch = storage::Batch {
+            environments: vec![],
             before,
             after,
             config,

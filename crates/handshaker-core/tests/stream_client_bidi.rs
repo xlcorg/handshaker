@@ -36,7 +36,7 @@ fn request(addr: &str, method: &str) -> GrpcTemplate {
 fn env(who: &str) -> Environment {
     let mut variables = indexmap::IndexMap::new();
     variables.insert("who".to_string(), who.to_string());
-    Environment { name: "dev".into(), variables, color: None }
+    Environment { name: "dev".into(), variables, color: None, postman_source: None }
 }
 
 fn sender() -> Sender {

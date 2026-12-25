@@ -32,7 +32,7 @@ impl AppState {
     /// Read + validate an export file and count how many of its collections /
     /// environments already exist locally. Does NOT mutate anything.
     pub fn bundle_import_inspect_impl(&self, paths: &[String]) -> Result<ImportSummaryIpc, CoreError> {
-        let bundle::ImportFile { bundle, postman, fingerprint } = bundle::read_import(paths)?;
+        let bundle::ImportFile { bundle, postman, fingerprint } = bundle::read_import_for_profile(paths, &self.env_store.list())?;
         let mut collections_existing = std::collections::HashSet::new();
         for collection in &bundle.collections {
             if let Some(local) = self.collection_store.get(collection.id) {
@@ -74,7 +74,7 @@ impl AppState {
     /// environment is untouched. Validation happens up front, so a foreign/corrupt
     /// file changes nothing.
     pub fn bundle_import_apply_impl(&self, paths: &[String], fingerprint: &str) -> Result<ImportResultIpc, CoreError> {
-        let input = bundle::read_import(paths)?;
+        let input = bundle::read_import_for_profile(paths, &self.env_store.list())?;
         if input.fingerprint != fingerprint {
             return Err(CoreError::InvalidTarget("The import changed. Select it again to review the changes.".into()));
         }
@@ -111,11 +111,17 @@ impl AppState {
                 after.push(imported);
             }
         }
-        if !after.is_empty() {
-            self.commit_collections(before, after, "import")?;
+        let (outcome, environments_added, environments_updated) = handshaker_core::catalog::history::commit_import(
+            &self.data_dir,
+            self.collection_store.as_ref(),
+            before,
+            after,
+            self.env_store.as_ref(),
+            bundle.environments,
+        )?;
+        if !outcome.changed.is_empty() || !outcome.removed.is_empty() {
+            self.agent.catalog_changed(outcome.changed, outcome.removed);
         }
-
-        let (environments_added, environments_updated) = self.env_store.merge_import(bundle.environments)?;
 
         Ok(ImportResultIpc { collections_added, collections_updated, environments_added, environments_updated })
     }
@@ -212,14 +218,14 @@ mod tests {
         let source = AppState::default();
         source.collection_upsert_impl(empty_collection_ipc(1, "c1")).unwrap();
         source.collection_upsert_impl(empty_collection_ipc(2, "c2")).unwrap();
-        source.env_upsert_impl(handshaker_core::env::Environment { name: "prod".into(), variables: IndexMap::new(), color: None }).unwrap();
-        source.env_upsert_impl(handshaker_core::env::Environment { name: "staging".into(), variables: IndexMap::new(), color: None }).unwrap();
+        source.env_upsert_impl(handshaker_core::env::Environment { name: "prod".into(), variables: IndexMap::new(), color: None, postman_source: None }).unwrap();
+        source.env_upsert_impl(handshaker_core::env::Environment { name: "staging".into(), variables: IndexMap::new(), color: None, postman_source: None }).unwrap();
         source.bundle_export_impl(src.to_string_lossy().into_owned(), None).unwrap();
 
         // Target already has c1 (id collision) + env prod (name collision).
         let target = AppState::default();
         target.collection_upsert_impl(empty_collection_ipc(1, "c1-local")).unwrap();
-        target.env_upsert_impl(handshaker_core::env::Environment { name: "prod".into(), variables: IndexMap::new(), color: None }).unwrap();
+        target.env_upsert_impl(handshaker_core::env::Environment { name: "prod".into(), variables: IndexMap::new(), color: None, postman_source: None }).unwrap();
 
         let summary = target.bundle_import_inspect_impl(&[src.to_string_lossy().into_owned()]).unwrap();
         assert!(summary.postman.is_empty());
@@ -244,6 +250,7 @@ mod tests {
                 name: "prod".into(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
 
@@ -266,6 +273,7 @@ mod tests {
                 name: "prod".into(),
                 variables: IndexMap::new(),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
 
@@ -283,6 +291,7 @@ mod tests {
             name: name.into(),
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
+            postman_source: None,
         }
     }
 
@@ -386,6 +395,30 @@ mod tests {
     }
 
     #[test]
+    fn another_postman_source_claiming_the_previewed_name_requires_a_new_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["first", "second"].map(|id| {
+            let path = dir.path().join(format!("{id}.json"));
+            let env = serde_json::json!({
+                "_postman_variable_scope":"environment", "name":"Dev", "id":id,
+                "values":[{"key":"host","value":id}]
+            });
+            std::fs::write(&path, env.to_string()).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        let state = AppState::default();
+        let first = state.bundle_import_inspect_impl(&paths[..1]).unwrap();
+        let second = state.bundle_import_inspect_impl(&paths[1..]).unwrap();
+        state.bundle_import_apply_impl(&paths[..1], &first.fingerprint).unwrap();
+        assert!(state.bundle_import_apply_impl(&paths[1..], &second.fingerprint).is_err());
+        assert_eq!(state.env_store.get("Dev").unwrap().variables["host"], "first");
+        let updated = state.bundle_import_inspect_impl(&paths[1..]).unwrap();
+        assert_eq!(updated.postman[0].name, "Dev (2)");
+        state.bundle_import_apply_impl(&paths[1..], &updated.fingerprint).unwrap();
+        assert_eq!(state.env_store.get("Dev (2)").unwrap().variables["host"], "second");
+    }
+
+    #[test]
     fn a_changed_or_invalid_file_in_a_batch_leaves_the_profile_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("store.json");
@@ -402,6 +435,96 @@ mod tests {
         assert!(target.bundle_import_apply_impl(&paths, &preview.fingerprint).is_err());
         assert!(target.collection_store.list().is_empty());
         assert!(target.env_store.list().is_empty());
+    }
+
+    #[test]
+    fn mixed_import_write_failure_keeps_both_stores_and_history_unchanged() {
+        let new_id = Uuid::from_u128(2);
+        for blocker in [
+            "environments.json.tmp".to_owned(),
+            format!("collections/{new_id}.json.tmp"),
+            // Staging succeeds, then the live destination blocks replacement
+            // after both the environment and the previous root have changed.
+            format!("collections/{new_id}.json"),
+            "collections/.catalog-commit.tmp".to_owned(),
+            "agent-catalog/history.json.tmp".to_owned(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("input.json");
+            let roots = [(1, "updated"), (2, "added")]
+                .into_iter()
+                .map(|(id, name)| empty_collection_ipc(id, name).into_core().unwrap())
+                .collect();
+            let envs = vec![env("dev", &[("host", "new")]), env("qa", &[])];
+            bundle::write_bundle(&path, &Bundle::new(roots, envs)).unwrap();
+            let target = AppState::load(dir.path()).unwrap();
+            target.collection_upsert_impl(empty_collection_ipc(1, "old")).unwrap();
+            target.env_upsert_impl(env("dev", &[("host", "old")])).unwrap();
+            let collections = target.collection_store.list();
+            let environments = target.env_store.list();
+            let revision = target.agent.catalog_revision();
+            let head = versions::current_id(dir.path()).unwrap();
+            let env_path = dir.path().join("environments.json");
+            let root_path = dir.path().join(format!("collections/{}.json", Uuid::from_u128(1)));
+            let old_env = std::fs::read(&env_path).unwrap();
+            let old_root = std::fs::read(&root_path).unwrap();
+            let blocker = dir.path().join(blocker);
+            std::fs::create_dir(&blocker).unwrap();
+
+            assert!(apply(&target, &path).is_err(), "blocked {}", blocker.display());
+            assert_eq!(target.agent.catalog_revision(), revision);
+            assert_eq!(target.collection_store.list(), collections);
+            assert_eq!(target.env_store.list(), environments);
+            assert_eq!(std::fs::read(&env_path).unwrap(), old_env);
+            assert_eq!(std::fs::read(&root_path).unwrap(), old_root);
+            assert!(!dir.path().join("collections/.catalog-commit").exists());
+            assert_eq!(versions::current_id(dir.path()).unwrap(), head);
+            drop(target);
+            std::fs::remove_dir(blocker).unwrap();
+
+            let reopened = AppState::load(dir.path()).unwrap();
+            assert_eq!(reopened.collection_store.list(), collections);
+            assert_eq!(reopened.env_store.list(), environments);
+            let applied = apply(&reopened, &path).unwrap();
+            assert_eq!((applied.collections_added, applied.collections_updated), (1, 1));
+            assert_eq!((applied.environments_added, applied.environments_updated), (1, 1));
+            drop(reopened);
+            let saved = AppState::load(dir.path()).unwrap();
+            assert_eq!(saved.collection_store.list().len(), 2);
+            assert_eq!(saved.env_store.get("dev").unwrap().variables["host"], "new");
+            assert!(saved.env_store.get("qa").is_some());
+        }
+    }
+
+    #[test]
+    fn startup_recovers_a_committed_mixed_import_before_loading_either_store() {
+        use handshaker_core::catalog::storage::{pending, Batch, Receipt, Record};
+        use handshaker_core::persist::{atomic_write_json, Envelope};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = AppState::load(dir.path()).unwrap();
+        target.env_upsert_impl(env("dev", &[("host", "old")])).unwrap();
+        let collection = empty_collection_ipc(1, "new").into_core().unwrap();
+        let environments = vec![env("dev", &[("host", "new")])];
+        let batch = Batch {
+            before: vec![],
+            after: vec![Record::legacy(collection.clone())],
+            environments: environments.clone(),
+            config: Default::default(),
+            operation_id: Uuid::new_v4(),
+            receipt: Receipt { digest: String::new(), reply: serde_json::Value::Null },
+            version: None,
+            reason: "import".into(),
+        };
+        let journal = pending(&dir.path().join("collections"));
+        atomic_write_json(&journal, &Envelope::new(batch)).unwrap();
+        assert!(target.env_upsert_impl(env("qa", &[])).is_err());
+        drop(target);
+
+        let reopened = AppState::load(dir.path()).unwrap();
+        assert_eq!(reopened.collection_store.list(), [collection]);
+        assert_eq!(reopened.env_store.list(), environments);
+        assert!(!journal.exists());
     }
 
     #[test]
@@ -611,20 +734,20 @@ mod tests {
         // Imported color Some(..) overwrites the existing color.
         let a = dir.path().join("a.json");
         let src_a = AppState::default();
-        src_a.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("blue".into()) }).unwrap();
+        src_a.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("blue".into()), postman_source: None }).unwrap();
         src_a.bundle_export_impl(a.to_string_lossy().into_owned(), None).unwrap();
         let tgt_a = AppState::default();
-        tgt_a.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()) }).unwrap();
+        tgt_a.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()), postman_source: None }).unwrap();
         apply(&tgt_a, &a).unwrap();
         assert_eq!(tgt_a.env_store.get("e").unwrap().color.as_deref(), Some("blue"));
 
         // Imported color None preserves the existing color.
         let b = dir.path().join("b.json");
         let src_b = AppState::default();
-        src_b.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: None }).unwrap();
+        src_b.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: None, postman_source: None }).unwrap();
         src_b.bundle_export_impl(b.to_string_lossy().into_owned(), None).unwrap();
         let tgt_b = AppState::default();
-        tgt_b.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()) }).unwrap();
+        tgt_b.env_upsert_impl(Environment { name: "e".into(), variables: IndexMap::new(), color: Some("red".into()), postman_source: None }).unwrap();
         apply(&tgt_b, &b).unwrap();
         assert_eq!(tgt_b.env_store.get("e").unwrap().color.as_deref(), Some("red"));
     }

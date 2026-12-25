@@ -1,7 +1,7 @@
 //! Catalog capabilities allow template work, never credential management.
 use super::*;
 use crate::{
-    agent::redact::header_is_sensitive,
+    agent::redact::{header_is_sensitive, name_is_sensitive as sensitive},
     auth::{RequestAuth, SavedAuthConfig},
     collections::{CollectionLink, RequestTemplate, SavedRequest},
 };
@@ -101,33 +101,20 @@ impl Denial {
     }
 }
 
-static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(crate::vars::VAR_PATTERN).unwrap());
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r#"(?i)(bearer\s+\S+|-----BEGIN [^-]*PRIVATE KEY|(?:password|passwd|secret|access[_-]?token|api[_-]?key|authorization|private[_-]?key|token)["']?\s*[:=])"#
 ).unwrap()
 });
 
-pub fn refs(text: &str) -> impl Iterator<Item = &str> {
-    VAR.captures_iter(text)
-        .map(|cap| cap.get(1).unwrap().as_str().trim())
-        .filter(|s| !s.starts_with('$'))
+fn exact_refs(text: &str) -> impl Iterator<Item = &str> {
+    crate::vars::VAR_RE.captures_iter(text)
+        .map(|cap| cap.get(1).unwrap().as_str())
 }
-fn sensitive(k: &str) -> bool {
-    let key = k.to_ascii_lowercase().replace(['-', '_', ' '], "");
-    [
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "authorization",
-        "apikey",
-        "privatekey",
-        "cookie",
-        "credential",
-    ]
-    .iter()
-    .any(|part| key.contains(part))
+pub fn refs(text: &str) -> impl Iterator<Item = &str> {
+    exact_refs(text)
+        .map(str::trim)
+        .filter(|s| !s.starts_with('$'))
 }
 fn unsafe_text(s: &str) -> bool {
     s.contains("***") || CREDENTIAL.is_match(s) || s.contains("[REDACTED]")
@@ -283,7 +270,9 @@ fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSe
     let mut pending = keys.iter().cloned().collect::<Vec<_>>();
     while let Some(k) = pending.pop() {
         if let Some(value) = c.variables.get(&k) {
-            for key in refs(value) {
+            // The resolver accepts exact variable names, including whitespace
+            // and '$' prefixes. Follow these before applying catalog conventions.
+            for key in exact_refs(value).flat_map(|key| [key, key.trim()]) {
                 if keys.insert(key.to_owned()) {
                     pending.push(key.to_owned())
                 }

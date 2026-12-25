@@ -15,7 +15,7 @@ use crate::persist::{atomic_write_json, read_json, Envelope};
 
 mod import;
 mod postman;
-pub use import::{read_import, ImportFile};
+pub use import::{read_import, read_import_for_profile, ImportFile};
 pub use postman::{merge_postman_collection, PostmanImport, PostmanKind};
 
 /// Self-describing tag stored in every export file.
@@ -96,7 +96,7 @@ mod tests {
     }
 
     fn sample_env(name: &str) -> Environment {
-        Environment { name: name.into(), variables: IndexMap::new(), color: None }
+        Environment { name: name.into(), variables: IndexMap::new(), color: None, postman_source: None }
     }
 
     #[test]

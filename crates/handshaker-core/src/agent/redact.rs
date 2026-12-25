@@ -15,6 +15,24 @@ const BUILTIN_SENSITIVE: &[&str] = &[
     "proxy-authorization",
 ];
 
+/// Names whose values and template dependencies stay private in the catalog.
+pub(crate) fn name_is_sensitive(k: &str) -> bool {
+    let key = k.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "authorization",
+        "apikey",
+        "privatekey",
+        "cookie",
+        "credential",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
+}
+
 pub fn header_is_sensitive(name: &str, extra: &[String]) -> bool {
     BUILTIN_SENSITIVE
         .iter()

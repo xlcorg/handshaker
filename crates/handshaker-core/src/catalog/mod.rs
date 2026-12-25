@@ -223,6 +223,7 @@ pub fn execute(
         reply: reply.clone(),
     };
     let batch = storage::Batch {
+        environments: vec![],
         before,
         after,
         config,

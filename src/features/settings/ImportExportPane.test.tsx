@@ -54,6 +54,7 @@ describe("ImportExportPane", () => {
         {
           kind: "collection",
           existing: false,
+          skipped_everything: false,
           name: "Accounts",
           requests: 1,
           grpc_requests: 1,
@@ -69,6 +70,7 @@ describe("ImportExportPane", () => {
         {
           kind: "environment",
           existing: false,
+          skipped_everything: false,
           name: "Staging",
           requests: 0,
           grpc_requests: 0,

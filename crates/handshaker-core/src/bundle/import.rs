@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use super::{postman, validate, Bundle, PostmanImport};
-use crate::{persist::parse_envelope, CoreError};
+use crate::{env::Environment, persist::parse_envelope, CoreError};
 
 mod native_git;
 
@@ -176,6 +176,14 @@ fn relevant(path: &Path) -> bool {
 }
 
 pub fn read_import(paths: &[String]) -> Result<ImportFile, CoreError> {
+    read_import_for_profile(paths, &[])
+}
+
+/// Match environments against persistent source IDs before preview and apply.
+pub fn read_import_for_profile(
+    paths: &[String],
+    existing: &[Environment],
+) -> Result<ImportFile, CoreError> {
     let mut reader = Reader::default();
     let mut documents = Vec::new();
     for path in paths.iter().map(Path::new) {
@@ -215,7 +223,12 @@ pub fn read_import(paths: &[String]) -> Result<ImportFile, CoreError> {
         ));
     }
     if !native {
-        postman::distinguish_environments(&mut postman, &mut bundle.environments);
+        postman::distinguish_environments(&mut postman, &mut bundle.environments, existing)?;
+        // A concurrent import may have claimed a name since the preview.
+        for env in &bundle.environments {
+            reader.digest.update((env.name.len() as u64).to_le_bytes());
+            reader.digest.update(env.name.as_bytes());
+        }
     }
     Ok(ImportFile {
         bundle,

@@ -9,6 +9,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Bundle;
+use crate::agent::redact::{header_is_sensitive, name_is_sensitive};
 use crate::auth::SavedAuthConfig;
 use crate::collections::{
     tree, Collection, CollectionId, Folder, Item, ItemId, RequestTemplate, SavedRequest,
@@ -160,10 +161,20 @@ pub(super) fn convert(
         }
         let variables = preview.variables(&doc["values"])?;
         if !preview.skipped_everything() {
+            let scope = if kind == PostmanKind::Globals {
+                "globals"
+            } else {
+                "environment"
+            };
+            let source_key = match name(&doc["id"]) {
+                Some(id) => format!("postman:{scope}:id:{id}"),
+                None => format!("postman:{scope}:path:{source}"),
+            };
             bundle.environments.push(Environment {
                 name: preview.name.clone(),
                 variables,
                 color: None,
+                postman_source: Some(Uuid::new_v5(&Uuid::NAMESPACE_URL, source_key.as_bytes())),
             });
         }
         return Ok(preview);
@@ -201,7 +212,19 @@ pub(super) fn convert(
     } else {
         rows.as_array().ok_or_else(invalid)?.as_slice()
     };
-    let items = items(rows, id, doc.get("auth"), &mut preview, &mut variables, 0)?;
+    let mut ids = ItemIds {
+        collection: id,
+        explicit: HashSet::new(),
+    };
+    let items = items(
+        rows,
+        id,
+        doc.get("auth"),
+        &mut preview,
+        &mut variables,
+        &mut ids,
+        0,
+    )?;
     preview.variables = variables.len() as u32;
     if !preview.skipped_everything() {
         let description = info["description"]
@@ -234,28 +257,50 @@ pub(super) fn convert(
 pub(super) fn distinguish_environments(
     entries: &mut [PostmanImport],
     environments: &mut [Environment],
-) {
-    let mut reserved: HashSet<_> = environments.iter().map(|e| e.name.clone()).collect();
+    existing: &[Environment],
+) -> Result<(), CoreError> {
+    let destinations: HashMap<_, _> = existing
+        .iter()
+        .filter_map(|env| env.postman_source.map(|source| (source, env.name.clone())))
+        .collect();
+    let mut assigned: HashSet<_> = destinations.values().cloned().collect();
+    let mut reserved: HashSet<_> = environments
+        .iter()
+        .chain(existing)
+        .map(|e| e.name.clone())
+        .collect();
     let mut suffixes = HashMap::new();
-    let active = entries
+    let mut active: Vec<_> = entries
         .iter_mut()
-        .filter(|e| e.kind != PostmanKind::Collection && !e.skipped_everything());
-    for (entry, env) in active.zip(environments) {
-        let last = suffixes.entry(env.name.clone()).or_insert(0_u32);
-        *last += 1;
-        if *last == 1 {
-            continue;
+        .filter(|e| e.kind != PostmanKind::Collection && !e.skipped_everything())
+        .zip(environments)
+        .collect();
+    // Disambiguate in source order without changing the order in the preview.
+    active.sort_by_key(|(_, env)| env.postman_source);
+    let mut seen = HashSet::new();
+    for (entry, env) in active {
+        let source = env.postman_source.ok_or_else(invalid)?;
+        if !seen.insert(source) {
+            return Err(CoreError::InvalidTarget(
+                "The same Postman environment was selected more than once.".into(),
+            ));
         }
-        loop {
-            let candidate = format!("{} ({last})", env.name);
-            if reserved.insert(candidate.clone()) {
-                entry.name.clone_from(&candidate);
-                env.name = candidate;
-                break;
+        if let Some(name) = destinations.get(&source) {
+            env.name.clone_from(name);
+        } else if !assigned.insert(env.name.clone()) {
+            let last = suffixes.entry(env.name.clone()).or_insert(1_u32);
+            loop {
+                *last += 1;
+                let candidate = format!("{} ({last})", env.name);
+                if reserved.insert(candidate.clone()) {
+                    env.name = candidate;
+                    break;
+                }
             }
-            *last += 1;
         }
+        entry.name.clone_from(&env.name);
     }
+    Ok(())
 }
 
 fn has_scripts(value: &Value) -> bool {
@@ -264,12 +309,18 @@ fn has_scripts(value: &Value) -> bool {
         .any(|key| value[*key].as_array().is_some_and(|a| !a.is_empty()))
 }
 
+struct ItemIds {
+    collection: Uuid,
+    explicit: HashSet<ItemId>,
+}
+
 fn items(
     rows: &[Value],
     parent: Uuid,
     auth: Option<&Value>,
     preview: &mut PostmanImport,
     variables: &mut IndexMap<String, String>,
+    ids: &mut ItemIds,
     depth: usize,
 ) -> Result<Vec<Item>, CoreError> {
     if depth > 40 {
@@ -286,15 +337,23 @@ fn items(
             continue;
         };
         let folder = row.get("item").is_some() || row["$kind"] == "collection";
-        // Exports often omit item IDs. Name + sibling occurrence keeps duplicates
-        // distinct and survives reordering unrelated siblings on the next import.
-        let key = match name(&row["id"]) {
-            Some(id) => format!("{folder}:id:{id}"),
-            None => format!("{folder}:name:{title}"),
+        let id = if let Some(raw) = name(&row["id"]) {
+            // An explicit ID follows the item when it moves between folders.
+            let key = format!("{folder}:id:{raw}:1");
+            let id = ItemId(Uuid::new_v5(&ids.collection, key.as_bytes()));
+            if !ids.explicit.insert(id) {
+                return Err(CoreError::InvalidTarget(
+                    "Duplicate item ID in Postman collection.".into(),
+                ));
+            }
+            id
+        } else {
+            // Anonymous siblings may share a name and cannot be matched across folders.
+            let key = format!("{folder}:name:{title}");
+            let n = occurrences.entry(key.clone()).or_insert(0u32);
+            *n += 1;
+            ItemId(Uuid::new_v5(&parent, format!("{key}:{n}").as_bytes()))
         };
-        let n = occurrences.entry(key.clone()).or_insert(0u32);
-        *n += 1;
-        let id = ItemId(Uuid::new_v5(&parent, format!("{key}:{n}").as_bytes()));
         if folder {
             let children = row.get("item").or_else(|| row.get("items"));
             let children = match children {
@@ -306,7 +365,7 @@ fn items(
                 id,
                 name: title.into(),
                 expanded: false,
-                items: items(children, id.0, auth, preview, variables, depth + 1)?,
+                items: items(children, id.0, auth, preview, variables, ids, depth + 1)?,
             }));
             continue;
         }
@@ -345,7 +404,7 @@ fn items(
 }
 
 // An arbitrary header or query name carries no credential marker for catalog
-// readers. Keep literal API keys in the variable store, out of request rows.
+// readers. Keep API keys in the variable store, out of request rows.
 fn protect_api_key(
     template: &mut RequestTemplate,
     auth: &Value,
@@ -360,17 +419,13 @@ fn protect_api_key(
         RequestTemplate::Http(t) => t.headers.last_mut(),
     };
     let Some(row) = row else { return };
-    // Authorization is already redacted by the catalog. Leave composite
-    // templates in place so their individual variables stay visible to users.
-    if !query && row.key.eq_ignore_ascii_case("authorization") {
+    // Catalog policy follows variable dependencies from sensitive headers and
+    // variables. Preserve that chain even for a single innocuous-looking {{name}}.
+    if !query && header_is_sensitive(&row.key, &[]) {
         return;
     }
-    if let Some(name) = row
-        .value
-        .strip_prefix("{{")
-        .and_then(|v| v.strip_suffix("}}"))
-    {
-        if !name.is_empty() && !name.contains(['{', '}']) {
+    if let Some(captures) = crate::vars::VAR_RE.captures(&row.value) {
+        if captures[0] == row.value && name_is_sensitive(&captures[1]) {
             return;
         }
     }

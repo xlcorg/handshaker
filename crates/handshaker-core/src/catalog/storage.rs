@@ -14,8 +14,8 @@ use super::{digest, storage_error, versions, walk, Code, Result, WireError};
 use crate::{
     collections::{Collection, CollectionId, Item},
     error::CoreError,
-    mcp::{load_mcp_config, store_mcp_config, McpConfig},
-    persist::{atomic_write_json, read_json, Envelope},
+    mcp::{load_mcp_config, mcp_config_path, store_mcp_config, McpConfig},
+    persist::{atomic_write_bytes, atomic_write_json, read_json, stage_json, Envelope, StagedFile},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -163,6 +163,10 @@ pub struct Batch {
     pub receipt: Receipt,
     pub version: Option<Uuid>,
     pub reason: String,
+    /// Full replacement for a mixed import. Kept in the redo journal only,
+    /// never in collection versions or their index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<crate::env::Environment>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -212,12 +216,94 @@ pub(super) fn remove(path: &Path) -> std::result::Result<(), CoreError> {
 pub fn pending(dir: &Path) -> PathBuf {
     dir.join(".catalog-commit")
 }
+
+// Make every replacement writable and durable before committing either store.
+// On failure the stages drop without touching the old files or leaving a journal.
+fn stage_import(dir: &Path, journal: &Journal) -> std::result::Result<Vec<StagedFile>, CoreError> {
+    let batch = &journal.batch;
+    if batch.environments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let profile = dir
+        .parent()
+        .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
+    let mut files = vec![stage_json(
+        &profile.join("environments.json"),
+        &Envelope::new(&batch.environments),
+    )?];
+    for r in &batch.after {
+        let path = dir.join(format!("{}.json", r.collection.id.0));
+        files.push(stage_json(&path, &Envelope::new(r))?);
+    }
+    if !journal.config_unchanged {
+        files.push(stage_json(
+            &mcp_config_path(profile),
+            &Envelope::new(&batch.config),
+        )?);
+    }
+    if let Some(index) = &journal.next_index {
+        files.push(index.stage(profile)?);
+    }
+    Ok(files)
+}
+
+// Rename can still fail, for example if another process locked a destination.
+// Undo only the replacements made by this attempt. If rollback is interrupted,
+// the journal remains authoritative and startup completes the entire import.
+fn publish_import(
+    dir: &Path,
+    journal: &Journal,
+    files: Vec<StagedFile>,
+) -> std::result::Result<(), CoreError> {
+    let profile = dir
+        .parent()
+        .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
+    let mut replaced = Vec::new();
+    let result = files.into_iter().try_for_each(|file| {
+        let path = file.path().to_owned();
+        let previous = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(CoreError::Persistence(format!(
+                    "read {}: {e}",
+                    path.display()
+                )))
+            }
+        };
+        file.publish()?;
+        replaced.push((path, previous));
+        Ok(())
+    });
+    if let Err(error) = result {
+        for (path, previous) in replaced.into_iter().rev() {
+            match previous {
+                Some(bytes) => atomic_write_bytes(&path, &bytes)?,
+                None => remove(&path)?,
+            }
+        }
+        remove(&pending(dir))?;
+        versions::clean_staged(profile)?;
+        return Err(error);
+    }
+    if let Some(index) = &journal.next_index {
+        index.finish_commit(profile);
+    }
+    remove(&pending(dir))
+}
+
 fn apply(dir: &Path, journal: &Journal) -> std::result::Result<(), CoreError> {
     let batch = &journal.batch;
     let profile = dir
         .parent()
         .ok_or_else(|| CoreError::Persistence("Missing catalog profile".into()))?;
     let file = |cid: CollectionId| dir.join(format!("{}.json", cid.0));
+    if !batch.environments.is_empty() {
+        atomic_write_json(
+            &profile.join("environments.json"),
+            &Envelope::new(&batch.environments),
+        )?;
+    }
     for r in &batch.after {
         atomic_write_json(&file(r.collection.id), &Envelope::new(r))?;
     }
@@ -344,11 +430,20 @@ pub fn commit(
         next_index,
         config_unchanged,
     };
+    let staged = stage_import(dir, &journal).map_err(|_| {
+        let _ = versions::clean_staged(profile);
+        storage_error()
+    })?;
     atomic_write_json(&pending(dir), &Envelope::new(&journal)).map_err(|_| {
         let _ = versions::clean_staged(profile);
         storage_error()
     })?;
-    apply(dir, &journal).map_err(|_| storage_error())?;
+    if staged.is_empty() {
+        apply(dir, &journal)
+    } else {
+        publish_import(dir, &journal, staged)
+    }
+    .map_err(|_| storage_error())?;
     let batch = journal.batch;
     for old in batch.before {
         map.remove(&old.collection.id);

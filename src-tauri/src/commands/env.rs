@@ -130,6 +130,7 @@ mod tests {
                     name: name.to_string(),
                     variables: map,
                     color: None,
+                    postman_source: None,
                 })
                 .unwrap();
         }

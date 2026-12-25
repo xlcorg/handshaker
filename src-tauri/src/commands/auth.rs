@@ -24,7 +24,7 @@ impl AppState {
                 let creds = self.oauth2_provider.header_for(&c).await?;
                 Ok(Some(AuthCredentialsIpc::from_core(creds)))
             }
-            SavedAuthConfig::None => Ok(None),
+            SavedAuthConfig::None | SavedAuthConfig::Off => Ok(None),
             // This legacy command has no request context. Keep resolved passwords in core.
             SavedAuthConfig::Basic(_) => Err(CoreError::Auth(
                 "Basic authentication is resolved when sending the request".into(),
@@ -185,7 +185,7 @@ mod tests {
         }
         state
             .env_store
-            .upsert(handshaker_core::env::Environment { name: name.into(), variables, color: None })
+            .upsert(handshaker_core::env::Environment { name: name.into(), variables, color: None, postman_source: None })
             .unwrap();
         *state.active_env.write().await = Some(name.into());
     }
@@ -278,7 +278,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn effective_falls_back_to_collection_auth() {
+    async fn effective_falls_back_to_collection_auth_unless_explicitly_off() {
         let state = AppState::default();
         let cid = CollectionId::new();
         let collection_auth = env_var_auth("C", vec![]).into_core();
@@ -291,6 +291,16 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(out, SavedAuthConfigIpc::EnvVar { env_var, .. } if env_var == "C"));
+        let off: SavedAuthConfigIpc = serde_json::from_str(r#"{"kind":"off"}"#).unwrap();
+        assert_eq!(SavedAuthConfigIpc::from_core(off.clone().into_core()), off);
+        let out = state
+            .auth_effective_impl(
+                off,
+                SendCtxIpc { collection_id: Some(cid.0.to_string()), env_name: Some("prod".into()) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, SavedAuthConfigIpc::None);
     }
 
     #[tokio::test]

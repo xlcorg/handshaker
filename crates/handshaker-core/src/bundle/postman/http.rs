@@ -34,7 +34,11 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<H
     } else {
         (&url["query"], &url["variable"], &value["header"])
     };
-    let query = rows(params)?;
+    let mut query = rows(params)?;
+    for row in &mut query {
+        decode_query_component(&mut row.key)?;
+        decode_query_component(&mut row.value)?;
+    }
     // Postman allows saving a request before filling in its URL.
     let url_template = if url.is_null() || url.as_str() == Some("") {
         String::new()
@@ -89,6 +93,26 @@ pub(super) fn request(value: &Value, inherited_auth: Option<&Value>) -> Result<H
         }
     }
     Ok(template)
+}
+
+// Postman rows can contain URL escapes. Handshaker encodes rows at send time.
+// Decode once, preserving literal '+' and never activating encoded templates.
+fn decode_query_component(value: &mut String) -> Result<(), Skip> {
+    let decoded = percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| Skip::Invalid)?;
+    if let std::borrow::Cow::Owned(decoded) = decoded {
+        let vars = &crate::vars::VAR_RE;
+        if vars
+            .find_iter(value)
+            .map(|m| m.as_str())
+            .ne(vars.find_iter(&decoded).map(|m| m.as_str()))
+        {
+            return Err(Skip::Invalid);
+        }
+        *value = decoded;
+    }
+    Ok(())
 }
 
 // Keep text values editable, and file field names as disabled empty rows.

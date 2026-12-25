@@ -1465,6 +1465,7 @@ export type OutboundMessageIpc = {
 export type PostmanImportIpc = {
   kind: PostmanKindIpc;
   existing: boolean;
+  skipped_everything: boolean;
   name: string;
   requests: number;
   grpc_requests: number;
@@ -1542,6 +1543,7 @@ export type RestorePreviewIpc = {
 };
 export type SavedAuthConfigIpc =
   | { kind: "none" }
+  | { kind: "off" }
   | {
       kind: "basic";
       username: string;

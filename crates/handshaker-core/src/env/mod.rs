@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 
 use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
+use std::sync::RwLockWriteGuard;
 
 pub mod file_store;
 pub mod in_memory;
@@ -21,6 +22,9 @@ pub struct Environment {
     /// default from the name. Stored opaquely; not validated here.
     #[serde(default)]
     pub color: Option<String>,
+    /// Opaque Postman source identity. It survives local edits and never stores the export path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postman_source: Option<uuid::Uuid>,
 }
 
 /// Storage abstraction for environments. Implementations:
@@ -34,6 +38,8 @@ pub trait EnvironmentStore: Send + Sync {
     fn upsert(&self, env: Environment) -> Result<(), CoreError>;
     /// Merge the whole batch by name in one write. Returns (added, updated).
     fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError>;
+    /// Keep concurrent writers out until the catalog has committed the same import.
+    fn prepare_import(&self, imported: Vec<Environment>) -> Result<PendingImport<'_>, CoreError>;
     /// Order-preserving removal. Idempotent for unknown names.
     fn delete(&self, name: &str) -> Result<(), CoreError>;
     /// Rearrange the whole set to exactly `names` — must be a permutation of
@@ -49,6 +55,25 @@ pub(crate) fn validate_env_name(name: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+pub struct PendingImport<'a> {
+    guard: RwLockWriteGuard<'a, Vec<Environment>>,
+    pub(crate) next: Vec<Environment>,
+    added: u32,
+    updated: u32,
+}
+
+impl<'a> PendingImport<'a> {
+    fn new(guard: RwLockWriteGuard<'a, Vec<Environment>>, imported: Vec<Environment>) -> Result<Self, CoreError> {
+        let (next, added, updated) = merged_import(&guard, imported)?;
+        Ok(Self { guard, next, added, updated })
+    }
+
+    pub(crate) fn publish(mut self) -> (u32, u32) {
+        *self.guard = self.next;
+        (self.added, self.updated)
+    }
+}
+
 fn merged_import(
     current: &[Environment],
     imported: Vec<Environment>,
@@ -62,6 +87,12 @@ fn merged_import(
     let mut updated = 0;
     for env in imported {
         if let Some(existing) = next.get_mut(&env.name) {
+            if let Some(source) = env.postman_source {
+                if existing.postman_source.is_some_and(|id| id != source) {
+                    return Err(CoreError::InvalidTarget("Environment source changed. Review the import again.".into()));
+                }
+                existing.postman_source = Some(source);
+            }
             existing.variables.extend(env.variables);
             if env.color.is_some() {
                 existing.color = env.color;
@@ -129,7 +160,7 @@ mod tests {
     }
 
     fn env(name: &str) -> Environment {
-        Environment { name: name.into(), variables: IndexMap::new(), color: None }
+        Environment { name: name.into(), variables: IndexMap::new(), color: None, postman_source: None }
     }
 
     #[test]

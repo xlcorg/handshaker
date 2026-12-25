@@ -806,6 +806,7 @@ pub(crate) mod tests {
             name: "dev".into(),
             variables,
             color: None,
+            postman_source: None,
         }
     }
 

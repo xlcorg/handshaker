@@ -850,7 +850,7 @@ fn picked_auth(auth: &Option<SavedAuthConfig>) -> &'static str {
 
 fn saved_kind(auth: &SavedAuthConfig) -> &'static str {
     match auth {
-        SavedAuthConfig::None => "none",
+        SavedAuthConfig::None | SavedAuthConfig::Off => "none",
         SavedAuthConfig::Basic(_) => "basic",
         SavedAuthConfig::EnvVar(_) => "env_var",
         SavedAuthConfig::OAuth2ClientCredentials(_) => "oauth2_client_credentials",

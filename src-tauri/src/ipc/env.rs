@@ -21,7 +21,7 @@ impl From<Environment> for EnvironmentIpc {
 
 impl From<EnvironmentIpc> for Environment {
     fn from(e: EnvironmentIpc) -> Self {
-        Self { name: e.name, variables: e.variables, color: e.color }
+        Self { name: e.name, variables: e.variables, color: e.color, postman_source: None }
     }
 }
 

@@ -176,21 +176,131 @@ fn literal_api_keys_stay_out_of_http_rows_and_grpc_metadata() {
         {"name":"Auth","$kind":"http-request","method":"GET","url":"https://example.test","auth":{
             "type":"apikey","credentials":{"key":"Authorization","value":"{{type}} {{key}}"}
         }},
+        {"name":"Named","$kind":"http-request","method":"GET","url":"https://example.test","auth":{
+            "type":"apikey","credentials":{"key":"X-Key","value":"{{api_token}}"}
+        }},
         {"name":"Query","$kind":"http-request","method":"GET","url":"https://example.test","auth":{
             "type":"apikey","credentials":{"key":"k","value":"private-key","in":"query"}
         }}
     ]});
     let mut bundle = Bundle::new(vec![], vec![]);
     let preview = postman::convert(&doc, "test", &mut bundle).unwrap();
-    assert_eq!((preview.requests, preview.variables), (4, 3));
+    assert_eq!((preview.requests, preview.variables), (5, 3));
     let c = &bundle.collections[0];
     let items = serde_json::to_string(&c.items).unwrap();
     assert!(!items.contains("private-key"));
     assert!(items.contains("{{type}} {{key}}"));
+    assert!(items.contains("{{api_token}}"));
     for (name, value) in &c.variables {
         assert_eq!(value, "private-key");
         assert!(items.contains(&format!("{{{{{name}}}}}")));
     }
+}
+
+#[test]
+fn custom_api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
+    use crate::{
+        catalog,
+        collections::{CollectionStore, InMemoryCollectionStore},
+        mcp::McpConfig,
+        vars::{resolve_string, VariableSet},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = collection();
+    doc["auth"] = json!({"type":"apikey","apikey":[
+        {"key":"in","value":"header"},{"key":"key","value":"X-Key"},
+        {"key":"value","value":"{{binding}}"}
+    ]});
+    doc["variable"] = json!([
+        {"key":"binding","value":"{{indirect}}"},
+        {"key":"indirect","value":"{{ exact name }}"},
+        {"key":" exact name ","value":"test-only-credential"},
+        {"key":"public","value":"visible"}
+    ]);
+    doc["item"] = json!([{"name":"View","request":{"method":"GET","url":"https://example.test"}}]);
+    let mut bundle = Bundle::new(vec![], vec![]);
+    postman::convert(&doc, "test", &mut bundle).unwrap();
+    let c = bundle.collections.pop().unwrap();
+    let Item::Request(req) = &c.items[0] else {
+        panic!()
+    };
+    let RequestTemplate::Http(http) = &req.template else {
+        panic!()
+    };
+    let vars = VariableSet {
+        env: &Default::default(),
+        collection: &c.variables.clone().into_iter().collect(),
+    };
+    assert_eq!(
+        resolve_string(&http.headers[0].value, &vars).unwrap(),
+        "test-only-credential"
+    );
+    let id = c.id.0.to_string();
+    let store = InMemoryCollectionStore::new();
+    store.upsert(c).unwrap();
+    let config = McpConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let reply = catalog::execute(
+        dir.path(),
+        &store,
+        config,
+        "get_collection",
+        &json!({"view":"details","collection_id":id}),
+        &|| false,
+    )
+    .unwrap()
+    .reply;
+    assert_eq!(reply["variables"]["public"], "visible");
+    assert!(reply["variables"]["binding"].is_null());
+    assert!(reply["variables"]["indirect"].is_null());
+    assert!(reply["variables"][" exact name "].is_null());
+    assert!(!reply.to_string().contains("test-only-credential"));
+}
+
+#[test]
+fn moving_an_identified_request_updates_it_in_place_and_retains_usage() {
+    let convert = |folder: &str, title: &str, url: &str| {
+        let mut doc = collection();
+        doc["item"] = json!([{"name":folder,"item":[
+            {"id":"stable","name":title,"request":url}
+        ]}]);
+        let mut bundle = Bundle::new(vec![], vec![]);
+        postman::convert(&doc, "test", &mut bundle).unwrap();
+        bundle.collections.pop().unwrap()
+    };
+    let mut local = convert("Before", "Start", "https://old.test");
+    local.pinned = true;
+    let Item::Folder(before) = &mut local.items[0] else {
+        panic!()
+    };
+    let Item::Request(req) = &mut before.items[0] else {
+        panic!()
+    };
+    req.use_count = 7;
+    let id = req.id;
+    let imported = convert("After", "Finish", "https://new.test");
+    let merged = postman::merge_postman_collection(local, imported.clone());
+    assert!(merged.pinned);
+    let [Item::Folder(old), Item::Folder(new)] = &merged.items[..] else {
+        panic!()
+    };
+    assert!(old.items.is_empty());
+    let [Item::Request(req)] = &new.items[..] else {
+        panic!()
+    };
+    assert_eq!(req.id, id);
+    assert_eq!(req.name, "Finish");
+    assert_eq!(req.use_count, 7);
+    let RequestTemplate::Http(http) = &req.template else {
+        panic!()
+    };
+    assert_eq!(http.url_template, "https://new.test");
+    assert_eq!(
+        postman::merge_postman_collection(merged.clone(), imported),
+        merged
+    );
 }
 
 #[test]
@@ -292,10 +402,82 @@ fn ignored_only_sources_are_reported_but_not_created_and_duplicate_names_are_dis
     assert_eq!(import.postman[0].skipped_method, 1);
     assert_eq!(import.postman[3].skipped_variables, 1);
     assert_eq!(import.bundle.environments.len(), 3);
-    assert_eq!(import.bundle.environments[1].name, "Test (3)");
-    assert_eq!(import.postman[2].name, "Test (3)");
+    let by_name = |batch: &ImportFile| {
+        batch
+            .bundle
+            .environments
+            .iter()
+            .map(|env| (env.name.clone(), env.variables.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let reverse = read_import(&paths.into_iter().rev().collect::<Vec<_>>()).unwrap();
+    assert_eq!(by_name(&import), by_name(&reverse));
+    assert!(by_name(&import).contains_key("Test (3)"));
+    assert_eq!(import.postman[2].name, import.bundle.environments[1].name);
     assert_eq!(import.bundle.environments[2].name, "Test (2)");
     assert!(import.bundle.collections.is_empty());
+}
+
+#[test]
+fn environment_sources_survive_reverse_order_local_edits_restart_and_subset_import() {
+    use crate::env::{file_store::FileEnvironmentStore, EnvironmentStore};
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("environments.json");
+    let store = FileEnvironmentStore::load(profile.clone()).unwrap();
+    let doc = |id: &str, host: &str| {
+        json!({"id":id,"name":"Dev","_postman_variable_scope":"environment",
+        "values":[{"key":"host","value":host}]})
+        .to_string()
+    };
+    let zip_path = dir.path().join("workspace.zip");
+    let mut zip = ZipWriter::new(File::create(&zip_path).unwrap());
+    zip.start_file("environment/a.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(doc("one", "a.test").as_bytes()).unwrap();
+    drop(zip.finish().unwrap());
+    let loose = dir.path().join("dev.json");
+    fs::write(&loose, doc("two", "b.test")).unwrap();
+    let mut paths = [zip_path, loose].map(|p| p.to_string_lossy().into_owned());
+    let first = read_import(&paths).unwrap();
+    let original = first.bundle.environments;
+    assert_ne!(original[0].name, original[1].name);
+    store.merge_import(original.clone()).unwrap();
+    for mut env in store.list() {
+        env.postman_source = None; // a GUI edit does not carry the hidden source ID
+        env.variables.insert("extra".into(), "kept".into());
+        store.upsert(env).unwrap();
+    }
+    drop(store);
+    let store = FileEnvironmentStore::load(profile).unwrap();
+    paths.reverse();
+    let reversed = read_import_for_profile(&paths, &store.list()).unwrap();
+    assert_eq!(
+        reversed.bundle.environments,
+        [original[1].clone(), original[0].clone()]
+    );
+    store.merge_import(reversed.bundle.environments).unwrap();
+    for path in &paths {
+        let one = read_import_for_profile(std::slice::from_ref(path), &store.list()).unwrap();
+        let env = &one.bundle.environments[0];
+        let existing = store.get(&one.postman[0].name).unwrap();
+        assert_eq!(existing.variables["host"], env.variables["host"]);
+        assert_eq!(existing.variables["extra"], "kept");
+    }
+    fs::write(&paths[0], doc("two", "updated.test")).unwrap();
+    let updated = read_import_for_profile(&paths[..1], &store.list()).unwrap();
+    store.merge_import(updated.bundle.environments).unwrap();
+    assert_eq!(
+        store.get(&original[1].name).unwrap().variables["host"],
+        "updated.test"
+    );
+    assert_eq!(
+        store.get(&original[0].name).unwrap().variables["host"],
+        "a.test"
+    );
+    fs::write(&paths[0], doc("three", "c.test")).unwrap();
+    let third = read_import_for_profile(&paths[..1], &store.list()).unwrap();
+    assert_eq!(third.postman[0].name, "Dev (3)");
+    assert!(read_import(&[paths[0].clone(), paths[0].clone()]).is_err());
 }
 
 #[test]
@@ -306,6 +488,12 @@ fn unsupported_or_ambiguous_documents_and_future_native_versions_are_rejected() 
         json!({"name":"other","values":[]}),
         json!({"_postman_variable_scope":"environment","name":" ","values":[]}),
         json!({"info":{"schema":"https://example.test/collection.json","name":"test"},"item":[]}),
+        json!({"$kind":"collection","name":"Ambiguous","items":[
+            {"id":"same","name":"A","$kind":"http-request","method":"GET","url":"https://a.test"},
+            {"name":"Nested","$kind":"collection","items":[
+                {"id":"same","name":"B","$kind":"http-request","method":"GET","url":"https://b.test"}
+            ]}
+        ]}),
         json!({"schema_version":999,"data":Bundle::new(vec![], vec![])}),
         json!({"schema_version":1,"data":{"kind":"foreign","collections":[],"environments":[]}}),
     ] {

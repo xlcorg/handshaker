@@ -115,6 +115,14 @@ function template(over: Partial<GrpcTemplateIpc> = {}): Extract<RequestTemplateI
 }
 
 describe("draftFromTemplate", () => {
+  it("keeps the gRPC opt-out from collection auth when opening and saving a request", () => {
+    const saved = template({
+      auth: { kind: "off" },
+      metadata: [{ key: "authorization", value: "Bearer {{token}}", enabled: true }],
+    });
+    expect(templateOf(draftFromTemplate(saved, "c1"))).toEqual(saved);
+  });
+
   it("produces a draft-status Step carrying the template's call fields and the collection", () => {
     const draft = draftFromTemplate(
       template({

@@ -29,7 +29,7 @@ pub const MAX_PASSES: usize = 4;
 /// `export-bindings` copies this source into `src/features/vars/varGrammar.gen.ts`.
 pub const VAR_PATTERN: &str = r"\{\{([^{}]+)\}\}";
 
-static VAR_RE: LazyLock<Regex> =
+pub(crate) static VAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(VAR_PATTERN).expect("VAR_PATTERN is a known-good regex"));
 
 /// Borrowed view over the env- and collection-scope variable maps for one resolve call.

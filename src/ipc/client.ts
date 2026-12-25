@@ -38,6 +38,15 @@ import type {
   McpConfigStateIpc,
 } from "./bindings";
 
+export type {
+  ImportResultIpc,
+  ImportSummaryIpc,
+  MessageSchemaIpc,
+  PostmanImportIpc,
+  ResolutionReportIpc,
+  SavedAuthConfigIpc,
+} from "./bindings";
+
 /**
  * Thin typed wrapper layer. We unwrap `Result<T, IpcError>` from tauri-specta
  * here so feature code can use `await` directly and catch errors via try/catch.

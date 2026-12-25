@@ -73,7 +73,7 @@ impl<'a> Resolution<'a> {
         let collection_auth = self.collection.map(|c| &c.auth);
         let active = self.active_env.map(|e| e.name.as_str());
         match pick_auth_config(request_auth, collection_auth, active) {
-            None | Some(SavedAuthConfig::None) => AuthPick::None,
+            None | Some(SavedAuthConfig::None | SavedAuthConfig::Off) => AuthPick::None,
             Some(SavedAuthConfig::EnvVar(c)) => AuthPick::EnvVar(c.clone()),
             Some(SavedAuthConfig::Basic(c)) => AuthPick::Basic {
                 template: c.clone(),
@@ -150,6 +150,23 @@ impl Settled<'_> {
 
     pub(crate) fn skip_verify(&self) -> bool {
         self.collection.is_some_and(|c| c.skip_tls_verify)
+    }
+
+    fn grpc_target(
+        &mut self,
+        address: Slot,
+        template: &str,
+        tls_override: Option<bool>,
+    ) -> Result<GrpcTarget, CoreError> {
+        let address = self.text(address);
+        let tls = tls_override.unwrap_or(self.default_tls());
+        // A scheme on a templated endpoint supplies a default port, but the
+        // variable may include its own. Bare host:port drafts stay strict.
+        if tls_override.is_some() && template.contains("{{") {
+            GrpcTarget::with_default_port(&address, tls, self.skip_verify())
+        } else {
+            GrpcTarget::new(address, tls, self.skip_verify())
+        }
     }
 
     /// Only the original templates go into the auth report.
@@ -269,8 +286,7 @@ async fn resolve_request_scoped(
     let pick = r.pick_auth(&request_auth);
     let mut s = r.settle()?;
 
-    let tls = request.tls_override.unwrap_or(s.default_tls());
-    let target = GrpcTarget::new(s.text(address), tls, s.skip_verify())?;
+    let target = s.grpc_target(address, &request.address_template, request.tls_override)?;
     let body_json = body.map(|b| s.text(b)).unwrap_or_default();
     // Last enabled row wins on a duplicate key.
     let metadata: HashMap<String, String> = metadata.into_iter().map(|(k, v)| (k, s.text(v))).collect();
@@ -295,8 +311,7 @@ pub(crate) fn resolve_probe_target(
     let mut r = Resolution::begin(collection, active_env);
     let address = r.take(address_template);
     let mut s = r.settle()?;
-    let tls = tls_override.unwrap_or(s.default_tls());
-    GrpcTarget::new(s.text(address), tls, s.skip_verify())
+    s.grpc_target(address, address_template, tls_override)
 }
 
 /// Body-only resolve for a **Send message** on an open stream call: the body template
@@ -393,6 +408,7 @@ mod tests {
             name: name.to_string(),
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
+            postman_source: None,
         }
     }
 
@@ -473,7 +489,7 @@ mod tests {
     fn env_with_sec() -> Environment {
         let mut variables = IndexMap::new();
         variables.insert("sec".to_string(), "s3cr3t".to_string());
-        Environment { name: "dev".into(), variables, color: None }
+        Environment { name: "dev".into(), variables, color: None, postman_source: None }
     }
 
     fn coll_with_auth(auth: SavedAuthConfig) -> Collection {
@@ -844,7 +860,7 @@ mod tests {
             c.environments = vec!["prod".into()];
         }
         let req = req_with_auth(auth);
-        let env = Environment { name: "dev".into(), variables: IndexMap::new(), color: None };
+        let env = Environment { name: "dev".into(), variables: IndexMap::new(), color: None, postman_source: None };
         let eff = resolve_request(&req, None, Some(&env), &FakeTokens).await.unwrap();
         assert!(eff.auth.header().is_none());
         assert_eq!(eff.auth.into_picked(), None);

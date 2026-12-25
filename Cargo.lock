@@ -2024,6 +2024,7 @@ dependencies = [
  "indexmap 2.14.0",
  "infer",
  "jsonschema",
+ "percent-encoding",
  "prost 0.13.5",
  "prost-reflect",
  "prost-types 0.13.5",

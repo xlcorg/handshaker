@@ -50,6 +50,7 @@ const BEARER_PREFIX = "Bearer ";
 /** Map a stored single-auth config to the editor form. */
 export function configToForm(config: SavedAuthConfigIpc): AuthForm {
   switch (config.kind) {
+    case "off":
     case "none":
       return { ...AUTH_FORM_DEFAULTS };
     case "env_var": {

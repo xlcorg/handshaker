@@ -35,8 +35,21 @@ export const messages = {
       newWorkflow: "New workflow",
     },
     requestTabs: {
+      request: "Request",
+      metadata: "Metadata",
+      auth: "Auth",
+      fieldHints: "Field hints",
+      toggleFieldHints: "Toggle field hints",
+      resetTemplate: "Reset body to template",
       authEffective: "Effective authentication for this request",
+      authKind: (kind: string) => `Kind · ${kind}`,
       basicUsername: (username: string) => `Username · ${username}`,
+      variable: (name: string) => `Variable · ${name}`,
+      header: (name: string) => `Header · ${name}`,
+      prefix: (prefix: string) => `Prefix · ${prefix}`,
+      tokenUrl: (url: string) => `Token URL · ${url}`,
+      clientId: (id: string) => `Client ID · ${id}`,
+      scopes: (scopes: string[]) => `Scopes · ${scopes.join(" ")}`,
     },
     tls: {
       // Tri-state address-bar lock. `override` is the per-request choice; `defaultTls`

@@ -3,6 +3,10 @@ import { configToForm, formToConfig, AUTH_FORM_DEFAULTS } from "./authConfigMap"
 import type { SavedAuthConfigIpc } from "@/ipc/bindings";
 
 describe("authConfigMap", () => {
+  it("shows a gRPC auth opt-out as no credentials in the shared form", () => {
+    expect(configToForm({ kind: "off" })).toEqual(AUTH_FORM_DEFAULTS);
+  });
+
   it("preserves Basic templates, credential whitespace and environment scope", () => {
     const config: SavedAuthConfigIpc = {
       kind: "basic",

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     error::CoreError,
-    persist::{atomic_write_json, read_json, Envelope},
+    persist::{atomic_write_json, read_json, stage_json, Envelope, StagedFile},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -369,15 +369,23 @@ impl Index {
     }
 
     fn commit(&self, profile: &Path) -> Result<()> {
+        self.stage(profile)?.publish()?;
+        self.finish_commit(profile);
+        Ok(())
+    }
+
+    pub(super) fn stage(&self, profile: &Path) -> Result<StagedFile> {
         self.validate()?;
-        self.write(profile)?;
+        stage_json(&index_path(profile), &Envelope::new(self))
+    }
+
+    pub(super) fn finish_commit(&self, profile: &Path) {
         let _ = storage::remove(&staged(profile));
         // Retired IDs stay in the durable index until the next successful
         // write, so startup can finish cleanup after a crash.
         for id in &self.retired {
             let _ = storage::remove(&payload(profile, *id));
         }
-        Ok(())
     }
 
     fn tombstones(&mut self, batch: &Batch) {

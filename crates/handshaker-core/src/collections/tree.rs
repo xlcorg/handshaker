@@ -185,23 +185,23 @@ pub(crate) fn merge_external_items(local: Vec<Item>, imported: Vec<Item>) -> Vec
     merge_tree(local, imported, true)
 }
 
-fn merge_tree(mut local: Vec<Item>, imported: Vec<Item>, keep_usage: bool) -> Vec<Item> {
-    apply_imported_fields(&mut local, &imported, keep_usage);
-    append_missing(&mut local, &imported, None);
+fn merge_tree(mut local: Vec<Item>, imported: Vec<Item>, external: bool) -> Vec<Item> {
+    apply_imported_fields(&mut local, &imported, external);
+    place_imported(&mut local, &imported, None, external);
     local
 }
 
-fn apply_imported_fields(local: &mut [Item], imported: &[Item], keep_usage: bool) {
+fn apply_imported_fields(local: &mut [Item], imported: &[Item], external: bool) {
     for incoming in imported {
         if let Some(slot) = find_item_mut(local, incoming.id()) {
             match (&mut *slot, incoming) {
                 (Item::Folder(dest), Item::Folder(src)) => {
                     dest.name = src.name.clone();
-                    if !keep_usage {
+                    if !external {
                         dest.expanded = src.expanded;
                     }
                 }
-                (Item::Request(dest), Item::Request(src)) if keep_usage => {
+                (Item::Request(dest), Item::Request(src)) if external => {
                     dest.name.clone_from(&src.name);
                     dest.template.clone_from(&src.template);
                 }
@@ -209,19 +209,25 @@ fn apply_imported_fields(local: &mut [Item], imported: &[Item], keep_usage: bool
             }
         }
         if let Item::Folder(src) = incoming {
-            apply_imported_fields(local, &src.items, keep_usage);
+            apply_imported_fields(local, &src.items, external);
         }
     }
 }
 
-fn append_missing(local: &mut Vec<Item>, imported: &[Item], parent: Option<ItemId>) {
+fn place_imported(local: &mut Vec<Item>, imported: &[Item], parent: Option<ItemId>, external: bool) {
     for incoming in imported {
-        if find_item(local, incoming.id()).is_none() {
-            add_item(local, parent, shell(incoming)).expect("import parent is a folder");
+        match locate(local, incoming.id(), None) {
+            None => add_item(local, parent, shell(incoming)).expect("import parent is a folder"),
+            Some((previous, _)) if external && previous != parent => {
+                // Source IDs are unique. Walking parents first places the destination
+                // outside this subtree even when two nested folders swap positions.
+                move_item(local, incoming.id(), parent, usize::MAX).expect("validated import parent");
+            }
+            Some(_) => {}
         }
         if let Item::Folder(src) = incoming {
             if matches!(find_item(local, src.id), Some(Item::Folder(_))) {
-                append_missing(local, &src.items, Some(src.id));
+                place_imported(local, &src.items, Some(src.id), external);
             }
         }
     }

@@ -51,6 +51,7 @@ pub(crate) fn parse_item_id(s: &str) -> Result<ItemId, CoreError> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedAuthConfigIpc {
     None,
+    Off,
     Basic {
         username: String,
         password: String,
@@ -83,6 +84,7 @@ impl SavedAuthConfigIpc {
     pub fn from_core(c: SavedAuthConfig) -> Self {
         match c {
             SavedAuthConfig::None => Self::None,
+            SavedAuthConfig::Off => Self::Off,
             SavedAuthConfig::Basic(b) => Self::Basic {
                 username: b.username,
                 password: b.password,
@@ -109,6 +111,7 @@ impl SavedAuthConfigIpc {
     pub fn into_core(self) -> SavedAuthConfig {
         match self {
             Self::None => SavedAuthConfig::None,
+            Self::Off => SavedAuthConfig::Off,
             Self::Basic { username, password, environments } => {
                 SavedAuthConfig::Basic(BasicAuthConfig { username, password, environments })
             }

@@ -138,9 +138,10 @@ impl AppState {
     }
 
     pub fn load(data_dir: &Path) -> Result<Self, CoreError> {
+        // Catalog recovery may also complete a mixed import's environment file.
+        let collection_store = FileCollectionStore::load(data_dir.join("collections"))?;
         let environment_file = data_dir.join("environments.json");
         let env_store = FileEnvironmentStore::load(environment_file)?;
-        let collection_store = FileCollectionStore::load(data_dir.join("collections"))?;
         // Bind legacy execution approvals before any UI or agent can change a template.
         if let Ok(mut config) = handshaker_core::mcp::load_mcp_config(data_dir) {
             if config.approvals.is_none() && !config.allowed_request_ids.is_empty() {
@@ -212,7 +213,7 @@ mod tests {
         let state = AppState::load(dir.path()).unwrap();
         state
             .env_store
-            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None })
+            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None, postman_source: None })
             .unwrap();
         state.env_active_set_impl(Some("prod".into())).await.unwrap();
 
@@ -273,7 +274,7 @@ mod tests {
         let state = AppState::load(dir.path()).unwrap();
         state
             .env_store
-            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None })
+            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None, postman_source: None })
             .unwrap();
         state.history_store.append(record).unwrap();
         state.history_store.clear().unwrap();
@@ -283,7 +284,7 @@ mod tests {
         assert!(state2.history_store.list().rows.is_empty());
         assert_eq!(
             state2.env_store.list(),
-            vec![Environment { name: "prod".into(), variables: Default::default(), color: None }]
+            vec![Environment { name: "prod".into(), variables: Default::default(), color: None, postman_source: None }]
         );
         assert!(dir.path().join("contracts").is_dir());
         assert!(!dir.path().join("history").exists());
@@ -296,7 +297,7 @@ mod tests {
         let state = AppState::load(dir.path()).unwrap();
         state
             .env_store
-            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None })
+            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: None, postman_source: None })
             .unwrap();
         state.env_active_set_impl(Some("prod".into())).await.unwrap();
         // Env vanishes out-of-band (bypassing the active-delete guard).

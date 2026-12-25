@@ -19,6 +19,38 @@ fn url_shorthand_is_get_and_keeps_raw_query() {
 }
 
 #[test]
+fn structured_query_is_encoded_once_at_send_time() {
+    let input = json!({"method":"GET", "url":{
+        "raw":"https://example.test/?q=a%2Fb&x%26y=%252F&q=one+two",
+        "query":[{"key":"q","value":"a%2Fb"},{"key":"x%26y","value":"%252F"},
+            {"key":"q","value":"one+two"},{"key":"unused","value":"%C3%A9%20{{var}}","disabled":true}]
+    }, "header":[{"key":"X-Trace","value":"a%2Fb"}]});
+    let t = request(&input, None).unwrap();
+    assert_eq!(t.headers[0].value, "a%2Fb");
+    assert_eq!(t.query[3], row("unused", "\u{e9} {{var}}", false));
+    let enabled: Vec<_> = t
+        .query
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| (r.key, r.value))
+        .collect();
+    let sent = HttpUrl::parse(&t.url_template)
+        .unwrap()
+        .with_query(&enabled);
+    assert_eq!(
+        sent.as_url().query(),
+        Some("q=a%2Fb&x%26y=%252F&q=one%2Btwo")
+    );
+}
+
+#[test]
+fn escaped_literal_braces_never_become_an_active_variable() {
+    let input = json!({"method":"GET","url":{"raw":"https://example.test",
+        "query":[{"key":"q","value":"%7B%7Bsecret%7D%7D"}]}});
+    assert_eq!(request(&input, None), Err(Skip::Invalid));
+}
+
+#[test]
 fn structured_rows_win_over_the_raw_query_and_keep_flags_and_duplicates() {
     let input = json!({
         "method": "POST",

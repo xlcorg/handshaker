@@ -38,6 +38,9 @@ impl FileEnvironmentStore {
 
     /// Serialize the given list to disk in its (user-meaningful) order.
     fn persist(&self, list: &[Environment]) -> Result<(), CoreError> {
+        if let Some(profile) = self.path.parent() {
+            crate::catalog::storage::require_ready(&profile.join("collections"))?;
+        }
         atomic_write_json(&self.path, &Envelope::new(list))
     }
 }
@@ -61,7 +64,7 @@ impl EnvironmentStore for FileEnvironmentStore {
         let mut guard = self.inner.write().expect("env store lock poisoned");
         let mut next = guard.clone();
         match next.iter_mut().find(|e| e.name == env.name) {
-            Some(slot) => *slot = env,
+            Some(slot) => *slot = Environment { postman_source: slot.postman_source, ..env },
             None => next.push(env),
         }
         self.persist(&next)?;
@@ -73,11 +76,13 @@ impl EnvironmentStore for FileEnvironmentStore {
         if imported.is_empty() {
             return Ok((0, 0));
         }
-        let mut guard = self.inner.write().expect("env store lock poisoned");
-        let (next, added, updated) = super::merged_import(&guard, imported)?;
-        self.persist(&next)?;
-        *guard = next;
-        Ok((added, updated))
+        let pending = self.prepare_import(imported)?;
+        self.persist(&pending.next)?;
+        Ok(pending.publish())
+    }
+
+    fn prepare_import(&self, imported: Vec<Environment>) -> Result<super::PendingImport<'_>, CoreError> {
+        super::PendingImport::new(self.inner.write().expect("env store lock poisoned"), imported)
     }
 
     fn delete(&self, name: &str) -> Result<(), CoreError> {
@@ -110,6 +115,7 @@ mod tests {
             name: name.to_string(),
             variables: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             color: None,
+            postman_source: None,
         }
     }
 
@@ -168,7 +174,7 @@ mod tests {
         let path = dir.path().join("environments.json");
         let store = FileEnvironmentStore::load(path.clone()).unwrap();
         store
-            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: Some("red".into()) })
+            .upsert(Environment { name: "prod".into(), variables: Default::default(), color: Some("red".into()), postman_source: None })
             .unwrap();
         drop(store);
         let store2 = FileEnvironmentStore::load(path).unwrap();

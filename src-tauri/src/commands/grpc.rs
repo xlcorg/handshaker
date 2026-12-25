@@ -537,6 +537,7 @@ mod tests {
             name: "dev".into(),
             variables: portless_host_vars(),
             color: None,
+            postman_source: None,
         };
         state.env_store.upsert(env).unwrap();
 
@@ -1036,7 +1037,7 @@ mod tests {
         variables.insert("who".to_string(), who.to_string());
         state
             .env_store
-            .upsert(handshaker_core::env::Environment { name: "dev".into(), variables, color: None })
+            .upsert(handshaker_core::env::Environment { name: "dev".into(), variables, color: None, postman_source: None })
             .unwrap();
     }
 

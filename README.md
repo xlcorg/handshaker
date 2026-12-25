@@ -23,7 +23,11 @@ Handshaker preserves variable templates, query parameters, headers, raw and URL-
 
 Requests without a URL need one before sending. Multipart text fields become URL-encoded form fields, with disabled placeholders for files. NTLM credentials are omitted. Review these changes in the HTTP editor to enable sending. The preview lists skipped requests and variables by reason.
 
-Reimporting the same export updates matching requests and variables and keeps local additions. Environments match by name. Collections use the Postman ID when present, otherwise the source path and name. A local collection with its own authorization or disabled TLS verification blocks a Postman update so new destinations cannot inherit those settings.
+Handshaker saves collections and environments together. Reimporting updates matching requests and variables while keeping local additions. Collections and environments use their Postman IDs when available. Without an ID, keep the same source path and collection name. Environments with the same name get distinct names that stay linked to their sources, even when you select just one of them later.
+
+A request with a Postman ID can move between folders in the same collection and keep its local usage history. Requests without IDs match by folder, name and occurrence. A local collection with its own authorization or disabled TLS verification blocks a Postman update so new destinations cannot inherit those settings.
+
+For custom API key headers and query parameters, Handshaker may create a collection variable named `postman_api_key_...` to keep credential values and their dependencies out of MCP catalog responses.
 
 ## Prerequisites
 

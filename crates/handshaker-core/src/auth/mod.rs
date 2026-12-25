@@ -31,7 +31,7 @@ pub fn pick_auth_config<'a>(
     active_env: Option<&str>,
 ) -> Option<&'a SavedAuthConfig> {
     match request_auth {
-        RequestAuth::Override(SavedAuthConfig::None) => None,
+        RequestAuth::Override(SavedAuthConfig::None | SavedAuthConfig::Off) => None,
         RequestAuth::Override(cfg) if scheme_active(cfg, active_env) => Some(cfg),
         RequestAuth::Override(_) | RequestAuth::Inherit => {
             active_collection(collection_auth, active_env)
@@ -41,7 +41,7 @@ pub fn pick_auth_config<'a>(
 
 fn scheme_active(cfg: &SavedAuthConfig, active_env: Option<&str>) -> bool {
     let envs = match cfg {
-        SavedAuthConfig::None => return false,
+        SavedAuthConfig::None | SavedAuthConfig::Off => return false,
         SavedAuthConfig::Basic(c) => &c.environments,
         SavedAuthConfig::EnvVar(c) => &c.environments,
         SavedAuthConfig::OAuth2ClientCredentials(c) => &c.environments,
@@ -131,6 +131,8 @@ pub struct OAuth2ClientCredentialsConfig {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedAuthConfig {
     None,
+    /// gRPC historically stores "none" for inheritance. "off" explicitly opts out.
+    Off,
     Basic(BasicAuthConfig),
     EnvVar(EnvVarAuthConfig),
     #[serde(rename = "oauth2_client_credentials")]
@@ -148,6 +150,7 @@ impl RequestAuth {
     pub fn from_grpc(auth: &SavedAuthConfig) -> Self {
         match auth {
             SavedAuthConfig::None => RequestAuth::Inherit,
+            SavedAuthConfig::Off => RequestAuth::Override(SavedAuthConfig::None),
             other => RequestAuth::Override(other.clone()),
         }
     }
@@ -219,11 +222,14 @@ mod tests {
         assert!(basic.environments.is_empty());
         let request: RequestAuth = serde_json::from_str(json).unwrap();
         assert_eq!(request, RequestAuth::Override(saved.clone()));
-        assert_eq!(serde_json::to_value(request).unwrap(), serde_json::to_value(saved).unwrap());
+        assert_eq!(serde_json::to_value(request).unwrap(), serde_json::to_value(&saved).unwrap());
         basic.environments.push("dev".into());
         let scoped = SavedAuthConfig::Basic(basic);
         assert_eq!(pick_auth_config(&RequestAuth::Inherit, Some(&scoped), Some("dev")), Some(&scoped));
         assert!(pick_auth_config(&RequestAuth::Inherit, Some(&scoped), Some("prod")).is_none());
+        let grpc = RequestAuth::from_grpc(&scoped);
+        assert_eq!(pick_auth_config(&grpc, Some(&saved), Some("dev")), Some(&scoped));
+        assert_eq!(pick_auth_config(&grpc, Some(&saved), Some("prod")), Some(&saved));
     }
 
     #[test]

@@ -176,6 +176,7 @@ mod tests {
                     "https://api.test".to_string(),
                 )]),
                 color: None,
+                postman_source: None,
             })
             .unwrap();
         let ctx = SendCtxIpc {

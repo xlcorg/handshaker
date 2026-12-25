@@ -1,9 +1,8 @@
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { ipc } from "@/ipc/client";
+import { ipc, type ImportResultIpc, type ImportSummaryIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 import { bumpEnvRevision } from "@/features/envs/envRevision";
-import type { ImportSummaryIpc, ImportResultIpc } from "@/ipc/bindings";
 
 const copy = messages.catalog.transfer;
 

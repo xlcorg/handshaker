@@ -27,6 +27,7 @@ pub enum PostmanKindIpc {
 pub struct PostmanImportIpc {
     pub kind: PostmanKindIpc,
     pub existing: bool,
+    pub skipped_everything: bool,
     pub name: String,
     pub requests: u32,
     pub grpc_requests: u32,
@@ -44,6 +45,7 @@ impl PostmanImportIpc {
     pub fn new(entry: PostmanImport, existing: bool) -> Self {
         Self {
             existing,
+            skipped_everything: entry.skipped_everything(),
             kind: match entry.kind {
                 PostmanKind::Collection => PostmanKindIpc::Collection,
                 PostmanKind::Environment => PostmanKindIpc::Environment,
@@ -71,4 +73,20 @@ pub struct ImportResultIpc {
     pub collections_updated: u32,
     pub environments_added: u32,
     pub environments_updated: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_distinguishes_empty_sources_from_completely_skipped_ones() {
+        let empty = PostmanImport::default();
+        let skipped = PostmanImport {
+            skipped_method: 1,
+            ..Default::default()
+        };
+        assert!(!PostmanImportIpc::new(empty, false).skipped_everything);
+        assert!(PostmanImportIpc::new(skipped, false).skipped_everything);
+    }
 }

@@ -29,6 +29,27 @@ pub struct GrpcTarget {
 }
 
 impl GrpcTarget {
+    /// Apply a scheme's default only after substitution. A variable may already
+    /// include a port, and a colon inside a bracketed IPv6 host isn't a port.
+    pub(crate) fn with_default_port(
+        address: &str,
+        tls: bool,
+        skip_verify: bool,
+    ) -> Result<Self, CoreError> {
+        let authority = address
+            .parse::<http::uri::Authority>()
+            .ok()
+            .filter(|_| !address.contains('@'))
+            .ok_or_else(|| CoreError::InvalidTarget("expected a host or host:port".into()))?;
+        let address = if authority.host() == address {
+            let port = if tls { 443 } else { 80 };
+            format!("{address}:{port}")
+        } else {
+            address.to_owned()
+        };
+        Self::new(address, tls, skip_verify)
+    }
+
     /// Construct + validate.
     ///
     /// Rules:

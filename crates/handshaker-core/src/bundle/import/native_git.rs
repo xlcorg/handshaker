@@ -88,7 +88,7 @@ pub(super) fn assemble(
             if doc["name"].is_null() {
                 doc["name"] = title.into();
             }
-            result.push((path, doc));
+            result.push((selected.join(path), doc));
             continue;
         }
 
