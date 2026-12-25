@@ -15,6 +15,7 @@ use zip::ZipArchive;
 use super::{postman, validate, Bundle, PostmanImport};
 use crate::{env::Environment, persist::parse_envelope, CoreError};
 
+mod native_auth;
 mod native_git;
 
 #[cfg(test)]
@@ -288,12 +289,16 @@ pub fn read_import_for_profile(
             "No Postman collections, environments or globals were found.",
         ));
     }
-    distinguish_environments(&mut bundle.environments, existing)?;
-    let active = postman
-        .iter_mut()
-        .filter(|e| e.kind != postman::PostmanKind::Collection && !e.skipped_everything());
-    for (entry, env) in active.zip(&bundle.environments) {
-        entry.name.clone_from(&env.name);
+    if native {
+        native_auth::restore_environments(&mut bundle, existing)?;
+    } else {
+        distinguish_environments(&mut bundle.environments, existing)?;
+        let active = postman
+            .iter_mut()
+            .filter(|e| e.kind != postman::PostmanKind::Collection && !e.skipped_everything());
+        for (entry, env) in active.zip(&bundle.environments) {
+            entry.name.clone_from(&env.name);
+        }
     }
     // A concurrent rename or import may have changed the destinations since preview.
     for env in &bundle.environments {

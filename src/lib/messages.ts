@@ -254,7 +254,8 @@ export const messages = {
       exportFilter: "Handshaker export",
       importFilter: "Handshaker or Postman exports",
       importChanged: "The import changed. Select the files again to review the changes.",
-      environmentConflict: "Two environments would use the same name. Rename one and retry the import.",
+      environmentConflict:
+        "Handshaker cannot match environments safely. Check for duplicate names and conflicting authorization settings, then try again.",
       failed: "Operation failed",
       preparing: "Preparing import…",
       importing: "Importing collections and environments…",

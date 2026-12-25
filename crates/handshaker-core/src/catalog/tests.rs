@@ -176,6 +176,11 @@ fn add_request_denials_identify_the_operation_without_disclosing_inputs() {
             "/operations/1/request/body/text",
         ),
         (
+            json!({"url_template":"https://example.test/{{{{pick}}}}"}),
+            "protected_reference",
+            "/operations/1/request/url_template",
+        ),
+        (
             json!({"url_template":"https://example.test/?q=synthetic-private"}),
             "protected_url",
             "/operations/1/request/url_template",
@@ -461,6 +466,39 @@ fn ordinary_variables_are_editable_and_credential_dependencies_stay_private() {
         .unwrap();
     assert_eq!(result["matches"].as_array().unwrap().len(), 1);
     assert_eq!(result["matches"][0]["breadcrumb"], json!(["Visible"]));
+}
+
+#[test]
+fn computed_credential_names_lock_existing_and_future_variables_only_in_their_collection() {
+    let lab = Lab::new();
+    let root = lab.authenticated();
+    let mut c = lab.store.list().remove(0);
+    c.variables.insert("binding".into(), "{{{{pick}}}}".into());
+    c.variables.insert("pick".into(), "target".into());
+    c.variables
+        .insert("target".into(), "synthetic-private".into());
+    lab.store.upsert(c).unwrap();
+    let details = lab.get(&root);
+    assert_eq!(details["variables"], json!({}));
+    for key in ["target", "future"] {
+        let err = lab
+            .edit(
+                &details,
+                json!([{"op":"set_variable","key":key,"value":"new"}]),
+            )
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("protected_variable"));
+    }
+
+    let plain = lab.create("Ordinary", 0);
+    let mut c = lab
+        .store
+        .get(CollectionId(id(&plain["collection_id"]).unwrap()))
+        .unwrap();
+    c.variables.insert("target".into(), "public".into());
+    c.variables.insert("other".into(), "{{{{pick}}}}".into());
+    lab.store.upsert(c).unwrap();
+    assert_eq!(lab.get(&plain)["variables"]["target"], "public");
 }
 
 #[test]

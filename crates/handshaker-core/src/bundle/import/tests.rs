@@ -596,3 +596,47 @@ fn unsupported_or_ambiguous_documents_and_future_native_versions_are_rejected() 
     drop(zip.finish().unwrap());
     assert!(load(&path).is_err());
 }
+
+#[test]
+fn computed_api_key_dependencies_stay_out_of_catalog_responses() {
+    use crate::vars::{resolve_string, VariableSet};
+    for (header, binding) in [
+        ("X-Key", "{{{{pick}}}}"),
+        ("X-Api-Key", "{{opening}}{{pick}}}}"),
+        ("X-Key", "{{left}}{{left}}leaf}}"),
+    ] {
+        let mut doc = collection();
+        doc["auth"] = json!({"type":"apikey","apikey":{"key":header,"value":"{{binding}}"}});
+        doc["variable"] = json!([{"key":"leaf","value":"synthetic-private"}]);
+        doc["item"] = json!([{"name":"View","request":"https://example.test"}]);
+        let env = json!({"_postman_variable_scope":"environment","name":"Dev","values":[
+            {"key":"binding","value":binding},{"key":"pick","value":"leaf"},
+            {"key":"opening","value":"{{"},{"key":"left","value":"{"}
+        ]});
+        let mut bundle = Bundle::new(vec![], vec![]);
+        postman::convert(&doc, "test", &mut bundle).unwrap();
+        postman::convert(&env, "dev", &mut bundle).unwrap();
+        let c = bundle.collections.pop().unwrap();
+        let Item::Request(req) = &c.items[0] else {
+            panic!()
+        };
+        let RequestTemplate::Http(http) = &req.template else {
+            panic!()
+        };
+        let vars = VariableSet {
+            env: &bundle.environments[0]
+                .variables
+                .clone()
+                .into_iter()
+                .collect(),
+            collection: &c.variables.clone().into_iter().collect(),
+        };
+        assert_eq!(
+            resolve_string(&http.headers[0].value, &vars).unwrap(),
+            "synthetic-private"
+        );
+        let details = catalog_details(c, &bundle.environments);
+        assert!(details["variables"]["leaf"].is_null());
+        assert!(!details.to_string().contains("synthetic-private"));
+    }
+}

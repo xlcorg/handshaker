@@ -68,6 +68,15 @@ describe("pickAndInspectImport", () => {
     expect(toast.error).toHaveBeenCalledWith("Invalid data");
   });
 
+  it("reports an ambiguous environment match before applying the backup", async () => {
+    vi.mocked(open).mockResolvedValue("/tmp/in.json");
+    vi.mocked(ipc.bundleImportInspect).mockRejectedValueOnce({ type: "EnvironmentImportConflict" });
+    expect(await pickAndInspectImport()).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith(messages.catalog.transfer.environmentConflict);
+    expect(ipc.bundleImportApply).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("returns null when cancelled", async () => {
     (open as ReturnType<typeof vi.fn>).mockResolvedValue(null);
     expect(await pickAndInspectImport()).toBeNull();

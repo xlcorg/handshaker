@@ -176,7 +176,7 @@ fn create(cfg: &CatalogPolicy<'_>, value: &Value, p: &mut Plan) -> Result<Collec
     if let Some(vars) = value["variables"].as_object() {
         for (k, v) in vars {
             let val = v.as_str().unwrap_or_default();
-            policy::validate_var(k, val, &BTreeSet::new()).map_err(|e| under("/variables", e))?;
+            policy::validate_var(k, val, &Default::default()).map_err(|e| under("/variables", e))?;
             c.variables.insert(k.clone(), val.into());
         }
     }

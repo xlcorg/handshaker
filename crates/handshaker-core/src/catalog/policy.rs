@@ -13,18 +13,18 @@ use std::sync::LazyLock;
 pub(super) struct CatalogPolicy<'a> {
     pub extra_redacted_headers: &'a [String],
     pub allow_deletion: bool,
-    env_inputs: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    env_inputs: BTreeMap<&'a str, VariableRefs>,
 }
 
 impl<'a> CatalogPolicy<'a> {
     pub fn new(config: &'a McpConfig, environments: &'a [crate::env::Environment]) -> Self {
         // Any environment can override a binding in the desktop app. Protect
         // dependencies in all of them, including those outside the agent allowlist.
-        let mut env_inputs = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut env_inputs = BTreeMap::<_, VariableRefs>::new();
         for env in environments {
             for (key, value) in &env.variables {
-                for input in credential_refs(value) {
-                    env_inputs.entry(key.as_str()).or_default().insert(input);
+                if value.contains('{') {
+                    env_inputs.entry(key.as_str()).or_default().add_text(value);
                 }
             }
         }
@@ -34,10 +34,6 @@ impl<'a> CatalogPolicy<'a> {
             env_inputs,
         }
     }
-}
-
-fn protected_name(keys: &BTreeSet<String>, key: &str) -> bool {
-    keys.contains(key) || sensitive(key)
 }
 
 pub(super) enum Denial {
@@ -159,29 +155,63 @@ fn credential_refs(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-// Scan the actual template strings. Serializing the whole object first would
-// add JSON escapes to names containing quotes, backslashes or line breaks.
-fn template_input_names(value: &Value) -> BTreeSet<&str> {
-    fn collect<'a>(value: &'a Value, names: &mut BTreeSet<&'a str>) {
+// A later substitution can form a new {{name}} from an unmatched opening
+// delimiter, even from two single braces in adjacent values. The catalog
+// never expands credentials. If a protected path can construct a name,
+// no variable can be ruled out as a dependency (including future edits).
+fn can_build_reference(text: &str) -> bool {
+    text.contains('{')
+        && crate::vars::VAR_RE
+            .split(text)
+            .any(|literal| literal.contains("{{") || literal.ends_with('{'))
+}
+
+#[derive(Default)]
+pub(super) struct VariableRefs {
+    names: BTreeSet<String>,
+    computed: bool,
+}
+
+impl VariableRefs {
+    fn add_text(&mut self, text: &str) {
+        self.computed |= can_build_reference(text);
+        self.names.extend(credential_refs(text).map(str::to_owned));
+    }
+
+    // Scan actual templates. Serializing first would escape literal names.
+    fn add_template(&mut self, value: &Value) {
         match value {
-            Value::String(s) => names.extend(credential_refs(s)),
+            Value::String(s) => self.add_text(s),
             Value::Array(values) => {
                 for v in values {
-                    collect(v, names);
+                    self.add_template(v);
                 }
             }
             Value::Object(map) => {
                 for (key, v) in map {
-                    names.extend(credential_refs(key));
-                    collect(v, names);
+                    self.add_text(key);
+                    self.add_template(v);
                 }
             }
             _ => {}
         }
     }
-    let mut names = BTreeSet::new();
-    collect(value, &mut names);
-    names
+
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.computed || self.names.contains(key) || sensitive(key)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.computed && self.names.is_empty()
+    }
+
+    fn protects_template(&self, inputs: &Self) -> bool {
+        inputs.computed || inputs.names.iter().any(|key| self.contains(key))
+    }
+
+    fn protects_text(&self, text: &str) -> bool {
+        can_build_reference(text) || credential_refs(text).any(|key| self.contains(key))
+    }
 }
 
 fn unsafe_text(s: &str) -> bool {
@@ -227,7 +257,7 @@ pub fn check_new_request(node: &Value, c: &Collection, cfg: &CatalogPolicy<'_>) 
     check_fields(node, cfg.extra_redacted_headers, protected.as_ref())
 }
 
-fn check_fields(v: &Value, extra: &[String], protected: Option<&BTreeSet<String>>) -> Result<()> {
+fn check_fields(v: &Value, extra: &[String], protected: Option<&VariableRefs>) -> Result<()> {
     match v {
         Value::Array(values) => {
             for (index, val) in values.iter().enumerate() {
@@ -266,10 +296,7 @@ fn check_fields(v: &Value, extra: &[String], protected: Option<&BTreeSet<String>
             }
         }
         Value::String(s) if unsafe_text(s) => return Err(Denial::ProtectedText.at("")),
-        Value::String(s)
-            if protected
-                .is_some_and(|keys| credential_refs(s).any(|key| protected_name(keys, key))) =>
-        {
+        Value::String(s) if protected.is_some_and(|keys| keys.protects_text(s)) => {
             return Err(Denial::ProtectedReference.at(""))
         }
         _ => {}
@@ -298,35 +325,37 @@ enum VarUse {
     ExistingData,
 }
 
-pub fn protected_vars(c: &Collection, config: &CatalogPolicy<'_>) -> BTreeSet<String> {
+pub fn protected_vars(c: &Collection, config: &CatalogPolicy<'_>) -> VariableRefs {
     restricted_vars(c, config, VarUse::ExistingData)
 }
 
 /// A new template can reuse an ordinary placeholder like {{base_url}}. Once an
 /// authenticated request depends on it, its value stays hidden and locked.
 /// Credential dependencies and redacted fields remain private in both cases.
-fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let mut protect =
-        |v: &Value| keys.extend(template_input_names(v).into_iter().map(str::to_owned));
-    protect(&json!(c.auth));
+fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) -> VariableRefs {
+    let mut protected = VariableRefs::default();
+    protected.add_template(&json!(c.auth));
     walk(&c.items, &mut |it| {
         if let Item::Request(req) = it {
             let v = json!(req.template);
-            protect(&v["auth"]);
+            protected.add_template(&v["auth"]);
             for key in ["headers", "metadata", "query", "body", "body_template"] {
                 if check_inputs(&v[key], config.extra_redacted_headers).is_err() {
-                    protect(&v[key]);
+                    protected.add_template(&v[key]);
                 }
             }
             if has_auth(&req.template)
                 || usage == VarUse::ExistingData && c.auth != SavedAuthConfig::None
                 || !visible(req, config.extra_redacted_headers)
             {
-                protect(&v);
+                protected.add_template(&v);
             }
         }
     });
+    if protected.computed {
+        return protected;
+    }
+    let keys = &mut protected.names;
     for (k, v) in &c.variables {
         if sensitive(k)
             || credential_refs(v).any(sensitive)
@@ -346,17 +375,16 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
     );
     let mut pending = keys.iter().cloned().collect::<Vec<_>>();
     while let Some(k) = pending.pop() {
-        let local = c
-            .variables
-            .get(&k)
+        let local = c.variables.get(&k);
+        let overrides = config.env_inputs.get(k.as_str());
+        if local.is_some_and(|v| can_build_reference(v)) || overrides.is_some_and(|v| v.computed) {
+            protected.computed = true;
+            return protected;
+        }
+        let local = local.into_iter().flat_map(|v| credential_refs(v));
+        let overrides = overrides
             .into_iter()
-            .flat_map(|value| credential_refs(value));
-        let overrides = config
-            .env_inputs
-            .get(k.as_str())
-            .into_iter()
-            .flatten()
-            .copied();
+            .flat_map(|v| v.names.iter().map(String::as_str));
         for key in local.chain(overrides) {
             if keys.insert(key.to_owned()) {
                 pending.push(key.to_owned())
@@ -365,16 +393,22 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
     }
     // A placeholder that expands to a private dependency is private too.
     // Follow only the reverse edges here so unrelated inputs stay reusable.
-    if usage == VarUse::NewRequest && !keys.is_empty() {
+    if usage == VarUse::NewRequest {
         let mut aliases = BTreeMap::<_, Vec<_>>::new();
         for (name, value) in &c.variables {
+            if can_build_reference(value) {
+                keys.insert(name.clone());
+            }
             for input in credential_refs(value) {
                 aliases.entry(input).or_default().push(name.as_str());
             }
         }
         for (&name, inputs) in &config.env_inputs {
-            for &input in inputs {
-                aliases.entry(input).or_default().push(name);
+            if inputs.computed {
+                keys.insert(name.to_owned());
+            }
+            for input in &inputs.names {
+                aliases.entry(input.as_str()).or_default().push(name);
             }
         }
         let mut pending = keys.iter().cloned().collect::<Vec<_>>();
@@ -386,24 +420,19 @@ fn restricted_vars(c: &Collection, config: &CatalogPolicy<'_>, usage: VarUse) ->
             }
         }
     }
-    keys
+    protected
 }
 pub fn check_refs(input: &Value, c: &Collection, cfg: &CatalogPolicy<'_>) -> Result<()> {
-    let inputs = template_input_names(input);
-    if !inputs.is_empty() {
-        let protected = protected_vars(c, cfg);
-        if inputs
-            .into_iter()
-            .any(|key| protected_name(&protected, key))
-        {
-            return Err(Denial::ProtectedReference.at(""));
-        }
+    let mut inputs = VariableRefs::default();
+    inputs.add_template(input);
+    if !inputs.is_empty() && protected_vars(c, cfg).protects_template(&inputs) {
+        return Err(Denial::ProtectedReference.at(""));
     }
     Ok(())
 }
-pub fn validate_var(key: &str, value: &str, protected: &BTreeSet<String>) -> Result<()> {
-    if protected_name(protected, key)
-        || credential_refs(value).any(|s| protected_name(protected, s))
+pub fn validate_var(key: &str, value: &str, protected: &VariableRefs) -> Result<()> {
+    if protected.contains(key)
+        || protected.protects_text(value)
         || unsafe_text(value)
         || value.contains("://") && protected_url(value)
     {
@@ -454,10 +483,9 @@ pub fn can_copy(item: &Item, c: &Collection, cfg: &CatalogPolicy<'_>) -> bool {
     let mut ok = true;
     walk(std::slice::from_ref(item), &mut |i| {
         if let Item::Request(r) = i {
-            ok &= visible(r, cfg.extra_redacted_headers)
-                && !template_input_names(&json!(r.template))
-                    .into_iter()
-                    .any(|s| protected_name(&protected, s));
+            let mut inputs = VariableRefs::default();
+            inputs.add_template(&json!(r.template));
+            ok &= visible(r, cfg.extra_redacted_headers) && !protected.protects_template(&inputs);
         }
     });
     ok
