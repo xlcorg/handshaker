@@ -5,6 +5,7 @@ vi.mock("@/ipc/client", () => ({
     envList: vi.fn(),
     envActiveGet: vi.fn(),
     envUpsert: vi.fn(),
+    envRename: vi.fn(),
     envActiveSet: vi.fn(),
     envDelete: vi.fn(),
     envReorder: vi.fn(),
@@ -50,6 +51,8 @@ function ops(steps: readonly SyncStep[]): string[] {
     switch (step.op) {
       case "upsert":
         return `upsert ${step.goal.name}`;
+      case "rename":
+        return `rename ${step.previous} to ${step.goal.name}`;
       case "reorder":
         return `reorder ${step.names.join(",")}`;
       case "deactivate":
@@ -66,6 +69,13 @@ function apply(store: StoreObservation, step: SyncStep): StoreObservation {
       return store.names.includes(step.goal.name)
         ? store
         : { ...store, names: [...store.names, step.goal.name] };
+    case "rename":
+      return {
+        names: store.names.map((name) =>
+          name === step.previous ? step.goal.name : name,
+        ),
+        active: store.active === step.previous ? step.goal.name : store.active,
+      };
     case "activate":
       if (!store.names.includes(step.name))
         throw new Error(`no environment ${step.name}`);
@@ -94,17 +104,12 @@ describe("planSync", () => {
     expect(ops(plan.steps)).toEqual(["upsert b"]);
   });
 
-  it("renames the active environment by activating the new name before deleting the old one", () => {
+  it("renames the active environment in place, preserving its position", () => {
     const plan = planSync(goal("b2"), stored("b", 1), {
       names: ["a", "b", "c"],
       active: "b",
     });
-    expect(ops(plan.steps)).toEqual([
-      "upsert b2",
-      "activate b2",
-      "delete b",
-      "reorder a,b2,c",
-    ]);
+    expect(ops(plan.steps)).toEqual(["rename b to b2"]);
     expect(plan.activated).toBe("b2");
     expect(plan.index).toBe(1);
   });
@@ -124,13 +129,33 @@ describe("planSync", () => {
       names: ["a", "b", "c", "b2"],
       active: "a",
     });
-    expect(ops(plan.steps)).toEqual([
-      "upsert b3",
-      "delete b",
-      "delete b2",
-      "reorder a,b3,c",
-    ]);
+    expect(ops(plan.steps)).toEqual(["rename b to b3", "delete b2"]);
     expect(plan.activated).toBeNull();
+  });
+
+  it("uses the last stored name when another rename follows a failed cleanup", () => {
+    const plan = planSync(goal("b3"), stored("b", 1, ["b2"]), {
+      names: ["a", "b2", "c"],
+      active: "a",
+    });
+    expect(ops(plan.steps)).toEqual(["rename b2 to b3"]);
+    expect(plan.activated).toBeNull();
+  });
+
+  it("never claims a conflicting name for cleanup after a refused rename", async () => {
+    resetEnvSyncLane();
+    vi.mocked(ipc.envList).mockResolvedValue([
+      { name: "dev", color: null, variables: {} },
+      { name: "local", color: null, variables: {} },
+    ]);
+    vi.mocked(ipc.envActiveGet).mockResolvedValue("dev");
+    vi.mocked(ipc.envRename).mockRejectedValueOnce({ type: "InvalidTarget" });
+    const fp = stored("dev", 0);
+    const requested = goal("local");
+    const outcome = await syncEnv(requested, fp);
+    expect(outcome.ok).toBe(false);
+    expect(afterSync(fp, requested, outcome)).toEqual(fp);
+    expect(ipc.envDelete).not.toHaveBeenCalled();
   });
 
   it("creates by upserting and activating the new environment", () => {

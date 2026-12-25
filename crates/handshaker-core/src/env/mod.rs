@@ -36,6 +36,8 @@ pub trait EnvironmentStore: Send + Sync {
     fn get(&self, name: &str) -> Option<Environment>;
     /// Existing name ⇒ replace in place (position preserved). New name ⇒ append.
     fn upsert(&self, env: Environment) -> Result<(), CoreError>;
+    /// Replace an existing environment in place, retaining its import identity.
+    fn rename(&self, previous: &str, env: Environment) -> Result<(), CoreError>;
     /// Merge the whole batch by name in one write. Returns (added, updated).
     fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError>;
     /// Keep concurrent writers out until the catalog has committed the same import.
@@ -52,6 +54,18 @@ pub(crate) fn validate_env_name(name: &str) -> Result<(), CoreError> {
     if name.is_empty() {
         return Err(CoreError::InvalidTarget(format!("invalid env name `{name}`")));
     }
+    Ok(())
+}
+
+fn rename_in_place(current: &mut [Environment], previous: &str, mut env: Environment) -> Result<(), CoreError> {
+    validate_env_name(&env.name)?;
+    if env.name != previous && current.iter().any(|e| e.name == env.name) {
+        return Err(CoreError::InvalidTarget(format!("environment already exists: `{}`", env.name)));
+    }
+    let slot = current.iter_mut().find(|e| e.name == previous)
+        .ok_or_else(|| CoreError::InvalidTarget(format!("no such env: `{previous}`")))?;
+    env.postman_source = slot.postman_source;
+    *slot = env;
     Ok(())
 }
 
@@ -78,8 +92,18 @@ fn merged_import(
     current: &[Environment],
     imported: Vec<Environment>,
 ) -> Result<(Vec<Environment>, u32, u32), CoreError> {
+    // A rename between reading the files and acquiring the write lock must
+    // never recreate the old name with the same Postman identity.
+    let mut destinations: std::collections::HashMap<_, _> = current.iter()
+        .filter_map(|env| env.postman_source.map(|id| (id, &env.name)))
+        .collect();
     for env in &imported {
         validate_env_name(&env.name)?;
+        if let Some(id) = env.postman_source {
+            if destinations.insert(id, &env.name).is_some_and(|name| name != &env.name) {
+                return Err(CoreError::InvalidTarget("Environment name changed. Review the import again.".into()));
+            }
+        }
     }
 
     let mut next: IndexMap<_, _> = current.iter().map(|e| (e.name.clone(), e.clone())).collect();

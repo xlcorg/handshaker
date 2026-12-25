@@ -481,19 +481,19 @@ mod tests {
         }
     }
 
-    /// `host` → a portless address: it resolves fine, then fails target validation
+    /// `host` → an address with port zero: it resolves fine, then fails target validation
     /// with `InvalidTarget` — the no-network signal that the store was consulted
     /// (an unread store would leave `{{host}}` unresolved instead).
-    fn portless_host_vars() -> indexmap::IndexMap<String, String> {
+    fn invalid_port_vars() -> indexmap::IndexMap<String, String> {
         let mut variables = indexmap::IndexMap::new();
-        variables.insert("host".to_string(), "portless-address".to_string());
+        variables.insert("host".to_string(), "example.test:0".to_string());
         variables
     }
 
     fn assert_store_var_resolved(err: IpcError) {
         match err {
             IpcError::InvalidTarget { message } => {
-                assert!(message.contains("portless-address"), "{message}")
+                assert!(message.contains("example.test:0"), "{message}")
             }
             other => panic!("expected InvalidTarget (var resolved from store), got {other:?}"),
         }
@@ -509,7 +509,7 @@ mod tests {
             id,
             name: "c".into(),
             items: vec![],
-            variables: portless_host_vars(),
+            variables: invalid_port_vars(),
             auth: handshaker_core::auth::SavedAuthConfig::None,
             default_tls: false,
             skip_tls_verify: false,
@@ -535,7 +535,7 @@ mod tests {
         let state = AppState::default();
         let env = handshaker_core::env::Environment {
             name: "dev".into(),
-            variables: portless_host_vars(),
+            variables: invalid_port_vars(),
             color: None,
             postman_source: None,
         };

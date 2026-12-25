@@ -61,6 +61,11 @@ impl EnvironmentStore for InMemoryEnvironmentStore {
         Ok(())
     }
 
+    fn rename(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        super::rename_in_place(&mut guard, previous, env)
+    }
+
     fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
         if imported.is_empty() {
             return Ok((0, 0));

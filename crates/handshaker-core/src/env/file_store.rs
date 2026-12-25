@@ -72,6 +72,15 @@ impl EnvironmentStore for FileEnvironmentStore {
         Ok(())
     }
 
+    fn rename(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
+        let mut guard = self.inner.write().expect("env store lock poisoned");
+        let mut next = guard.clone();
+        super::rename_in_place(&mut next, previous, env)?;
+        self.persist(&next)?;
+        *guard = next;
+        Ok(())
+    }
+
     fn merge_import(&self, imported: Vec<Environment>) -> Result<(u32, u32), CoreError> {
         if imported.is_empty() {
             return Ok((0, 0));
@@ -117,6 +126,26 @@ mod tests {
             color: None,
             postman_source: None,
         }
+    }
+
+    #[test]
+    fn rename_keeps_the_stored_source_and_position_without_overwriting_other_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let store = FileEnvironmentStore::load(path.clone()).unwrap();
+        let mut dev = env("dev", &[]);
+        dev.postman_source = Some(uuid::Uuid::new_v4());
+        let qa = env("qa", &[]);
+        store.merge_import(vec![dev.clone(), qa.clone()]).unwrap();
+        let mut local = env("local", &[("host", "edited")]);
+        assert!(store.rename("missing", local.clone()).is_err());
+        assert!(store.rename("dev", qa.clone()).is_err());
+        assert!(store.rename("dev", env("", &[])).is_err());
+        assert_eq!(store.list(), [dev.clone(), qa.clone()]);
+
+        store.rename("dev", local.clone()).unwrap();
+        local.postman_source = dev.postman_source;
+        assert_eq!(FileEnvironmentStore::load(path).unwrap().list(), [local, qa]);
     }
 
     #[test]

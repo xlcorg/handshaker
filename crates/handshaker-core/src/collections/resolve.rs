@@ -160,9 +160,10 @@ impl Settled<'_> {
     ) -> Result<GrpcTarget, CoreError> {
         let address = self.text(address);
         let tls = tls_override.unwrap_or(self.default_tls());
-        // A scheme on a templated endpoint supplies a default port, but the
-        // variable may include its own. Bare host:port drafts stay strict.
-        if tls_override.is_some() && template.contains("{{") {
+        // A variable may supply a host or a full authority. Choose the default
+        // port after resolving TLS, including when it comes from the collection.
+        // A literal draft still requires an explicit port.
+        if address != template {
             GrpcTarget::with_default_port(&address, tls, self.skip_verify())
         } else {
             GrpcTarget::new(address, tls, self.skip_verify())
@@ -558,6 +559,24 @@ mod tests {
         assert!(matches!(invalid, CoreError::Auth(_)));
         assert!(!invalid.to_string().contains("bad:name"));
         assert!(!invalid.to_string().contains("hidden"));
+    }
+
+    #[tokio::test]
+    async fn portless_host_variables_follow_collection_tls_but_literals_stay_strict() {
+        let mut coll = base_collection(&[("host", "example.test")]);
+        coll.default_tls = true;
+        let mut req = req_with_auth(SavedAuthConfig::None);
+        req.address_template = "{{host}}".into();
+        let probe = resolve_probe_target(&req.address_template, None, Some(&coll), None).unwrap();
+        let sent = resolve_request(&req, Some(&coll), None, &FakeTokens).await.unwrap();
+        assert_eq!(sent.target, probe);
+        assert_eq!(probe.address, "example.test:443");
+        assert!(probe.tls);
+
+        assert!(matches!(
+            resolve_probe_target("example.test", None, Some(&coll), None),
+            Err(CoreError::InvalidTarget(_))
+        ));
     }
 
     #[tokio::test]

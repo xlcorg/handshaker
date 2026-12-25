@@ -39,6 +39,7 @@ import type {
 } from "./bindings";
 
 export type {
+  EnvironmentIpc,
   ImportResultIpc,
   ImportSummaryIpc,
   MessageSchemaIpc,
@@ -238,6 +239,14 @@ export async function envActiveSet(name: string | null): Promise<void> {
 
 export async function envUpsert(env: EnvironmentIpc): Promise<void> {
   const r = await commands.envUpsert(env);
+  if (r.status === "error") throw r.error;
+}
+
+export async function envRename(
+  previous: string,
+  env: EnvironmentIpc,
+): Promise<void> {
+  const r = await commands.envRename(previous, env);
   if (r.status === "error") throw r.error;
 }
 
@@ -594,6 +603,7 @@ export const ipc = {
   envActiveGet,
   envActiveSet,
   envUpsert,
+  envRename,
   envDelete,
   envReorder,
   varsResolve,

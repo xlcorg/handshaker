@@ -1,5 +1,4 @@
-import type { EnvironmentIpc } from "@/ipc/bindings";
-import { ipc } from "@/ipc/client";
+import { ipc, type EnvironmentIpc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 
 import type { EnvGoal, EnvName } from "./envDraft";
@@ -25,6 +24,11 @@ export interface StoreObservation {
 
 export type SyncStep =
   | { readonly op: "upsert"; readonly goal: EnvGoal }
+  | {
+      readonly op: "rename";
+      readonly previous: EnvName;
+      readonly goal: EnvGoal;
+    }
   | { readonly op: "activate"; readonly name: EnvName }
   | { readonly op: "deactivate" }
   | { readonly op: "delete"; readonly name: EnvName }
@@ -42,7 +46,11 @@ export type SyncOutcome =
       readonly activated: EnvName | null;
       readonly index: number;
     }
-  | { readonly ok: false; readonly error: SaveFailure };
+  | {
+      readonly ok: false;
+      readonly error: SaveFailure;
+      readonly wroteGoal?: boolean;
+    };
 
 export type DeleteOutcome =
   | { readonly ok: true }
@@ -68,19 +76,32 @@ export function planSync(
   if (plain) return plain;
   const ours = footprintNames(fp);
   const target = goal?.name ?? null;
-  const steps: SyncStep[] = goal ? [{ op: "upsert", goal }] : [];
-  let names =
-    target === null || seen.names.includes(target)
-      ? [...seen.names]
-      : [...seen.names, target];
+  const steps: SyncStep[] = [];
+  let names = [...seen.names];
+  let selected = seen.active;
+  if (goal) {
+    // A previous rename may have completed before a later cleanup step failed.
+    const previous =
+      fp.kind === "stored"
+        ? (ours.find((name) => names.includes(name)) ?? fp.name)
+        : null;
+    if (previous !== null && previous !== goal.name) {
+      steps.push({ op: "rename", previous, goal });
+      names = names.map((name) => (name === previous ? goal.name : name));
+      if (selected === previous) selected = goal.name;
+    } else {
+      steps.push({ op: "upsert", goal });
+      if (!names.includes(goal.name)) names.push(goal.name);
+    }
+  }
   const activeIsOurs =
     seen.active !== null &&
     (seen.active === target || ours.some((name) => name === seen.active));
   const activated =
     goal !== null && (fp.kind === "new" || activeIsOurs) ? goal.name : null;
-  if (activated !== null && seen.active !== activated)
+  if (activated !== null && selected !== activated)
     steps.push({ op: "activate", name: activated });
-  const active = activated ?? seen.active;
+  const active = activated ?? selected;
   for (const name of ours) {
     if (name === target || name === active || !names.includes(name)) continue;
     steps.push({ op: "delete", name });
@@ -108,7 +129,8 @@ export function afterSync(
       index: outcome.index,
       strays: [],
     };
-  if (footprintNames(fp).includes(goal.name)) return fp;
+  if (outcome.wroteGoal === false || footprintNames(fp).includes(goal.name))
+    return fp;
   return { ...fp, strays: [...fp.strays, goal.name] };
 }
 
@@ -165,13 +187,18 @@ async function writeEnv(
   goal: EnvGoal | null,
   fp: Footprint,
 ): Promise<SyncOutcome> {
+  let wroteGoal = false;
   try {
     const plan = plainWrite(goal, fp) ?? planSync(goal, fp, await observe());
-    for (const step of plan.steps) await run(step);
+    for (const step of plan.steps) {
+      await run(step);
+      if (step.op === "upsert" || step.op === "rename") wroteGoal = true;
+    }
     return { ok: true, activated: plan.activated, index: plan.index };
   } catch (e) {
     return {
       ok: false,
+      wroteGoal,
       error: toSaveFailure(e, messages.envs.editor.saveFailed),
     };
   }
@@ -186,6 +213,8 @@ function run(step: SyncStep): Promise<void> {
   switch (step.op) {
     case "upsert":
       return ipc.envUpsert(toEnvironmentIpc(step.goal));
+    case "rename":
+      return ipc.envRename(step.previous, toEnvironmentIpc(step.goal));
     case "activate":
       return ipc.envActiveSet(step.name);
     case "deactivate":

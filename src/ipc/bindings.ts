@@ -304,6 +304,20 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
+  async envRename(
+    previous: string,
+    env: EnvironmentIpc,
+  ): Promise<Result<null, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("env_rename", { previous, env }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
   async envDelete(name: string): Promise<Result<null, IpcError>> {
     try {
       return { status: "ok", data: await TAURI_INVOKE("env_delete", { name }) };

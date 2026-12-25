@@ -108,7 +108,8 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn exact_refs(text: &str) -> impl Iterator<Item = &str> {
-    crate::vars::VAR_RE.captures_iter(text)
+    crate::vars::VAR_RE
+        .captures_iter(text)
         .map(|cap| cap.get(1).unwrap().as_str())
 }
 pub fn refs(text: &str) -> impl Iterator<Item = &str> {
@@ -116,6 +117,41 @@ pub fn refs(text: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
         .filter(|s| !s.starts_with('$'))
 }
+
+// Resolution uses literal names, including spaces and '$' prefixes. Keep
+// protecting the normalized spelling too, as in older catalog policies.
+fn credential_refs(text: &str) -> impl Iterator<Item = &str> {
+    exact_refs(text).flat_map(|key| {
+        let trimmed = key.trim();
+        std::iter::once(key).chain((key != trimmed).then_some(trimmed))
+    })
+}
+
+// Scan the actual template strings. Serializing the whole object first would
+// add JSON escapes to names containing quotes, backslashes or line breaks.
+fn template_input_names(value: &Value) -> BTreeSet<&str> {
+    fn collect<'a>(value: &'a Value, names: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::String(s) => names.extend(credential_refs(s)),
+            Value::Array(values) => {
+                for v in values {
+                    collect(v, names);
+                }
+            }
+            Value::Object(map) => {
+                for (key, v) in map {
+                    names.extend(credential_refs(key));
+                    collect(v, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    collect(value, &mut names);
+    names
+}
+
 fn unsafe_text(s: &str) -> bool {
     s.contains("***") || CREDENTIAL.is_match(s) || s.contains("[REDACTED]")
 }
@@ -199,8 +235,9 @@ fn check_fields(v: &Value, extra: &[String], protected: Option<&BTreeSet<String>
         }
         Value::String(s) if unsafe_text(s) => return Err(Denial::ProtectedText.at("")),
         Value::String(s)
-            if protected
-                .is_some_and(|keys| refs(s).any(|key| keys.contains(key) || sensitive(key))) =>
+            if protected.is_some_and(|keys| {
+                credential_refs(s).any(|key| keys.contains(key) || sensitive(key))
+            }) =>
         {
             return Err(Denial::ProtectedReference.at(""))
         }
@@ -239,7 +276,8 @@ pub fn protected_vars(c: &Collection, config: &McpConfig) -> BTreeSet<String> {
 /// Credential dependencies and redacted fields remain private in both cases.
 fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let mut protect = |v: &Value| keys.extend(refs(&v.to_string()).map(str::to_owned));
+    let mut protect =
+        |v: &Value| keys.extend(template_input_names(v).into_iter().map(str::to_owned));
     protect(&json!(c.auth));
     walk(&c.items, &mut |it| {
         if let Item::Request(req) = it {
@@ -260,7 +298,7 @@ fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSe
     });
     for (k, v) in &c.variables {
         if sensitive(k)
-            || refs(v).any(sensitive)
+            || credential_refs(v).any(sensitive)
             || unsafe_text(v)
             || (v.contains("://") && protected_url(v))
         {
@@ -270,9 +308,7 @@ fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSe
     let mut pending = keys.iter().cloned().collect::<Vec<_>>();
     while let Some(k) = pending.pop() {
         if let Some(value) = c.variables.get(&k) {
-            // The resolver accepts exact variable names, including whitespace
-            // and '$' prefixes. Follow these before applying catalog conventions.
-            for key in exact_refs(value).flat_map(|key| [key, key.trim()]) {
+            for key in credential_refs(value) {
                 if keys.insert(key.to_owned()) {
                     pending.push(key.to_owned())
                 }
@@ -284,7 +320,7 @@ fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSe
     if usage == VarUse::NewRequest && !keys.is_empty() {
         let mut aliases = BTreeMap::<_, Vec<_>>::new();
         for (name, value) in &c.variables {
-            for input in refs(value) {
+            for input in credential_refs(value) {
                 aliases.entry(input).or_default().push(name.as_str());
             }
         }
@@ -300,10 +336,13 @@ fn restricted_vars(c: &Collection, config: &McpConfig, usage: VarUse) -> BTreeSe
     keys
 }
 pub fn check_refs(input: &Value, c: &Collection, cfg: &McpConfig) -> Result<()> {
-    let text = input.to_string();
-    if text.contains("{{") {
+    let inputs = template_input_names(input);
+    if !inputs.is_empty() {
         let protected = protected_vars(c, cfg);
-        if refs(&text).any(|key| protected.contains(key) || sensitive(key)) {
+        if inputs
+            .into_iter()
+            .any(|key| protected.contains(key) || sensitive(key))
+        {
             return Err(Denial::ProtectedReference.at(""));
         }
     }
@@ -312,7 +351,7 @@ pub fn check_refs(input: &Value, c: &Collection, cfg: &McpConfig) -> Result<()> 
 pub fn validate_var(key: &str, value: &str, protected: &BTreeSet<String>) -> Result<()> {
     if sensitive(key)
         || protected.contains(key)
-        || refs(value).any(|s| protected.contains(s) || sensitive(s))
+        || credential_refs(value).any(|s| protected.contains(s) || sensitive(s))
         || unsafe_text(value)
         || value.contains("://") && protected_url(value)
     {
@@ -364,7 +403,8 @@ pub fn can_copy(item: &Item, c: &Collection, cfg: &McpConfig) -> bool {
     walk(std::slice::from_ref(item), &mut |i| {
         if let Item::Request(r) = i {
             ok &= visible(r, &cfg.extra_redacted_headers)
-                && !refs(&json!(r.template).to_string())
+                && !template_input_names(&json!(r.template))
+                    .into_iter()
                     .any(|s| protected.contains(s) || sensitive(s));
         }
     });

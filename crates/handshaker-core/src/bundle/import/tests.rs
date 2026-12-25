@@ -198,7 +198,18 @@ fn literal_api_keys_stay_out_of_http_rows_and_grpc_metadata() {
 }
 
 #[test]
-fn custom_api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
+fn api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
+    for (header, name) in [
+        ("X-Key", "binding"),
+        ("X-Api-Key", " key "),
+        ("X-Api-Key", "$custom"),
+        ("Authorization", "quoted\"name\\path"),
+    ] {
+        assert_api_key_private(header, name);
+    }
+}
+
+fn assert_api_key_private(header: &str, name: &str) {
     use crate::{
         catalog,
         collections::{CollectionStore, InMemoryCollectionStore},
@@ -208,11 +219,11 @@ fn custom_api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let mut doc = collection();
     doc["auth"] = json!({"type":"apikey","apikey":[
-        {"key":"in","value":"header"},{"key":"key","value":"X-Key"},
-        {"key":"value","value":"{{binding}}"}
+        {"key":"in","value":"header"},{"key":"key","value":header},
+        {"key":"value","value":format!("{{{{{name}}}}}")}
     ]});
     doc["variable"] = json!([
-        {"key":"binding","value":"{{indirect}}"},
+        {"key":name,"value":"{{indirect}}"},
         {"key":"indirect","value":"{{ exact name }}"},
         {"key":" exact name ","value":"test-only-credential"},
         {"key":"public","value":"visible"}
@@ -253,7 +264,7 @@ fn custom_api_key_dependencies_are_resolved_locally_but_hidden_from_mcp() {
     .unwrap()
     .reply;
     assert_eq!(reply["variables"]["public"], "visible");
-    assert!(reply["variables"]["binding"].is_null());
+    assert!(reply["variables"][name].is_null(), "{header}: {name}");
     assert!(reply["variables"]["indirect"].is_null());
     assert!(reply["variables"][" exact name "].is_null());
     assert!(!reply.to_string().contains("test-only-credential"));
@@ -477,6 +488,14 @@ fn environment_sources_survive_reverse_order_local_edits_restart_and_subset_impo
     fs::write(&paths[0], doc("three", "c.test")).unwrap();
     let third = read_import_for_profile(&paths[..1], &store.list()).unwrap();
     assert_eq!(third.postman[0].name, "Dev (3)");
+    let stale = read_import_for_profile(&paths[1..], &store.list()).unwrap();
+    let mut renamed = original[0].clone();
+    renamed.name = "Local".into();
+    store.rename(&original[0].name, renamed).unwrap();
+    assert!(store.merge_import(stale.bundle.environments).is_err());
+    assert!(store.get(&original[0].name).is_none());
+    let fresh = read_import_for_profile(&paths[1..], &store.list()).unwrap();
+    assert_eq!(fresh.postman[0].name, "Local");
     assert!(read_import(&[paths[0].clone(), paths[0].clone()]).is_err());
 }
 

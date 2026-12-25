@@ -28,23 +28,44 @@ impl AppState {
     /// Inner logic for `env_active_set`. Passing `None` always succeeds.
     /// Passing `Some(name)` errors with `InvalidTarget` if the env does not exist.
     pub async fn env_active_set_impl(&self, name: Option<String>) -> Result<(), CoreError> {
+        let mut active = self.active_env.write().await;
         if let Some(ref n) = name {
             if self.env_store.get(n).is_none() {
                 return Err(CoreError::InvalidTarget(format!("no such env: `{n}`")));
             }
         }
-        // Persist the selection before touching the in-memory lock, so a disk
-        // failure surfaces as an error rather than a silently-divergent state.
+        self.persist_active_env(name.as_deref())?;
+        *active = name;
+        Ok(())
+    }
+
+    fn persist_active_env(&self, name: Option<&str>) -> Result<(), CoreError> {
         if let Some(path) = &self.active_env_path {
-            atomic_write_json(path, &Envelope::new(name.clone()))?;
+            atomic_write_json(path, &Envelope::new(name))?;
         }
-        *self.active_env.write().await = name;
         Ok(())
     }
 
     /// Inner logic for `env_upsert`. Validation lives in `EnvironmentStore::upsert`.
     pub fn env_upsert_impl(&self, env: Environment) -> Result<(), CoreError> {
         self.env_store.upsert(env)
+    }
+
+    pub async fn env_rename_impl(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
+        let mut active = self.active_env.write().await;
+        let _guard = self.mcp_lock.lock().expect("profile lock");
+        if active.as_deref() != Some(previous) {
+            return self.env_store.rename(previous, env);
+        }
+        // Keep readers on the old selection until both writes succeed.
+        let name = env.name.clone();
+        self.persist_active_env(Some(&name))?;
+        if let Err(error) = self.env_store.rename(previous, env) {
+            self.persist_active_env(Some(previous))?;
+            return Err(error);
+        }
+        *active = Some(name);
+        Ok(())
     }
 
     /// Inner logic for `env_reorder`. Validation (exact permutation of the
@@ -57,7 +78,7 @@ impl AppState {
     /// active env (the frontend is expected to switch active first, typically
     /// to `None` ≡ "No environment"). Idempotent for unknown names.
     pub async fn env_delete_impl(&self, name: &str) -> Result<(), CoreError> {
-        let active = self.active_env.read().await.clone();
+        let active = self.active_env.read().await;
         if active.as_deref() == Some(name) {
             return Err(CoreError::InvalidTarget(format!(
                 "cannot delete active env `{name}`; switch first"
@@ -92,6 +113,16 @@ pub async fn env_active_set(
 #[specta::specta]
 pub async fn env_upsert(state: State<'_, AppState>, env: EnvironmentIpc) -> Result<(), IpcError> {
     state.env_upsert_impl(Environment::from(env)).map_err(IpcError::from)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn env_rename(
+    state: State<'_, AppState>,
+    previous: String,
+    env: EnvironmentIpc,
+) -> Result<(), IpcError> {
+    state.env_rename_impl(&previous, env.into()).await.map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -177,6 +208,86 @@ mod tests {
             other => panic!("expected InvalidTarget, got {other:?}"),
         }
         assert_eq!(state.env_active_get_impl().await, None);
+    }
+
+    #[tokio::test]
+    async fn env_rename_active_postman_environment_survives_restart_and_reimport() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("dev.json");
+        let paths = [input.to_string_lossy().into_owned()];
+        let write_export = |host: &str| {
+            let doc = serde_json::json!({
+                "id": "workspace-dev",
+                "name": "Dev",
+                "_postman_variable_scope": "environment",
+                "values": [{"key":"host", "value":host}]
+            });
+            std::fs::write(&input, doc.to_string()).unwrap();
+        };
+        let state = AppState::load(dir.path()).unwrap();
+        write_export("before");
+        let preview = state.bundle_import_inspect_impl(&paths).unwrap();
+        state.bundle_import_apply_impl(&paths, &preview.fingerprint).unwrap();
+        state.env_active_set_impl(Some("Dev".into())).await.unwrap();
+
+        // The editor only knows public fields. Its save must retain the source ID.
+        let mut edited = state.env_list_impl().pop().unwrap();
+        edited.name = "Local".into();
+        edited.color = Some("red".into());
+        edited.variables.insert("extra".into(), "kept".into());
+        state.env_rename_impl("Dev", edited.into()).await.unwrap();
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("Local"));
+        drop(state);
+
+        let state = AppState::load(dir.path()).unwrap();
+        write_export("after");
+        let preview = state.bundle_import_inspect_impl(&paths).unwrap();
+        assert_eq!(preview.environments_existing, 1);
+        assert_eq!(preview.postman[0].name, "Local");
+        let applied = state.bundle_import_apply_impl(&paths, &preview.fingerprint).unwrap();
+        assert_eq!((applied.environments_added, applied.environments_updated), (0, 1));
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("Local"));
+        assert_eq!(state.env_list_impl().len(), 1);
+        let local = state.env_store.get("Local").unwrap();
+        assert_eq!(local.variables["host"], "after");
+        assert_eq!(local.variables["extra"], "kept");
+        assert_eq!(local.color.as_deref(), Some("red"));
+    }
+
+    #[tokio::test]
+    async fn env_rename_preserves_order_and_leaves_an_unrelated_selection_alone() {
+        let state = build_state(&[("a", &[]), ("b", &[]), ("c", &[])], Some("a"));
+        let mut env = state.env_store.get("b").unwrap();
+        env.name = "local".into();
+        state.env_rename_impl("b", env).await.unwrap();
+        let names: Vec<_> = state.env_list_impl().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["a", "local", "c"]);
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("a"));
+    }
+
+    #[tokio::test]
+    async fn env_rename_failed_write_restores_active_name_and_saved_environment() {
+        for blocker in ["active_env.json.tmp", "environments.json.tmp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = AppState::load(dir.path()).unwrap();
+            let mut env = Environment {
+                name: "dev".into(),
+                variables: IndexMap::new(),
+                color: None,
+                postman_source: None,
+            };
+            state.env_upsert_impl(env.clone()).unwrap();
+            state.env_active_set_impl(Some("dev".into())).await.unwrap();
+            std::fs::create_dir(dir.path().join(blocker)).unwrap();
+            env.name = "local".into();
+            assert!(state.env_rename_impl("dev", env).await.is_err());
+            assert_eq!(state.env_active_get_impl().await.as_deref(), Some("dev"));
+            assert_eq!(state.env_list_impl()[0].name, "dev");
+            drop(state);
+            let reopened = AppState::load(dir.path()).unwrap();
+            assert_eq!(reopened.env_active_get_impl().await.as_deref(), Some("dev"));
+            assert_eq!(reopened.env_list_impl()[0].name, "dev");
+        }
     }
 
     #[tokio::test]

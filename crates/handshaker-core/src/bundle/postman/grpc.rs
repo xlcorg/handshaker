@@ -151,6 +151,8 @@ mod tests {
     #[tokio::test]
     async fn templated_endpoints_use_the_same_port_for_reflection_and_send() {
         for (url, server, expected) in [
+            ("{{server}}", "example.test", "example.test:80"),
+            ("{{server}}", "example.test:50051", "example.test:50051"),
             ("grpcs://{{server}}", "example.test", "example.test:443"),
             (
                 "grpcs://{{server}}",
@@ -166,6 +168,9 @@ mod tests {
             ("grpcs://{{server}}", "[::1]", "[::1]:443"),
         ] {
             let t = request(&json!({"url":url, "methodPath":"Svc/Call"}), None).unwrap();
+            if url == "{{server}}" {
+                assert_eq!(t.tls_override, None);
+            }
             let env = Environment {
                 name: "test".into(),
                 variables: [("server".into(), server.into())].into_iter().collect(),
