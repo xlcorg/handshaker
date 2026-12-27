@@ -2,7 +2,7 @@
 
 Active profile: codex-only
 
-Lead reads the active profile before launching a Coordinator. The Coordinator reads the same selection before delegation. Pin the selection in the task record for the entire run. To change the next run, change only the value above to a profile heading below. This file guides T3 calls and never changes running sessions, provider settings or permissions.
+Read the Lead row when creating the persistent thread. Lead reads the active profile before launching a Coordinator. The Coordinator confirms the same selection before delegation. Pin the selection in the task record for the entire run. To change the next run, change only the value above to a profile heading below. This file guides T3 calls and never changes running sessions, provider settings or permissions.
 
 ## codex-only
 
@@ -10,6 +10,7 @@ Artem requested Codex for development, analysis and verification during the quot
 
 | Role | Provider | Model | reasoningEffort |
 | --- | --- | --- | --- |
+| Lead | codex | gpt-6.3-astra | high |
 | Coordinator | codex | gpt-6.3-astra | high |
 | Builder | codex | gpt-6.2-sol | high |
 | Verifier | codex | gpt-6.3-astra | xhigh |
@@ -18,6 +19,7 @@ Artem requested Codex for development, analysis and verification during the quot
 
 | Role | Provider | Model | Option | Conditional alternative |
 | --- | --- | --- | --- | --- |
+| Lead | codex | gpt-6.3-astra | reasoningEffort high | — |
 | Coordinator | antigravity | gemini-4-carbon | thought_level high | codex / gpt-6.3-astra high on outage, quota or explicit direction |
 | Builder | antigravity | claude-opus-5-5 | thought_level high | active Opus provider, then codex / gpt-6.2-sol high on unavailability or the authorized fresh-Builder escalation |
 | Verifier | codex | gpt-6.3-astra | reasoningEffort xhigh | eligible orthogonal family under the effective rules |

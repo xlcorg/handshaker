@@ -1,15 +1,15 @@
 ---
 name: factory-v1
-description: Run an explicitly marked Factory v1 Handshaker frontend pilot with one Coordinator, a Builder and an independent Verifier in a dedicated T3 worktree.
+description: Operate the designated Handshaker Factory v1 Lead in T3 or run an explicitly assigned frontend prototype in a dedicated worktree.
 ---
 
 # Factory v1 · Handshaker
 
-Activate only on an explicit **Factory v1** assignment for Handshaker in a dedicated pilot worktree. Otherwise leave the usual project workflow unchanged. Pin this directory to one revision until handoff, including across pauses. Keep it outside product commits.
+Activate only in the explicitly designated Handshaker Lead thread or on a **Factory v1** assignment. Lead stays at the project root. Each authorized execution uses a dedicated worktree and pins this directory to one revision until handoff, including across pauses. Otherwise leave the usual project workflow unchanged.
 
 ## One task record
 
-Use the existing issue or the launch thread. Record the task once in English and pass a pointer to the exact message or file.
+Use the existing issue or the Lead thread. Record the task once in English and pass a pointer to the exact message or file.
 
 - Task and revision · project, worktree, base, user outcome
 - Boundaries · exclusions, dependencies, allowed paths and required decisions
@@ -20,7 +20,7 @@ Follow the repository guidance and effective agent rules. No other skill is requ
 
 ## Load by assignment
 
-- Before launch → read [routing](profile.md) and pass the selected profile to the Coordinator.
+- Persistent conversation → [Lead](roles/lead.md) and [routing](profile.md)
 - Coordinator → [role](roles/coordinator.md), [routing](profile.md), [prototype](workflows/prototype.md)
 - Builder → [role](roles/builder.md) and task evidence
 - Verifier → [role](roles/verifier.md) and the frozen candidate
