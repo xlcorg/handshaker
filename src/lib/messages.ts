@@ -153,6 +153,7 @@ export const messages = {
       // The desktop control scripts also select these exact accessible names.
       aria: {
         filter: "collection-filter",
+        clearFilter: "Clear collection filter",
         newItem: "new-item",
         newRequest: "new-request",
         newHttpRequest: "new-http-request",

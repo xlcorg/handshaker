@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, History, MoreHorizontal, Plus, Upload } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Download, FilePlus, FolderPlus, Globe, History, MoreHorizontal, Plus, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -57,6 +57,7 @@ export function SidebarShell({
   const [sortKey, setSortKey] = useState<SortKey>("alpha");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const filterFieldRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<CollectionTreeHandle>(null);
 
   // Restore the persisted sort key once on mount (via the shared uiState cache).
@@ -69,6 +70,11 @@ export function SidebarShell({
   const onChangeSort = (k: SortKey) => {
     setSortKey(k);
     void patchUiState({ sort_key: k });
+  };
+
+  const onClearFilter = () => {
+    setFilter("");
+    filterFieldRef.current?.querySelector("input")?.focus();
   };
 
   const filterActive = filter.trim().length > 0;
@@ -89,13 +95,28 @@ export function SidebarShell({
     <Sidebar collapsible="none" style={{ "--sidebar-width": "100%" } as React.CSSProperties} className="h-full">
       <SidebarHeader className="gap-0 p-0">
         <div className="flex items-center gap-1 border-b border-border p-1.5">
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder={m.filterPlaceholder}
-            className="h-7 text-xs"
-            aria-label={m.aria.filter}
-          />
+          <div ref={filterFieldRef} className="relative min-w-0 flex-1">
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={m.filterPlaceholder}
+              className={filter.length > 0 ? "h-7 pr-8 text-xs" : "h-7 text-xs"}
+              aria-label={m.aria.filter}
+            />
+            {filter.length > 0 && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="absolute inset-y-0 right-0.5 my-auto text-muted-foreground"
+                aria-label={m.aria.clearFilter}
+                title={m.aria.clearFilter}
+                onClick={onClearFilter}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            )}
+          </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="icon-sm" variant="ghost" aria-label={m.aria.newItem} className="size-7">

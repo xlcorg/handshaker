@@ -162,6 +162,65 @@ describe("SidebarShell", () => {
     expect(screen.queryByText("Orders")).toBeNull();
   });
 
+  it("clears by click, restores the sorted tree and keeps the filter ready for typing", async () => {
+    const user = userEvent.setup();
+    vi.mocked(loadUiState).mockResolvedValue({ sort_key: "created", active_request: null });
+    tree.current.tree = [
+      { ...col("c1", "Alpha", [req("r1", "HealthCheck")]), expanded: false },
+      { ...col("c2", "Beta"), created_at: 1 },
+    ];
+    renderShell();
+    const filter = screen.getByRole("textbox", { name: "collection-filter" });
+    expect(screen.queryByRole("button", { name: "Clear collection filter" })).toBeNull();
+    await user.type(filter, "alpha");
+    expect(screen.getByText("HealthCheck")).toBeVisible();
+    expect(screen.queryByText("Beta")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Clear collection filter" }));
+
+    expect(filter).toHaveValue("");
+    expect(filter).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Clear collection filter" })).toBeNull();
+    expect(screen.getAllByText(/^(Alpha|Beta)$/).map((row) => row.textContent)).toEqual([
+      "Beta",
+      "Alpha",
+    ]);
+    expect(screen.queryByText("HealthCheck")).toBeNull();
+    expect(patchUiState).not.toHaveBeenCalled();
+    expect(tree.current.setExpanded).not.toHaveBeenCalled();
+
+    await user.keyboard("beta");
+    expect(filter).toHaveValue("beta");
+    expect(screen.queryByText("Alpha")).toBeNull();
+    expect(screen.getByText("Beta")).toBeVisible();
+  });
+
+  it.each([
+    { query: "   ", key: "[Space]", hasMatch: true },
+    { query: "missing", key: "{Enter}", hasMatch: false },
+  ])("clears a raw query of '$query' with $key", async ({ query, key, hasMatch }) => {
+    const user = userEvent.setup();
+    tree.current.tree = [col("c1", "Alpha")];
+    renderShell();
+    const filter = screen.getByRole("textbox", { name: "collection-filter" });
+    const expandAll = screen.getByRole("button", { name: "expand all" });
+    const collapseAll = screen.getByRole("button", { name: "collapse all" });
+    await user.type(filter, query);
+    expect(screen.queryByText("Alpha") !== null).toBe(hasMatch);
+    expect(expandAll).toHaveProperty("disabled", !hasMatch);
+    expect(collapseAll).toHaveProperty("disabled", !hasMatch);
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Clear collection filter" })).toHaveFocus();
+    await user.keyboard(key);
+
+    expect(filter).toHaveValue("");
+    expect(filter).toHaveFocus();
+    expect(screen.getByText("Alpha")).toBeVisible();
+    expect(expandAll).toBeEnabled();
+    expect(collapseAll).toBeEnabled();
+  });
+
   it("restores the persisted sort key on mount", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     vi.mocked(loadUiState).mockResolvedValue({ sort_key: "recent", active_request: null });
