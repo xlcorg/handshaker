@@ -8,8 +8,7 @@ node_modules
 dist
 dist-ssr
 
-# pnpm content-addressable store (a sandbox run without a global store puts it
-# in-workspace; never commit it — this is what filled a branch with 13k junk files)
+# Local pnpm store
 .pnpm-store
 
 # TypeScript build cache
@@ -54,5 +53,6 @@ Thumbs.db
 # Local Cursor plugin toggles (project skills under .cursor/skills stay tracked)
 .cursor/settings.json
 
-# Sandcastle backup (contains .env with tokens)
+# Legacy sandbox directories can contain .env files and private worktrees
+.sandcastle/
 .sandcastle.bak/
