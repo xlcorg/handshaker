@@ -11,7 +11,7 @@ Cross-platform desktop client (macOS + Windows) for exploring and invoking inter
 
 ## Status
 
-Under active development. Active specs/tickets live in `.scratch/`; shipped ones in `docs/archive/`.
+Under active development. See the [contributor guide](AGENTS.md) for project conventions and verification steps.
 
 ## Migrate from Postman
 
@@ -33,67 +33,22 @@ For custom API key headers and query parameters, Handshaker may create a collect
 
 - Rust **stable** ≥ 1.89 (`rust-toolchain.toml` selects stable).
 - Node 20 (see `.nvmrc`).
-- **pnpm** 9+ (`corepack enable && corepack prepare pnpm@9 --activate`).
-- macOS or Windows host. Linux is untested in MVP.
+- **pnpm** 9 (pinned in [package.json](package.json)).
+- macOS or Windows host.
 
-## First-time setup
+## Development
 
-```sh
-pnpm install
-```
-
-## Development loop
-
-1. Generate / refresh typed IPC bindings whenever Rust commands change:
-
-   ```sh
-   cargo run -p handshaker --bin export-bindings --features export-bindings --quiet
-   ```
-
-   This writes `src/ipc/bindings.ts` (gitignored). The dedicated bin is the regen path because the `cfg(debug_assertions)` export inside `lib.rs::run()` only fires when the windowed app actually starts. It is gated behind the `export-bindings` feature so `tauri build` doesn't try to bundle it (the bundler skips `[[bin]]` targets whose required-features are off).
-
-2. Launch the dev app:
-
-   ```sh
-   pnpm tauri:dev
-   ```
-
-   Hot-reloads on frontend changes; Rust changes trigger a re-compile.
-
-## Production-style build (without bundling)
+From a fresh checkout, install the locked dependencies and build the frontend before compiling Tauri.
 
 ```sh
-pnpm tauri:build
-```
-
-(Bundle production with installers is `next-step` — `bundle.active=false` in `tauri.conf.json`.)
-
-## Workspace layout
-
-```
-handshaker/
-├── crates/handshaker-core/   OS-independent core (errors, gRPC, auth, collections — grows plan-by-plan)
-├── src-tauri/                Tauri 2 shell: capabilities, IPC commands, app state
-├── src/                      React + TS frontend (Vite, Tailwind v4, shadcn dark)
-└── docs/archive/             shipped specs + plans
-```
-
-## Checks
-
-```sh
-cargo build --workspace
-cargo test -p handshaker-core
-cargo clippy --workspace --all-targets -- -D warnings
-pnpm lint
+pnpm install --frozen-lockfile
 pnpm build
+pnpm tauri:dev
 ```
 
-## Architecture notes
+The desktop app reloads frontend changes and recompiles when Rust files change. Use `pnpm tauri:build` for a production build.
 
-- `handshaker-core` is OS-independent and tonic-type-free outside the transport impl.
-- Frontend talks to Rust only through typed `tauri-specta` bindings — never directly to gRPC.
-- Single-source-of-truth descriptor pool via `prost-reflect` (lands in Plan #2).
-- Auto-authorization via `AuthProvider` trait (lands in Plan #5).
+See the [workspace overview](AGENTS.md#finding-your-way), [binding generation instructions](AGENTS.md#generated-files) and [checks](AGENTS.md#build-and-verify). The [context map](CONTEXT-MAP.md) links to the domain glossaries.
 
 ## License
 

@@ -1,61 +1,58 @@
-# Repository Guidelines
+# Handshaker contributor guide
 
-## Project Structure & Module Organization
+Handshaker is a desktop gRPC and HTTP client built with Tauri 2, React 18, TypeScript and Rust.
 
-Handshaker is a desktop gRPC client built with Tauri 2, React, TypeScript, and Rust.
+## Finding your way
 
-- `src/features/`: feature UI; `src/components/ui/`: shared primitives; `src/lib/`: utilities and centralized UI copy.
-- `src/ipc/client.ts`: frontend IPC facade; `src/ipc/bindings.ts`: tracked, generated bindings.
-- `src-tauri/`: desktop shell, commands, IPC DTOs, and capabilities.
-- `crates/handshaker-core/`: platform-independent domain logic and gRPC transport; integration tests in `tests/`.
-- `assets/`: branding; `scripts/`: release tooling; `docs/`: plans, specs, and architecture. Start domain exploration with `CONTEXT-MAP.md`.
+When `.codegraph/` exists, use `codegraph explore "<symbol or question>"` or the CodeGraph MCP tool before text searches or source reads. Do not create an index automatically.
 
-Keep dependencies flowing from React through the IPC facade and Tauri adapters into core. The frontend never calls gRPC directly.
+Start domain work with [the context map](CONTEXT-MAP.md). Use the relevant `CONTEXT.md` vocabulary and check [architecture decisions](docs/adr/) and any context-local ADRs. Treat `docs/archive/` as historical material.
 
-## Build, Test, and Development Commands
+- `src/features/` contains feature UI, `src/components/ui/` shared primitives and `src/lib/` utilities. Call Rust through the `src/ipc/` adapters, primarily `client.ts`. Keep transport calls out of React.
+- `src-tauri/` owns the desktop shell, commands, capabilities and IPC DTOs. Map wire types to and from core types here.
+- `crates/handshaker-core/` owns platform-independent behavior. Send raw templates to core. `Sender` shares resolution, builtin expansion, auth and retry logic across transports. Ask core which auth applies and keep credential materialization there.
+- `crates/handshaker-mcp/` proxies MCP requests to the running app. `crates/handshaker-agent-ipc-win/` wraps the Windows named pipe.
 
-Use Node 20, pnpm 9, and stable Rust with rustfmt/Clippy.
+## Build and verify
 
-- `pnpm install`: install dependencies.
-- `pnpm build`: typecheck and build `dist/`; run before compiling Tauri in a fresh checkout.
-- `pnpm tauri:dev`: run the desktop app with hot reload. Verify UI here; browser-only execution lacks Tauri APIs. Do not run a separate Vite instance alongside it.
-- `pnpm tauri:build`: build the production desktop app.
-- `pnpm lint`: TypeScript checks; `pnpm format`: format frontend sources with Prettier.
-- `cargo fmt --all`: format Rust; `cargo clippy --workspace --all-targets -- -D warnings`: lint Rust.
+Use Node 20, pnpm 9 and stable Rust with rustfmt and Clippy. In a fresh checkout run `pnpm install --frozen-lockfile` and `pnpm build` to create `dist/` before compiling Tauri.
 
-After Rust command/DTO changes, or after editing `VAR_PATTERN`, the `classify` match, or `BUILTIN_NAMES`, regenerate and commit:
+- Run `pnpm tauri:dev` for live UI checks. It starts Vite. A second Vite instance conflicts on the dev port and a plain browser lacks Tauri APIs. Use `pnpm tauri:build` for a production build.
+- For desktop tests, isolate application storage and the WebView profile from user data. Use local fixtures such as `cargo run -p handshaker-core --example echo_server`. Close the processes you started.
+- Before merging run `pnpm lint`, `pnpm test` and `cargo test --workspace`. The [PR workflow](.github/workflows/ci.yml) tests the core and MCP crates and checks generated tables, Monaco and commit messages. The [prose workflow](.github/workflows/prose-ratchet.yml) checks UI copy.
+- Add regression coverage for behavior changes. Colocate Vitest and React Testing Library tests as `*.test.ts` or `*.test.tsx`. Script tests live in `scripts/*.test.mjs` and core integration tests in `crates/handshaker-core/tests/`. Run a subset with `pnpm vitest run <path>` or `cargo test -p handshaker-core <name>`.
+- Format with `pnpm format` and `cargo fmt --all`. Lint Rust with `cargo clippy --workspace --all-targets -- -D warnings`.
+
+## Generated files
+
+After changing a Rust command or DTO, `VAR_PATTERN`, the well-known type `classify` match or `BUILTIN_NAMES`, run this command from the repository root.
 
 ```sh
 cargo run -p handshaker --bin export-bindings --features export-bindings --quiet
 ```
 
-That writes `src/ipc/bindings.ts` and the three `*.gen.ts` var tables. Do not add this command to `pnpm lint`.
+Commit the regenerated files and update TypeScript fixtures for IPC shape changes. Debug startup also regenerates these files. Never edit them by hand or add the exporter to `pnpm lint`.
 
-## Coding Style & Naming Conventions
+- `src/ipc/bindings.ts`
+- `src/features/vars/varGrammar.gen.ts`
+- `src/features/vars/builtins.gen.ts`
+- `src/lib/wellKnown.gen.ts`
 
-Follow `.editorconfig`: two-space indentation, four spaces for Rust, LF endings, and final newlines. Use PascalCase for React components/types, camelCase for TypeScript functions, and snake_case for Rust functions/modules. Match neighboring filenames. Keep user-facing strings in `src/lib/messages.ts`. Consume generated bindings through the IPC facade.
+## Engineering rules
 
-## Testing Guidelines
+Follow [.editorconfig](.editorconfig) with LF, final newlines and two spaces for indentation (four in Rust). Use PascalCase for React components and types, camelCase for TypeScript functions and snake_case for Rust functions and modules. Match neighboring filenames.
 
-Before merging, run `pnpm lint`, `pnpm test`, and `cargo test --workspace`. Frontend tests use Vitest, jsdom, and React Testing Library; colocate `*.test.ts`/`*.test.tsx`. Script tests use `scripts/*.test.mjs`. Run targeted frontend tests with `pnpm vitest run <path>`. Add regression coverage for behavior changes; no numeric coverage threshold is configured. Update TypeScript fixtures when IPC shapes change.
+- Put all user-facing prose in `src/lib/messages.ts`, including dynamic copy. Keep test IDs, role tokens and key glyphs outside it. Migrate remaining inline prose in components you edit.
+- Construct `ResolveKey` only with [`resolveKey`](src/features/workflow/resolveKey.ts). Reflection, schema, auth and highlight hooks require the key without a default.
+- In `SavedAuthEditor` and collection variable and link rows, use `useEditBuffer`. Reseed only when `seedKey` changes so server echoes preserve edits. Keep `SaveQueue` for the environment editor and preserve the empty row ID across keystrokes.
+- Forward refs through `DialogOverlay` and `Button`. Keep focus when clearing a resolved `VarHighlightInput`.
+- Register shortcuts as rows in [the single keydown listener](src/features/shell/hotkeys.ts). Keep capture behavior on the row. The macOS word-wrap chord and Cmd+E handling follow the same rule.
+- Preserve the default window drag, close, minimize and both maximize-toggle permissions covered by [the capability test](src/features/shell/capabilities.test.ts).
+- Set `colorizedBracketPairs` on the `json-with-vars` language in `src/lib/monaco.ts`. Avoid the editor option `bracketPairColorization`. Toggle the minimap through `BodyEditor.setMinimap`.
+- Parse OAuth `expires_in` only in `ExpiresIn::from_token_json`. Accept JSON numbers such as `1800.0`, truncate fractional seconds and clamp to `0..=u32::MAX`. Pass `ExpiresIn` to callers.
 
-## Commit & Pull Request Guidelines
+## Contributions
 
-Use scoped Conventional Commits, such as `feat(grpc): ...` or `fix(tls): ...`. Squash feature work into cohesive commits before merging into `main`; keep release bumps separate. PRs should describe the behavior change, link relevant issues/specs, report validation, and include screenshots for visible UI changes.
+Write code, specifications, plans, tickets and commits in English. Use scoped Conventional Commits such as `fix(tls): handle expired certificates`. Omit attribution and other trailers. Check the commit messages before pushing. CI rejects `Co-authored-by` anywhere in a commit message.
 
-## Rule table
-
-| Rule | Check |
-| --- | --- |
-| A pull request runs `pnpm lint`, `pnpm test`, and `cargo test -p handshaker-core`. No commit in the pull request range contains `Co-authored-by`. The default Tauri capability grants `core:window:allow-start-dragging` and the window close permissions (`core:window:allow-close`, `core:window:allow-minimize`, `core:window:allow-toggle-maximize`, `core:window:allow-internal-toggle-maximize`). | `.github/workflows/ci.yml` runs those commands and `scripts/check-pr-trailers.mjs` on `base..head`. `src/features/shell/capabilities.test.ts` reads `src-tauri/capabilities/default.json`. |
-| User-facing prose lives in `src/lib/messages.ts`. New prose literals outside that file are not allowed. A single kebab-case or snake_case token (such as `collection-filter`) is not prose. | `python3 scripts/check-prose-ratchet.py` fails when the prose hit count grows past `scripts/prose-ui.baseline`. |
-| Parse token `expires_in` only in `ExpiresIn::from_token_json`. Callers see `ExpiresIn`, not a raw integer. Fractional, overflow, and negative values fail or clamp in that function. | `cargo test -p handshaker-core expires_in_from_token_json` — fractional body `1800.0` (`d5b88f0`) and overflowing `1e20` (`3932c5c`). `Number::as_u64` first fails the fractional test. |
-| A resolve key is a `ResolveKey` built only by `resolveKey` in `src/features/workflow/resolveKey.ts`. Reflection, schema, auth, and highlight hooks take that type and have no default. | `python3 scripts/prototype/check_resolve_keys.py` |
-| Echo-seeded editors (`SavedAuthEditor`, collection variable rows, collection link rows) keep their edit in `useEditBuffer` and reseed only when `seedKey` changes. A new server value with the same key does not replace the edit (`4b09613`). `SaveQueue` stays the environment editor. `DialogOverlay` and `Button` forward refs. Clearing a resolved `VarHighlightInput` keeps focus (`8b0a611`). The environment empty row keeps its id across keystrokes (`53bcda5`). | `pnpm vitest run src/features/edit/useEditBuffer.test.ts src/components/ui/forwardRef.test.tsx src/features/vars/VarHighlightInput.test.tsx src/features/envs/envEditor.test.ts` |
-| The `{{var}}` pattern, scalar well-known names, and builtin names come from Rust. Do not hand-edit `src/features/vars/varGrammar.gen.ts`, `src/lib/wellKnown.gen.ts`, or `src/features/vars/builtins.gen.ts`. | `cargo test -p handshaker-core -- generated_var_tables_match_committed_files` fails on a hand-edit. `python3 scripts/check_var_tables.py` fails when Monaco misses a core `{{var}}` or the name sets diverge (`synthetic_wkt_drift_detected`). `pnpm lint` does not run `export-bindings`. |
-| A single `keydown` listener lives in `src/features/shell/hotkeys.ts`. Other modules register chord rows. `capture` is a field on the row. The macOS word-wrap chord and the Cmd+E swallow are rows. | `src/features/shell/hotkeys.test.tsx` fails if `addEventListener("keydown"` appears under `src/` outside that file. |
-| Bracket-pair colorization is `colorizedBracketPairs` on the `json-with-vars` language in `src/lib/monaco.ts`. The editor option `bracketPairColorization` is not used. `BodyView` toggles the minimap through `BodyEditor.setMinimap`. | `python3 scripts/check-bracket-colorization.py` fails if `bracketPairColorization` appears under `src` (the editor option from `a667f2a`) or if `colorizedBracketPairs` appears outside `src/lib/monaco.ts`. |
-
-## Agent-Specific Instructions
-
-When `.codegraph/` exists, use `codegraph explore "<symbol or question>"` or the CodeGraph MCP tool before text searches or source reads. Do not create an index automatically.
+Squash work-in-progress commits into one cohesive commit per feature before merging into `main`. Keep independent changes and release bumps separate. Describe behavior changes in PRs, link relevant issues or specs, report validation and include screenshots for visible UI changes.
