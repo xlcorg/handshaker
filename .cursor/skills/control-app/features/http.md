@@ -25,27 +25,28 @@ drive is `scripts/drive-http.py` against `scripts/http-echo.py`.
 
 ## Auth types the app actually has
 
-The HTTP Auth tab is the mode selector. Inherit is the default for a new request and for a saved request whose file `auth` key is missing or `{ "kind": "none" }`. The toggles, in order, are `Inherit from collection`, `None`, `Bearer`, `API key`, and `OAuth2`. The draft and the IPC value use a different spelling: `{ kind: "inherit" }`, or `{ kind: "override", config }` where `config` is a `SavedAuthConfig`. The collection file keeps the spellings in the table below.
+The HTTP Auth tab is the mode selector. Inherit is the default for a new request and for a saved request whose file `auth` key is missing or `{ "kind": "none" }`. The toggles, in order, are `Inherit from collection`, `None`, `Bearer`, `Basic`, `API key`, and `OAuth2`. The draft and the IPC value use a different spelling: `{ kind: "inherit" }`, or `{ kind: "override", config }` where `config` is a `SavedAuthConfig`. The collection file keeps the spellings in the table below.
 
-While the draft is inherit, the tab shows one line and does not mount the scheme fields. `None`, `Bearer`, `API key`, and `OAuth2` mount `AuthSchemeFields`, the same fields the collection Authorization tab shows inside `SavedAuthEditor`. `None` uses that component only to show `This request sends no auth.`
+While the draft is inherit, the tab shows one line and does not mount the scheme fields. `None`, `Bearer`, `Basic`, `API key`, and `OAuth2` mount `AuthSchemeFields`, the same fields the collection Authorization tab shows inside `SavedAuthEditor`. `None` uses that component only to show `This request sends no auth.`
 
 - No collection: `This request is not in a collection, so inherit sends no auth.`
 - Collection auth None: `{name} has no auth.`
-- Otherwise: `{scheme} from {name}.` Bearer and API key use those labels. The line does not print `kind: env_var`.
+- Otherwise: `{scheme} from {name}.` Bearer, Basic, and API key use those labels. The line does not print `kind: env_var`.
 
-`None` on the request writes `{ "kind": "off" }` and sends no collection credential. The tab says `This request sends no auth.` Bearer, API key and OAuth2 support `Apply in environments`. An empty selection applies everywhere. A request scheme takes precedence where it applies. Outside its selection, Send falls back to the collection scheme if that scheme applies to the active environment. The next save of an untouched inherit request stays `{ "kind": "none" }`. gRPC still treats `SavedAuthConfig::None` as inherit, and its Auth tab stays the read-only `AuthReadOnly` sentence.
+`None` on the request writes `{ "kind": "off" }` and sends no collection credential. The tab says `This request sends no auth.` Bearer, Basic, API key and OAuth2 support `Apply in environments`. An empty selection applies everywhere. A request scheme takes precedence where it applies. Outside its selection, Send falls back to the collection scheme if that scheme applies to the active environment. The next save of an untouched inherit request stays `{ "kind": "none" }`. gRPC still treats `SavedAuthConfig::None` as inherit, and its Auth tab stays the read-only `AuthReadOnly` sentence.
 
-Collection auth is still the overview Authorization tab (`SavedAuthEditor`), persisted by `collectionSetNodeAuth(collectionId, config)`. Request auth saves only through the HTTP draft autosave. It does not call `collectionSetNodeAuth`.
+Collection auth is still the overview Authorization tab (`SavedAuthEditor`), persisted by `collectionUpsert`. Request auth saves only through the HTTP draft autosave. It does not call `collectionSetNodeAuth`.
 
 | UI toggle (`aria-label`) | Collection file | What the echo receives |
 | --- | --- | --- |
 | `Inherit from collection` | `{ "kind": "none" }` | The collection scheme. No auth header when the request is not in a collection, or the collection auth is None. |
 | `None` | `{ "kind": "off" }` | No collection credential. A user header of the same name stays. |
 | `Bearer` | `env_var` | Header `authorization: Bearer <secret>`. The field (placeholder `BEARER_TOKEN_VAR`) is the **OS environment variable name**, not a `{{var}}`. Default header name `authorization`, prefix `Bearer ` (trailing space). |
+| `Basic` | `basic` | Header `authorization: Basic <base64(username:password)>`. Username (`aria-label="Username"`) and password (`aria-label="Password"`) are `{{var}}` templates. The hint is `Use variables for credentials. Literal passwords are saved in plain text.` |
 | `API key` | `env_var` | Header `{header}: {prefix}{secret}`. Empty header name becomes `x-api-key`. The value field (placeholder `API_KEY_VAR`) is the OS variable name. The prefix can be empty. There is no query-string API key. |
 | `OAuth2` | `oauth2_client_credentials` | The only grant. POST `token_url` as `application/x-www-form-urlencoded` with `grant_type=client_credentials`, `client_id`, `client_secret` and an optional `scope`. An empty scope is omitted. The next request sends `authorization: Bearer <access_token>`. Token URL, client id, client secret, and scope are `{{var}}` templates. The OAuth header name and prefix are not substituted. |
 
-Not implemented, so they are not checks: HTTP Basic, API key in the query string, authorization-code, PKCE, digest, SigV4.
+Not implemented, so they are not checks: API key in the query string, authorization-code, PKCE, digest, SigV4.
 
 Collection auth applies only after the request is saved (`setDraftOrigin` stamps `collectionId`). An unsaved draft has `collectionId: null`, so inherit sends no auth. Export and import keep `{ "kind": "off" }` and an API key override as those objects. They do not rewrite them to inherit.
 
@@ -63,6 +64,7 @@ Substituted:
 - query keys and query values
 - header **values** (reqwest lowercases the name on the wire: `X-Env` arrives as `x-env`)
 - JSON, text, and form bodies
+- Basic username and password
 - OAuth2 token URL, client id, client secret, and scopes
 
 Not substituted:

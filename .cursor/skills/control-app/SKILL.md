@@ -151,8 +151,10 @@ It clicks `[aria-label="new-item"]`, then `[aria-label="new-collection"]`,
 waits until `[aria-label="rename-input"]` has value `New collection`, and
 checks that `$XDG_DATA_HOME/dev.handshaker.app/collections/<id>.json` is a new
 file whose `data.name` is `New collection`. The id comes from the row's
-`data-node-id`. Per-feature steps for the other surfaces are under
-`features/`.
+`data-node-id`. A non-empty collection filter shows
+`[aria-label="Clear collection filter"]`; [Collections](features/collections.md)
+has the clear-and-refocus steps. Per-feature steps for the other surfaces are
+under `features/`.
 
 Collection export and import, including a send from the imported collection,
 has a separate script. It launches its own window and updates the current
