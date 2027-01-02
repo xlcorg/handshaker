@@ -51,7 +51,7 @@ function dialogGuard() {
 
 let tree: CollectionIpc[] = [];
 function deps(guard: (action: () => void) => void = (a) => a()) {
-  return { tree: () => tree, guard, revealFocus: vi.fn(), bumpUsage: mocks.bumpUsage };
+  return { tree: () => tree, guard, claim: () => () => true, revealFocus: vi.fn(), bumpUsage: mocks.bumpUsage };
 }
 
 function dirtyUnboundDraft() {

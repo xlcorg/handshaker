@@ -15,6 +15,8 @@ import {
   serviceShortName,
   suggestSaveTarget,
 } from "@/features/catalog/grouping";
+import { deepEqual } from "@/features/catalog/catalogEdits";
+import { draftNeedsSave } from "@/features/catalog/draftAutosave";
 import { grpcTemplateOf } from "@/features/catalog/mapping";
 import { pathToItem } from "@/features/catalog/treeNav";
 import { newId } from "@/lib/ids";
@@ -128,6 +130,7 @@ export function useMethodChange({
   origin,
   currentTree,
   addItem,
+  claimNavigation,
   openSaved,
   onMethodSelected,
 }: {
@@ -139,6 +142,7 @@ export function useMethodChange({
     parentId: string | null,
     item: ItemIpc,
   ) => Promise<void>;
+  claimNavigation: () => () => boolean;
   openSaved: (collectionId: string, saved: SavedRequestIpc) => void;
   onMethodSelected: (prev: MethodRef, next: MethodRef) => void;
 }): { onSelectMethod: (method: SelectedMethod) => void; dialog: ReactNode } {
@@ -206,19 +210,27 @@ export function useMethodChange({
     });
   }
 
-  async function createSibling(intent: MethodChangeIntent) {
+  async function createSibling(
+    intent: MethodChangeIntent,
+    sourceOrigin: DraftOrigin | null,
+  ) {
     const plan = planSiblingRequest(intent, currentTree());
     if (!plan) return;
+    const isLatest = claimNavigation();
     try {
       await addItem(plan.collectionId, plan.parentId, plan.item);
     } catch {
       return;
     }
-    const state = workflowStore.getState();
-    const originNow = state.draftOrigin;
-    if (state.draft?.protocol !== "grpc" || !originNow) return;
-    if (originNow.collectionId !== intent.collectionId) return;
-    if (originNow.requestId !== intent.requestId) return;
+    const { draft: now, draftOrigin } = workflowStore.getState();
+    if (
+      !isLatest() ||
+      draftOrigin !== sourceOrigin ||
+      !draftStillAt(now, draftOrigin, intent)
+    )
+      return;
+    // The sibling holds the copied input. Keep later input that cannot be saved.
+    if (draftNeedsSave() && !deepEqual(ownedCopy(now), intent.copy)) return;
     openSaved(intent.collectionId, plan.saved);
   }
 
@@ -233,7 +245,7 @@ export function useMethodChange({
     const task =
       outcome === "change"
         ? startMethodApply(live, intent.to)
-        : createSibling(intent);
+        : createSibling(intent, draftOrigin);
     void task.finally(() => finishMethodChange(token));
   }
 

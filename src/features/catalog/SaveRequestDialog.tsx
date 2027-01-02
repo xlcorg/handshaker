@@ -283,7 +283,7 @@ export function SaveRequestDialog(props: SaveRequestDialogProps) {
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{messages.catalog.saveDialog.cancel}</Button>
-          <Button onClick={submit} disabled={busy || (!originBound && !target)}>{messages.catalog.saveDialog.save}</Button>
+          <Button onClick={() => void submit().catch(() => {})} disabled={busy || (!originBound && !target)}>{messages.catalog.saveDialog.save}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

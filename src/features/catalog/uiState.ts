@@ -17,6 +17,16 @@ import type { LinksPlacementIpc, UiStateIpc } from "@/ipc/bindings";
  */
 const DEFAULTS: UiStateIpc = { sort_key: null, active_request: null, links_placement: "strip" };
 let cache: UiStateIpc = DEFAULTS;
+/** Every change of this session. A load that started earlier must not undo it. */
+let changes: Partial<UiStateIpc> | null = null;
+
+/** Rust runs commands concurrently, so the next one starts after the previous reply. */
+let tail: Promise<unknown> = Promise.resolve();
+function inOrder<T>(work: () => Promise<T>): Promise<T> {
+  const run = tail.then(work);
+  tail = run.catch(() => {});
+  return run;
+}
 
 const listeners = new Set<() => void>();
 function emit(): void {
@@ -25,7 +35,8 @@ function emit(): void {
 
 /** Load the persisted UI state from the backend and seed the cache. */
 export async function loadUiState(): Promise<UiStateIpc> {
-  cache = await ipc.appSettingsGet();
+  const loaded = await inOrder(() => ipc.appSettingsGet());
+  cache = changes ? { ...loaded, ...changes } : loaded;
   emit();
   return cache;
 }
@@ -38,8 +49,9 @@ export function readUiState(): UiStateIpc {
 /** Merge `patch` into the cache and persist the FULL merged object (no clobber). */
 export async function patchUiState(patch: Partial<UiStateIpc>): Promise<void> {
   cache = { ...cache, ...patch };
+  changes = { ...changes, ...patch };
   emit();
-  await ipc.appSettingsSet(cache);
+  await inOrder(() => ipc.appSettingsSet(cache));
 }
 
 /** Subscribe to cache changes (load + patch). Returns an unsubscribe fn. */
@@ -58,5 +70,7 @@ export function useLinksPlacement(): LinksPlacementIpc {
 /** Test-only: reset the module-level cache between tests. */
 export function resetUiState(): void {
   cache = DEFAULTS;
+  changes = null;
+  tail = Promise.resolve();
   emit();
 }

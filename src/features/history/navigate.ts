@@ -16,6 +16,9 @@ export interface HistoryNavDeps {
   /** WorkflowApp's `guardedRun`: a dirty unbound draft defers the action to the discard
    *  dialog, and Cancel drops it. */
   guard: (action: () => void) => void;
+  /** WorkflowApp's `claimNavigation`: makes this the user's latest request to navigate.
+   *  The result tells whether it still is. */
+  claim: () => () => boolean;
   /** Close an open collection overview so Focus is visible. */
   revealFocus: () => void;
   bumpUsage: BumpUsage;
@@ -24,7 +27,10 @@ export interface HistoryNavDeps {
 /** Open a recorded call in Focus, or open it and send it once (`rerun`). Opening never
  *  sends. The new execution is a new record. */
 export async function openHistoryCall(id: string, intent: HistoryIntent, deps: HistoryNavDeps): Promise<void> {
+  const isLatest = deps.claim();
   const record = await historyStore.load(id);
+  // A newer open wins over a record that loads late. A rerun was asked to send, so it stays.
+  if (intent === "open" && !isLatest()) return;
   if (!record) {
     toast.error(messages.history.toast.unavailable);
     return;

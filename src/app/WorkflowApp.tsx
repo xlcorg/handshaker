@@ -69,6 +69,13 @@ import {
   type HistoryIntent,
 } from "@/features/history/navigate";
 
+/** One opening of the Save dialog. A save can outlive the opening that submitted it. */
+interface SaveSession {
+  id: number;
+  /** The action to continue with once this opening has saved the draft. */
+  next: (() => void) | null;
+}
+
 export function WorkflowApp() {
   const wf = useActiveWorkflow();
   const draft = useDraft();
@@ -93,6 +100,7 @@ export function WorkflowApp() {
     setPanelId(id);
   }, []);
   const [saveOpen, setSaveOpen] = useState(false);
+  const [saveSession, setSaveSession] = useState<SaveSession>({ id: 0, next: null });
   const [discardOpen, setDiscardOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [prefs, setPref] = usePrefs();
@@ -100,6 +108,11 @@ export function WorkflowApp() {
   const sidebarPanelRef = useRef<PanelImperativeHandle>(null);
   // The open-request/new-draft action deferred while the discard confirm is up.
   const pendingOpenRef = useRef<(() => void) | null>(null);
+  // The session of the open Save dialog, null while it is closed.
+  const liveSaveRef = useRef<SaveSession | null>(null);
+  // The newest session whose save is bound to a draft. An older reply must not rebind it.
+  const boundSaveRef = useRef(0);
+  const navigationRef = useRef(0);
   // Restore the persisted active request exactly once, after the tree first loads.
   const restoredRef = useRef(false);
 
@@ -138,6 +151,28 @@ export function WorkflowApp() {
     void envActiveGet().then((name) => workflowStore.hydrateEnv(name));
   }, []);
 
+  /** Take the turn of the user's latest request to navigate, at the time of the request.
+   *  The result tells whether an action that had to wait may still run. Every user action
+   *  that can open another draft has to claim. The draft in Focus says nothing about the
+   *  order, because the startup restore or an earlier slow action can have put it there. */
+  function claimNavigation(): () => boolean {
+    const turn = ++navigationRef.current;
+    if (liveSaveRef.current) liveSaveRef.current.next = null;
+    return () => turn === navigationRef.current;
+  }
+
+  /** Open the Save dialog. One that is already open keeps its input. */
+  function openSave(next: (() => void) | null = null) {
+    if (liveSaveRef.current) {
+      if (next) liveSaveRef.current.next = next;
+      return;
+    }
+    const session = { id: saveSession.id + 1, next };
+    liveSaveRef.current = session;
+    setSaveSession(session);
+    setSaveOpen(true);
+  }
+
   // Run an open action, but confirm first if it would drop a dirty *unbound* draft (spec §6).
   function guardedRun(action: () => void) {
     const st = workflowStore.getState();
@@ -147,6 +182,11 @@ export function WorkflowApp() {
     } else {
       action();
     }
+  }
+
+  function navigate(action: () => void) {
+    claimNavigation();
+    guardedRun(action);
   }
 
   // Save / new / sidebar are bubble rows (Ctrl or Cmd, Shift and Alt still match).
@@ -159,8 +199,7 @@ export function WorkflowApp() {
       run: () => {
         const st = workflowStore.getState();
         if (st.draft && (st.draftOrigin === null || draftNeedsSave())) {
-          pendingOpenRef.current = null;
-          setSaveOpen(true);
+          openSave();
         }
       },
     }),
@@ -168,7 +207,7 @@ export function WorkflowApp() {
       capture: false,
       optional: ["alt", "shift"],
       run: () => {
-        guardedRun(() => {
+        navigate(() => {
           setPanelCollectionId(null);
           newRequestDraft();
         });
@@ -207,19 +246,20 @@ export function WorkflowApp() {
     if (wf.activeStepId) setPanelCollectionId(null);
   }, [wf.activeStepId, setPanelCollectionId]);
 
-  // Restore the last-open request once the tree is available. Uses the DIRECT
-  // open (not the discard guard): at startup there is no draft to protect.
+  // Restore the last-open request once the tree is available. A draft opened before the
+  // settings arrive is newer, so it stays.
   useEffect(() => {
     if (restoredRef.current || cat.tree.length === 0) return;
     restoredRef.current = true;
     void loadUiState().then((s) => {
-      if (!s.active_request) return;
+      if (!s.active_request || workflowStore.getState().draft) return;
       const req = findSavedRequest(
         cat.tree,
         s.active_request.collection_id,
         s.active_request.item_id,
       );
-      if (req) openSavedRequest(s.active_request.collection_id, req);
+      if (!req) return;
+      openSavedRequest(s.active_request.collection_id, req);
     });
   }, [cat.tree]);
 
@@ -228,7 +268,10 @@ export function WorkflowApp() {
     : null;
 
   // Save the current unbound draft as a new request, bind its origin, then run any pending open.
-  async function handleSave(dest: SaveDestination & { name: string }) {
+  async function handleSave(
+    session: SaveSession,
+    dest: SaveDestination & { name: string },
+  ) {
     const current = workflowStore.getState().draft;
     if (!current) return;
     const id = await saveNewRequest(cat, current, dest);
@@ -236,7 +279,11 @@ export function WorkflowApp() {
       (c) => c.id === dest.collectionId,
     )?.name;
     // The draft can be gone after a slow save. Never bind its replacement to this copy.
-    if (workflowStore.getState().draft?.id === current.id) {
+    if (
+      workflowStore.getState().draft?.id === current.id &&
+      session.id >= boundSaveRef.current
+    ) {
+      boundSaveRef.current = session.id;
       bindCreatedDraft(
         {
           collectionId: dest.collectionId,
@@ -246,11 +293,15 @@ export function WorkflowApp() {
         },
         templateOf(current),
       );
+      void patchUiState({
+        active_request: { collection_id: dest.collectionId, item_id: id },
+      });
     }
     await cat.reload();
-    const pending = pendingOpenRef.current;
-    pendingOpenRef.current = null;
-    pending?.();
+    // A cancelled save must not continue the dialog that is open now.
+    if (liveSaveRef.current !== session) return;
+    // Input typed during the save can be in conflict by now, so check again.
+    if (session.next) guardedRun(session.next);
   }
 
   const grpcDraft = draft?.protocol === "grpc" ? draft : null;
@@ -266,7 +317,7 @@ export function WorkflowApp() {
 
   // Opening a request / starting a new draft must reveal Focus — close any open overview first.
   const openRequest = (collectionId: string, req: SavedRequestIpc) =>
-    guardedRun(() => {
+    navigate(() => {
       setPanelCollectionId(null);
       openSavedRequest(collectionId, req);
       // Record the now-open request so it is restored next launch (inside the guard
@@ -278,13 +329,13 @@ export function WorkflowApp() {
 
   // Quick «+» on a MethodPicker row: save by recommendation and open the result.
   async function quickAddMethod(service: string, method: string) {
-    const draft = workflowStore.getState().draft;
+    const isLatest = claimNavigation();
+    const { draft, draftOrigin } = workflowStore.getState();
     const current = draft?.protocol === "grpc" ? draft : null;
     const address = current?.address ?? "";
     // Save into the collection of the request the user is editing (origin); a brand-new
     // unbound draft has no origin → planQuickAdd falls back to the first collection.
-    const originCollectionId =
-      workflowStore.getState().draftOrigin?.collectionId ?? null;
+    const originCollectionId = draftOrigin?.collectionId ?? null;
     const plan = planQuickAdd(
       cat.tree,
       service,
@@ -334,17 +385,18 @@ export function WorkflowApp() {
     toast.success(
       messages.workflow.toast.savedTo(plan.collectionName, plan.folderName),
     );
-    openRequest(collectionId, saved);
+    // The user can have opened something else during a slow save.
+    if (isLatest()) openRequest(collectionId, saved);
   }
 
   const addRequest = () =>
-    guardedRun(() => {
+    navigate(() => {
       setPanelCollectionId(null);
       newRequestDraft();
     });
 
   const addHttpRequest = () =>
-    guardedRun(() => {
+    navigate(() => {
       setPanelCollectionId(null);
       newHttpRequestDraft();
     });
@@ -353,6 +405,7 @@ export function WorkflowApp() {
     void openHistoryCall(id, intent, {
       tree: cat.currentTree,
       guard: guardedRun,
+      claim: claimNavigation,
       revealFocus: () => setPanelCollectionId(null),
       bumpUsage: cat.bumpUsage,
     });
@@ -410,11 +463,8 @@ export function WorkflowApp() {
                     />
                   ) : (
                     <FocusView
-                      onRequestSave={() => {
-                        // A direct save is not a continuation of a deferred open — drop any pending action.
-                        pendingOpenRef.current = null;
-                        setSaveOpen(true);
-                      }}
+                      claimNavigation={claimNavigation}
+                      onRequestSave={() => openSave()}
                       onQuickAddMethod={(service, method) =>
                         void quickAddMethod(service, method).catch(() => {})
                       }
@@ -426,18 +476,21 @@ export function WorkflowApp() {
           </ResizablePanelGroup>
         </SidebarProvider>
 
+        {/* The key gives each opening its own fields and its own busy state. */}
         <SaveRequestDialog
+          key={saveSession.id}
           open={saveOpen}
           onOpenChange={(o) => {
-            setSaveOpen(o);
-            if (!o) pendingOpenRef.current = null;
+            if (o || liveSaveRef.current !== saveSession) return;
+            liveSaveRef.current = null;
+            setSaveOpen(false);
           }}
           collections={cat.tree}
           defaultName={defaultName}
           draftService={grpcDraft?.service ?? ""}
           draftMethod={draftMethod}
           draftAddress={draftAddress}
-          onSave={handleSave}
+          onSave={(dest) => handleSave(saveSession, dest)}
           existingLocations={
             grpcDraft
               ? findSavedLocations(cat.tree, {
@@ -458,8 +511,10 @@ export function WorkflowApp() {
             a?.();
           }}
           onSaveFirst={() => {
+            const next = pendingOpenRef.current;
+            pendingOpenRef.current = null;
             setDiscardOpen(false);
-            setSaveOpen(true);
+            openSave(next);
           }}
         />
 
