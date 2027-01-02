@@ -46,6 +46,7 @@ Thumbs.db
 .idea/
 # Local worktrees, settings and scratch notes
 .claude/
+/.factory/
 /.scratch/
 # codegraph local index/daemon artifacts
 .codegraph/

@@ -56,3 +56,13 @@ Follow [.editorconfig](.editorconfig) with LF, final newlines and two spaces for
 Write code, specifications, plans, tickets and commits in English. Use scoped Conventional Commits such as `fix(tls): handle expired certificates`. Omit attribution and other trailers. Check the commit messages before pushing. CI rejects `Co-authored-by` anywhere in a commit message.
 
 Squash work-in-progress commits into one cohesive commit per feature before merging into `main`. Keep independent changes and release bumps separate. Describe behavior changes in PRs, link relevant issues or specs, report validation and include screenshots for visible UI changes.
+
+<!-- factory-memory:begin -->
+## Factory
+
+[Project memory](.factory/MEMORY.md) · [Worker route](.factory/environments.md)
+<!-- factory-memory:end -->
+
+Builder target for builds and repairs — `{"providerInstanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"medium"}}`
+
+Verifier target for QA and rechecks — `{"providerInstanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"ultra"}}`
