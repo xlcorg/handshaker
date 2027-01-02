@@ -1,6 +1,9 @@
 import { AlertCircle } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
+import { messages } from "@/lib/messages";
+
+const m = messages.catalog.overview.tls;
 
 export interface TlsState {
   enabled: boolean;
@@ -22,9 +25,9 @@ export function TlsBlock({ enabled, skipVerify, onChange }: TlsBlockProps) {
           onCheckedChange={(checked) => onChange({ enabled: checked, skipVerify })}
         />
         <div className="min-w-0">
-          <div className="text-[12.5px] text-foreground/90">Use TLS by default</div>
+          <div className="text-[12.5px] text-foreground/90">{m.enable}</div>
           <div className="text-[11px] text-muted-foreground/70">
-            New requests in this collection start with TLS enabled.
+            {m.enableHint}
           </div>
         </div>
       </div>
@@ -42,12 +45,12 @@ export function TlsBlock({ enabled, skipVerify, onChange }: TlsBlockProps) {
         />
         <div className="min-w-0">
           <div className="text-[12.5px] text-foreground/90 flex items-center gap-1.5">
-            Skip certificate verification
+            {m.skipVerify}
           </div>
           <div className="text-[11px] text-muted-foreground/70">
             {enabled
-              ? "Accept self-signed or mismatched certs."
-              : "Enable TLS to configure verification."}
+              ? m.skipVerifyHint
+              : m.skipVerifyDisabled}
           </div>
         </div>
       </div>
@@ -58,7 +61,7 @@ export function TlsBlock({ enabled, skipVerify, onChange }: TlsBlockProps) {
             <AlertCircle size={13} />
           </span>
           <p className="text-[11px] text-warn/90 leading-relaxed">
-            Connections won't validate server certificates. Use only for local or trusted endpoints.
+            {m.skipVerifyWarning}
           </p>
         </div>
       )}

@@ -4,13 +4,11 @@ import type { ItemIpc } from "@/ipc/bindings";
 
 vi.mock("@/ipc/client", () => ({
   ipc: {
-    collectionList: vi.fn().mockResolvedValue([{ id: "c1", name: "C1" }]),
-    collectionGet: vi.fn().mockResolvedValue({
-      id: "c1", name: "C1", items: [], variables: {}, auth: { kind: "none" },
+    catalogSnapshot: vi.fn().mockResolvedValue({ revision: 1, collections: [{
+      id: "c1", name: "C1", items: [], variables: [], auth: { kind: "none" },
       default_tls: false, skip_tls_verify: false, pinned: false, description: null, created_at: 0,
-    }),
+    }] }),
     collectionAddItem: vi.fn().mockResolvedValue(undefined),
-    collectionUpsert: vi.fn().mockResolvedValue(undefined),
   },
 }));
 

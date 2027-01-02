@@ -22,10 +22,11 @@ use commands::collection_history::{
     restore_collection_version, save_collection_version,
 };
 use commands::collection::{
-    catalog_initialize, catalog_snapshot, collection_add_item, collection_bump_usage, collection_delete, collection_delete_item,
-    collection_duplicate_item, collection_get, collection_list, collection_move_item,
-    collection_move_item_across, collection_rename_item, collection_restore_item, collection_set_expanded,
-    collection_set_node_auth, collection_set_variables, collection_upsert,
+    catalog_initialize, catalog_snapshot, collection_add_item, collection_bump_usage,
+    collection_create, collection_delete, collection_delete_item, collection_duplicate_item,
+    collection_edit, collection_get, collection_list, collection_move_item,
+    collection_move_item_across, collection_rename_item, collection_restore_item,
+    collection_set_expanded, collection_set_node_auth, collection_set_variables,
 };
 use commands::env::{env_active_get, env_active_set, env_delete, env_list, env_rename, env_reorder, env_upsert};
 use commands::events::{CatalogChanged,AgentPresenceChanged, ContractUpdated, HistoryChanged, HistoryRecordFailed};
@@ -89,7 +90,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             restore_collection_version,
             collection_list,
             collection_get,
-            collection_upsert,
+            collection_create,
+            collection_edit,
             collection_delete,
             collection_set_variables,
             collection_add_item,

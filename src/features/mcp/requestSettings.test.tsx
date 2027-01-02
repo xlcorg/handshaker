@@ -106,7 +106,7 @@ describe("per-request MCP settings", () => {
     const user = userEvent.setup();
     renderWithProvider(
       <HttpRequestTabs
-        draftId="d1"
+        seedKey="d1"
         template={EMPTY_HTTP_TEMPLATE}
         collection={null}
         onChange={vi.fn()}

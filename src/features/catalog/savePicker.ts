@@ -24,7 +24,7 @@ function emptyCollection(id: string, name: string): CollectionIpc {
     id,
     name,
     items: [],
-    variables: {},
+    variables: [],
     auth: { kind: "none" },
     default_tls: false,
     skip_tls_verify: false,

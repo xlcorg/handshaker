@@ -17,7 +17,7 @@ function r(ui: ReactElement) {
 }
 
 describe("overview sub-components (ports)", () => {
-  it("COTabs switches the active tab", () => {
+  it("COTabs reports a switch, but not a click on the active tab", () => {
     const onChange = vi.fn();
     render(
       <COTabs
@@ -29,6 +29,8 @@ describe("overview sub-components (ports)", () => {
         ]}
       />,
     );
+    fireEvent.click(screen.getByText("Overview"));
+    expect(onChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Variables"));
     expect(onChange).toHaveBeenCalledWith("variables");
   });

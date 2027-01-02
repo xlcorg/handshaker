@@ -1,6 +1,5 @@
-import type { ItemIpc, RequestTemplateIpc, SavedRequestIpc } from "@/ipc/bindings";
+import type { ItemIpc, SavedRequestIpc } from "@/ipc/bindings";
 import type { Draft } from "@/features/workflow/model";
-import type { DraftOrigin } from "@/features/workflow/store";
 import { newId } from "@/lib/ids";
 import { templateOf } from "./mapping";
 import type { UseCatalogTree } from "./useCatalogTree";
@@ -45,14 +44,4 @@ export async function saveNewRequest(
     template: templateOf(draft),
   });
   return id;
-}
-
-/** Persist edits to an origin-bound draft. Writes only the template, so id, name and
- *  usage stay as stored. `updateItemContent` is the hook method. */
-export async function autosaveDraft(
-  updateItemContent: (collectionId: string, itemId: string, content: RequestTemplateIpc) => Promise<void>,
-  origin: DraftOrigin,
-  draft: Draft,
-): Promise<void> {
-  await updateItemContent(origin.collectionId, origin.requestId, templateOf(draft));
 }

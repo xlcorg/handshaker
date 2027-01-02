@@ -13,7 +13,7 @@ export interface DraftOrigin {
   requestName?: string;
 }
 
-const CONTENT_KEYS = ["address", "tls", "service", "method", "auth", "requestJson", "metadata"] as const;
+export const CONTENT_KEYS = ["address", "tls", "service", "method", "auth", "requestJson", "metadata"] as const;
 
 /** True when a draft patch changes saved content (so an unbound draft becomes dirty). */
 export function isContentPatch(patch: Partial<Step>): boolean {
@@ -26,11 +26,13 @@ export interface WorkflowState {
   draft: Draft | null;
   draftOrigin: DraftOrigin | null;
   draftDirty: boolean;
+  /** Changes when the open draft's content is replaced, so its editors drop local input. */
+  draftSeed: number;
 }
 
 function initialState(): WorkflowState {
   const wf = newWorkflow("workflow-1");
-  return { workflows: [wf], activeWorkflowId: wf.id, draft: null, draftOrigin: null, draftDirty: false };
+  return { workflows: [wf], activeWorkflowId: wf.id, draft: null, draftOrigin: null, draftDirty: false, draftSeed: 0 };
 }
 
 let state: WorkflowState = initialState();
@@ -78,6 +80,22 @@ export const workflowStore = {
   detachCatalogDraft() {
     if (!state.draftOrigin || !state.draft) return;
     state = { ...state, draft: { ...state.draft, collectionId: null }, draftOrigin: null, draftDirty: true };
+    emit();
+  },
+  /** Show newly saved content in the open draft. Its id and last response stay, so the
+   *  editors keep their focus, and the new seed refills their edit buffers. */
+  replaceDraftContent(fresh: Draft) {
+    const draft = state.draft;
+    if (!draft) return;
+    let next: Draft = fresh;
+    if (draft.protocol === "http" && fresh.protocol === "http") {
+      next = { ...draft, template: fresh.template };
+    } else if (draft.protocol === "grpc" && fresh.protocol === "grpc") {
+      const content = Object.fromEntries(CONTENT_KEYS.map((key) => [key, fresh[key]]));
+      next = { ...draft, ...content };
+    }
+    delete next.literals;
+    state = { ...state, draft: next, draftSeed: state.draftSeed + 1 };
     emit();
   },
   setDraftOrigin(origin: DraftOrigin | null) {

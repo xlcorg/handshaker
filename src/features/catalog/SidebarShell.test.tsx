@@ -54,7 +54,7 @@ function req(id: string, name = id): Extract<ItemIpc, { type: "request" }> {
 }
 function col(id: string, name = id, items: ItemIpc[] = []): CollectionIpc {
   return {
-    id, name, items, variables: {}, auth: { kind: "none" }, default_tls: false,
+    id, name, items, variables: [], auth: { kind: "none" }, default_tls: false,
     skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: true,
   };
 }

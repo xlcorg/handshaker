@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEditBuffer } from "@/features/edit/useEditBuffer";
 import type {
   HttpBodyIpc,
   MetadataRowIpc,
@@ -14,7 +14,11 @@ import { messages } from "@/lib/messages";
 type BodyKind = HttpBodyIpc["kind"];
 const KINDS: readonly BodyKind[] = ["none", "json", "text", "form"];
 
+type SessionBody = { text: string; fields: MetadataRowIpc[] };
+
 export interface HttpBodyEditorProps {
+  /** Forgets the text and fields of the other modes when it changes. */
+  seedKey: string;
   body: HttpBodyIpc;
   onChange: (body: HttpBodyIpc) => void;
   onSubmit?: () => void;
@@ -24,6 +28,7 @@ export interface HttpBodyEditorProps {
 }
 
 export function HttpBodyEditor({
+  seedKey,
   body,
   onChange,
   onSubmit,
@@ -31,8 +36,10 @@ export function HttpBodyEditor({
   resolver,
   resolveKey,
 }: HttpBodyEditorProps) {
-  const [sessionBody, setSessionBody] = useState<{ text: string; fields: MetadataRowIpc[] }>(
-    () => sessionBodyOf(body, { text: "", fields: [] }),
+  const [sessionBody, setSessionBody] = useEditBuffer(
+    seedKey,
+    body,
+    (saved) => sessionBodyOf(saved, { text: "", fields: [] }),
   );
   const switchTo = (kind: BodyKind) => {
     if (kind === body.kind) return;
@@ -107,8 +114,8 @@ export function HttpBodyEditor({
 
 function sessionBodyOf(
   body: HttpBodyIpc,
-  prev: { text: string; fields: MetadataRowIpc[] },
-) {
+  prev: SessionBody,
+): SessionBody {
   switch (body.kind) {
     case "none":
       return prev;

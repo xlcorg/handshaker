@@ -13,6 +13,7 @@ import { cancelHttpCall, recordedDispatch } from "@/features/workflow/callLifecy
 import { FocusSplit } from "@/features/workflow/FocusSplit";
 import {
   useActiveWorkflow,
+  useWorkflowState,
   workflowStore,
   type DraftOrigin,
 } from "@/features/workflow/store";
@@ -32,6 +33,7 @@ export interface HttpPanelProps {
 
 export function HttpPanel({ draft, origin, originVars }: HttpPanelProps) {
   const envName = useActiveWorkflow().envName;
+  const { draftSeed } = useWorkflowState();
   const { bumpUsage, tree } = useCatalog();
   const envRevision = useEnvRevision();
   const key = resolveKey({
@@ -104,7 +106,7 @@ export function HttpPanel({ draft, origin, originVars }: HttpPanelProps) {
       <FocusSplit
         request={
           <HttpRequestTabs
-            draftId={draft.id}
+            seedKey={`${draft.id}/${draftSeed}`}
             template={draft.template}
             collection={collection}
             onChange={edit}

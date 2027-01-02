@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { FocusView } from "@/features/workflow/FocusView";
 import {
@@ -31,7 +31,10 @@ import { SaveRequestDialog } from "@/features/catalog/SaveRequestDialog";
 import { DiscardDraftDialog } from "@/features/catalog/DiscardDraftDialog";
 import { needsDiscardConfirm } from "@/features/catalog/discardGuard";
 import { addRequestTree, saveNewRequest, type SaveDestination } from "@/features/catalog/save";
-import { useAutosaveDraft } from "@/features/catalog/useAutosaveDraft";
+import { catalogEdits } from "@/features/catalog/catalogEdits";
+import { templateOf } from "@/features/catalog/mapping";
+import { CatalogNotices } from "@/features/catalog/CatalogNotices";
+import { bindCreatedDraft, draftNeedsSave, installDraftAutosave } from "@/features/catalog/draftAutosave";
 import { findSavedLocations } from "@/features/catalog/grouping";
 import { planQuickAdd } from "@/features/catalog/quickAdd";
 import { CommandPalette } from "@/features/catalog/CommandPalette";
@@ -82,9 +85,13 @@ export function WorkflowApp() {
       setSettingsOpen(true);
     });
   }, [mcp]);
-  const [panelCollectionId, setPanelCollectionId] = useState<string | null>(
-    null,
-  );
+  const [panelCollectionId, setPanelId] = useState<string | null>(null);
+  // Opening, switching or closing the overview leaves an editor. Hand off its latest
+  // change before React unmounts it, and navigate without waiting.
+  const setPanelCollectionId = useCallback((id: string | null) => {
+    void catalogEdits.flush();
+    setPanelId(id);
+  }, []);
   const [saveOpen, setSaveOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -96,8 +103,8 @@ export function WorkflowApp() {
   // Restore the persisted active request exactly once, after the tree first loads.
   const restoredRef = useRef(false);
 
-  // Debounced autosave of an origin-bound draft on every content edit (spec §6).
-  useAutosaveDraft(cat.updateItemContent);
+  // Autosave of an origin-bound draft on every content edit (spec §6).
+  useEffect(() => installDraftAutosave(), []);
   // Refresh execution revisions and effective grants after either writer commits.
   const refreshGrants = mcp?.reload;
   useEffect(() => {
@@ -134,7 +141,7 @@ export function WorkflowApp() {
   // Run an open action, but confirm first if it would drop a dirty *unbound* draft (spec §6).
   function guardedRun(action: () => void) {
     const st = workflowStore.getState();
-    if (needsDiscardConfirm(st.draftOrigin, st.draftDirty)) {
+    if (needsDiscardConfirm(st.draftOrigin, st.draftDirty, draftNeedsSave())) {
       pendingOpenRef.current = action;
       setDiscardOpen(true);
     } else {
@@ -151,7 +158,7 @@ export function WorkflowApp() {
       optional: ["alt", "shift"],
       run: () => {
         const st = workflowStore.getState();
-        if (st.draft && st.draftOrigin === null) {
+        if (st.draft && (st.draftOrigin === null || draftNeedsSave())) {
           pendingOpenRef.current = null;
           setSaveOpen(true);
         }
@@ -198,7 +205,7 @@ export function WorkflowApp() {
 
   useEffect(() => {
     if (wf.activeStepId) setPanelCollectionId(null);
-  }, [wf.activeStepId]);
+  }, [wf.activeStepId, setPanelCollectionId]);
 
   // Restore the last-open request once the tree is available. Uses the DIRECT
   // open (not the discard guard): at startup there is no draft to protect.
@@ -228,12 +235,18 @@ export function WorkflowApp() {
     const collectionName = dest.newCollection ?? cat.tree.find(
       (c) => c.id === dest.collectionId,
     )?.name;
-    workflowStore.setDraftOrigin({
-      collectionId: dest.collectionId,
-      requestId: id,
-      collectionName,
-      requestName: dest.name,
-    });
+    // The draft can be gone after a slow save. Never bind its replacement to this copy.
+    if (workflowStore.getState().draft?.id === current.id) {
+      bindCreatedDraft(
+        {
+          collectionId: dest.collectionId,
+          requestId: id,
+          collectionName,
+          requestName: dest.name,
+        },
+        templateOf(current),
+      );
+    }
     await cat.reload();
     const pending = pendingOpenRef.current;
     pendingOpenRef.current = null;
@@ -392,8 +405,6 @@ export function WorkflowApp() {
                   {panelCollection ? (
                     <CollectionOverview
                       collection={panelCollection}
-                      restoreRevision={cat.restored[panelCollection.id]}
-                      onChanged={() => void cat.reload()}
                       onSelectRequest={openRequest}
                       onClose={() => setPanelCollectionId(null)}
                     />
@@ -490,6 +501,7 @@ export function WorkflowApp() {
           onDismiss={update.dismiss}
         />
         <AppVersionBadge />
+        <CatalogNotices />
         <Toaster />
       </div>
     </UpdaterProvider>

@@ -266,6 +266,7 @@ impl Transaction {
 
     fn publish(
         self,
+        profile: &Path,
         store: &dyn CollectionStore,
         reason: &str,
         checkout: Option<Uuid>,
@@ -292,9 +293,12 @@ impl Transaction {
             version,
             reason: reason.into(),
         };
-        store
-            .commit_catalog(batch, &|| false)
-            .map_err(|err| CoreError::Persistence(err.message))?;
+        store.commit_catalog(batch, &|| false).map_err(|err| {
+            // A rolled back import removes its journal, so later writes can go on.
+            storage::require_ready(&profile.join("collections"))
+                .err()
+                .unwrap_or(CoreError::Persistence(err.message))
+        })?;
         Ok(self.outcome)
     }
 }
@@ -308,7 +312,7 @@ pub fn commit(
     after: Vec<Collection>,
     reason: &str,
 ) -> Result<Outcome> {
-    prepare_desktop(profile, store, before, after)?.publish(store, reason, None, &[])
+    prepare_desktop(profile, store, before, after)?.publish(profile, store, reason, None, &[])
 }
 
 /// A mixed import has one commit point. Hold the environment lock across
@@ -331,10 +335,11 @@ pub fn commit_import(
         return Ok((transaction.outcome, added, updated));
     }
     if imported.is_empty() {
-        return Ok((transaction.publish(store, "import", None, &[])?, 0, 0));
+        let outcome = transaction.publish(profile, store, "import", None, &[])?;
+        return Ok((outcome, 0, 0));
     }
     let pending = env_store.prepare_import(imported)?;
-    let outcome = transaction.publish(store, "import", None, &pending.next)?;
+    let outcome = transaction.publish(profile, store, "import", None, &pending.next)?;
     let (added, updated) = pending.publish();
     Ok((outcome, added, updated))
 }
@@ -345,6 +350,8 @@ fn prepare_desktop(
     before: Vec<Collection>,
     after: Vec<Collection>,
 ) -> Result<Transaction> {
+    // Even an unchanged save must not report success over a pending journal.
+    storage::require_ready(&profile.join("collections"))?;
     let live = store.catalog_snapshot();
     let mut seen = HashSet::new();
     let mut base = vec![];
@@ -578,8 +585,8 @@ pub fn restore(
     }
     match preview.checkout {
         Some(id) if !preview.reset || !preview.unchanged => {
-            transaction.publish(store, "checkout", Some(id), &[])
+            transaction.publish(profile, store, "checkout", Some(id), &[])
         }
-        _ => transaction.publish(store, "restore", None, &[]),
+        _ => transaction.publish(profile, store, "restore", None, &[]),
     }
 }

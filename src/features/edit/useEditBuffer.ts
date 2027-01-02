@@ -3,7 +3,8 @@ import { useState } from "react";
 /**
  * Local edit state for a form that persists on change.
  *
- * Reseed runs only when `seedKey` changes (the collection identity). A new
+ * Reseed runs only when `seedKey` changes: the identity of the edited target, with a
+ * revision when its content can be replaced in place. A new
  * `server` value with the same key — a persist→reload echo — does not replace
  * the edit. Normalization stays in `toEdit` and the persist mapper.
  */

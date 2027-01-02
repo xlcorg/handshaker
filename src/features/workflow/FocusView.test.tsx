@@ -164,7 +164,7 @@ describe("FocusView Save affordance", () => {
     );
     renderFV(<FocusView onRequestSave={vi.fn()} />);
     expect(screen.getByTestId("autosave-status")).toHaveAccessibleName(
-      messages.workflow.focus.saved,
+      messages.catalog.edits.status.saved,
     );
     expect(
       screen.queryByRole("button", { name: messages.workflow.focus.save }),
@@ -221,7 +221,7 @@ describe("FocusView Save affordance", () => {
         pinned: false,
         description: null,
         created_at: 0,
-        variables: {},
+        variables: [],
         auth: { kind: "none" },
         expanded: false,
         items: [
@@ -369,7 +369,7 @@ function collectionWith(items: ItemIpc[]): CollectionIpc[] {
       pinned: false,
       description: null,
       created_at: 0,
-      variables: {},
+      variables: [],
       auth: { kind: "none" },
       expanded: true,
       items,

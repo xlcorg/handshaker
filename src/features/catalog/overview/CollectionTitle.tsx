@@ -3,57 +3,53 @@ import { Pencil, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
+import { messages } from "@/lib/messages";
+
+const m = messages.catalog.overview.name;
 
 interface CollectionTitleProps {
   name: string;
-  onRename: (newName: string) => void;
+  /** `base` is the name shown when the input opened. */
+  onRename: (newName: string, base: string) => void;
 }
 
 export function CollectionTitle({ name, onRename }: CollectionTitleProps) {
-  const [isEdit, setEdit] = useState(false);
-  const [draft, setDraft] = useState(name);
+  const [input, setInput] = useState<{ base: string; text: string } | null>(null);
+  const editing = input !== null;
   const ref = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isEdit && ref.current) {
+    if (editing && ref.current) {
       ref.current.focus();
       ref.current.select();
     }
-  }, [isEdit]);
+  }, [editing]);
 
-  useEffect(() => {
-    if (!isEdit) setDraft(name);
-  }, [name, isEdit]);
+  const cancel = () => setInput(null);
 
-  const commit = () => {
-    onRename(draft.trim() || name);
-    setEdit(false);
-  };
-
-  const cancel = () => {
-    setDraft(name);
-    setEdit(false);
-  };
-
-  if (isEdit) {
+  if (input) {
+    const commit = () => {
+      onRename(input.text.trim() || input.base, input.base);
+      setInput(null);
+    };
     return (
       <div className="flex items-center gap-1.5 min-w-0">
         <Input
           ref={ref}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          value={input.text}
+          onChange={(e) => setInput({ ...input, text: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === "Enter") commit();
             if (e.key === "Escape") cancel();
           }}
           className="h-7 text-[14px] font-semibold w-[260px] px-2"
         />
-        <Tooltip content="Save (↵)">
+        <Tooltip content={m.saveHint}>
           <Button size="icon-sm" className="h-7 w-7" onClick={commit}>
             <Check size={14} />
           </Button>
         </Tooltip>
-        <Tooltip content="Cancel (Esc)">
+        <Tooltip content={m.cancelHint}>
           <Button variant="ghost" size="icon-sm" className="h-7 w-7" onClick={cancel}>
             <X size={14} />
           </Button>
@@ -64,7 +60,7 @@ export function CollectionTitle({ name, onRename }: CollectionTitleProps) {
 
   return (
     <button
-      onClick={() => setEdit(true)}
+      onClick={() => setInput({ base: name, text: name })}
       className="group/title inline-flex items-center gap-1.5 min-w-0 rounded px-1 -ml-1 h-7 hover:bg-accent/50 transition-colors"
     >
       <span className="text-[14px] font-semibold tracking-tight truncate">{name}</span>

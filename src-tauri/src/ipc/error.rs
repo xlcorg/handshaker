@@ -78,6 +78,14 @@ pub enum IpcError {
     GrpcStatus { code: i32, message: String },
     NotImplemented { message: String },
     Persistence { message: String },
+    /// The edited catalog target is missing or no longer equals the original.
+    CatalogConflict {
+        message: String,
+    },
+    /// Catalog writes stay paused until a restart recovers the pending commit.
+    RecoveryRequired {
+        message: String,
+    },
     InvalidUrl { problem: UrlProblemIpc },
     InvalidOverride { message: String },
 }
@@ -131,6 +139,12 @@ impl From<CoreError> for IpcError {
             }
             CoreError::NotImplemented(m) => IpcError::NotImplemented { message: m },
             CoreError::Persistence(m) => IpcError::Persistence { message: m },
+            e @ CoreError::CatalogConflict => IpcError::CatalogConflict {
+                message: e.to_string(),
+            },
+            e @ CoreError::RecoveryRequired => IpcError::RecoveryRequired {
+                message: e.to_string(),
+            },
             CoreError::ResolveFailed { unresolved, cycle } => {
                 IpcError::UnresolvedVars { unresolved, cycle }
             }
@@ -177,6 +191,8 @@ mod tests {
             CoreError::GrpcStatus { code: 1, message: "m".into() },
             CoreError::NotImplemented("n".into()),
             CoreError::Persistence("p".into()),
+            CoreError::CatalogConflict,
+            CoreError::RecoveryRequired,
             CoreError::ResolveFailed { unresolved: vec!["v".into()], cycle: None },
             CoreError::DeadlineExceeded { timeout_ms: 5 },
             CoreError::StreamMessageNotFound { request_id: "r".into(), index: 1 },
@@ -193,7 +209,11 @@ mod tests {
             CoreError::InvalidOverride("kind".into()),
         ];
 
-        assert_eq!(cases.len(), 30, "Update this test when CoreError variants change");
+        assert_eq!(
+            cases.len(),
+            32,
+            "Update this test when CoreError variants change"
+        );
 
         for c in cases {
             // Smoke test: From impl must succeed for every variant. If a future CoreError variant

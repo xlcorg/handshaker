@@ -115,8 +115,7 @@ export function replaceItemInTree(
 }
 
 /** Credit one execution to a saved request: increment `use_count` and set `last_used_at`.
- *  Mirrors the backend `collection_bump_usage`; keeps the in-memory tree in sync so a
- *  later whole-collection autosave upsert doesn't clobber the bump with a stale count. */
+ *  Mirrors the backend `collection_bump_usage` until the next refresh. */
 export function bumpUsageInTree(
   tree: CollectionIpc[],
   collectionId: string,

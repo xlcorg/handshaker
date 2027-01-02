@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { newStep } from "@/features/workflow/model";
 import { newHttpStep } from "@/features/http/model";
-import { saveNewRequest, autosaveDraft } from "./save";
+import { saveNewRequest } from "./save";
 
 const draft = newStep({
   address: "h:443", tls: true, service: "p.v1.S", method: "GetX", requestJson: '{"id":"1"}',
@@ -59,14 +59,6 @@ describe("saveNewRequest", () => {
   });
 });
 
-describe("autosaveDraft", () => {
-  it("writes only the draft's template to the origin item", async () => {
-    const updateItemContent = vi.fn().mockResolvedValue(undefined);
-    await autosaveDraft(updateItemContent, { collectionId: "c1", requestId: "r1" }, draft);
-    expect(updateItemContent.mock.calls).toEqual([["c1", "r1", template]]);
-  });
-});
-
 describe("HTTP drafts", () => {
   const httpDraft = {
     ...newHttpStep({
@@ -97,11 +89,5 @@ describe("HTTP drafts", () => {
     expect(addItem.mock.calls).toEqual([
       ["c1", null, { type: "request", id, name: "POST users", last_used_at: null, use_count: 0, template: httpTemplate }],
     ]);
-  });
-
-  it("autosaves an HTTP draft's template to its origin item", async () => {
-    const updateItemContent = vi.fn().mockResolvedValue(undefined);
-    await autosaveDraft(updateItemContent, { collectionId: "c1", requestId: "h1" }, httpDraft);
-    expect(updateItemContent.mock.calls).toEqual([["c1", "h1", httpTemplate]]);
   });
 });

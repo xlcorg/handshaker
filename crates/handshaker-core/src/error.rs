@@ -97,6 +97,12 @@ pub enum CoreError {
     NotImplemented(String),
     #[error("persistence error: {0}")]
     Persistence(String),
+    /// The edited catalog target is missing or no longer equals the original.
+    #[error("The saved value changed. Reload before editing it again.")]
+    CatalogConflict,
+    /// An unfinished commit blocks catalog writes until startup recovers it.
+    #[error("Restart Handshaker to recover the pending catalog change.")]
+    RecoveryRequired,
     /// The resolved HTTP URL cannot be sent. Never echoes the URL (see `UrlProblem`).
     #[error("invalid URL: {problem}")]
     InvalidUrl { problem: UrlProblem },

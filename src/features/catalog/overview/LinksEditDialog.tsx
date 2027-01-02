@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { messages } from "@/lib/messages";
+import { catalogEdits } from "../catalogEdits";
 import { LinksBlock } from "./LinksBlock";
 import type { LinkResolve, LinkRow } from "./linkTarget";
 import type { VarCandidate } from "@/features/vars/candidates";
@@ -24,8 +25,7 @@ export interface LinksEditDialogProps extends LinkResolve {
 }
 
 /** Edit surface for collection links (Edit Environment pattern): the name+URL rows grid,
- *  add and delete. Edits persist through the whole-collection upsert via `onChange` — the
- *  same seam the grid used inline. Presentation-only move; no new persistence path. */
+ *  add and delete. Edits go to the autosave queue via `onChange`. */
 export function LinksEditDialog({
   open,
   onOpenChange,
@@ -35,8 +35,12 @@ export function LinksEditDialog({
   resolveKey,
   variables,
 }: LinksEditDialogProps) {
+  const setOpen = (next: boolean) => {
+    if (!next) void catalogEdits.flush();
+    onOpenChange(next);
+  };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="flex max-h-[85vh] w-full max-w-[min(90vw,720px)] flex-col sm:max-w-[min(90vw,720px)]">
         <DialogHeader>
           <DialogTitle>{m.dialogTitle}</DialogTitle>
@@ -54,7 +58,7 @@ export function LinksEditDialog({
         </div>
 
         <DialogFooter>
-          <Button onClick={() => onOpenChange(false)}>{m.done}</Button>
+          <Button onClick={() => setOpen(false)}>{m.done}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

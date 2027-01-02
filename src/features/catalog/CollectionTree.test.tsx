@@ -22,7 +22,7 @@ function req(id: string): Extract<ItemIpc, { type: "request" }> {
 }
 function col(id: string, items: ItemIpc[]): CollectionIpc {
   return {
-    id, name: id, items, variables: {}, auth: { kind: "none" }, default_tls: false,
+    id, name: id, items, variables: [], auth: { kind: "none" }, default_tls: false,
     skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
   };
 }
@@ -243,7 +243,7 @@ describe("CollectionTree drag auto-expand", () => {
   }
   function ecol(id: string, items: ItemIpc[], expanded: boolean): CollectionIpc {
     return {
-      id, name: id, items, variables: {}, auth: { kind: "none" }, default_tls: false,
+      id, name: id, items, variables: [], auth: { kind: "none" }, default_tls: false,
       skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded,
     };
   }
@@ -330,7 +330,7 @@ describe("CollectionTree persisted expansion", () => {
   }
   function ecol(id: string, items: ItemIpc[], expanded: boolean): CollectionIpc {
     return {
-      id, name: id, items, variables: {}, auth: { kind: "none" }, default_tls: false,
+      id, name: id, items, variables: [], auth: { kind: "none" }, default_tls: false,
       skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded,
     };
   }

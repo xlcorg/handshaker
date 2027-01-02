@@ -6,9 +6,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 
 vi.mock("@/ipc/client", () => ({
   ipc: {
-    collectionUpsert: vi.fn().mockResolvedValue(undefined),
-    collectionSetVariables: vi.fn().mockResolvedValue(undefined),
-    collectionSetNodeAuth: vi.fn().mockResolvedValue(undefined),
     varsResolve: vi.fn(async (t: string) => ({ resolved: t, unresolved_vars: [], cycle_chain: null })),
     openExternal: vi.fn().mockResolvedValue(undefined),
     appSettingsSet: vi.fn().mockResolvedValue(undefined),
@@ -34,14 +31,14 @@ const links: CollectionLinkIpc[] = [
 
 function collection(over: Partial<CollectionIpc> = {}): CollectionIpc {
   return {
-    id: "c1", name: "My Col", items: [], variables: {},
+    id: "c1", name: "My Col", items: [], variables: [],
     auth: { kind: "none" }, default_tls: false, skip_tls_verify: false, pinned: false,
     description: null, created_at: 0, expanded: false, links, ...over,
   };
 }
 
 function props() {
-  return { collection: collection(), onChanged: vi.fn(), onSelectRequest: vi.fn(), onClose: vi.fn() };
+  return { collection: collection(), onSelectRequest: vi.fn(), onClose: vi.fn() };
 }
 
 beforeEach(() => {

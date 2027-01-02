@@ -34,12 +34,30 @@ _Avoid_: обрезать запрос записи (ядро режет тол�
 _Avoid_: путать с executed step — снимком выполненного вызова в памяти; история его не
 питает и не питается им.
 
-**Edit buffer (буфер правки)**:
-Редактируемый блок Collection Overview (Variables, Links, Auth) держит правку в
-локальном буфере: persist на каждое изменение, но обратно из стора буфер
-пересеивается только при смене коллекции — эхо persist→reload и внешние изменения
-открытую правку не затирают.
-_Avoid_: полностью управляемое поле, чьё значение выводится из стора на каждый рендер.
+**Edit buffer**:
+The local state of an edited Collection Overview block (Variables, Links, Auth) or of the
+Auth and Body tabs of an HTTP draft. Every change goes to its edit session. The buffer
+reseeds only when the collection, the draft or the `seed` of the replaced value changes,
+so a save echo never replaces open input. An untouched setting follows the saved value.
+A Variables row without a unique name keeps its last complete entry in the save, and only
+its remove button deletes that entry. A saved name stays reserved for its row until a save
+with the row's new name is sent.
+_Avoid_: a fully controlled field whose value comes from the store on every render.
+
+**Edit session**:
+One editor of one saved target: a collection setting or a whole request template. It lives
+in `src/features/catalog/catalogEdits.ts`, above the editors, and holds the **original**
+(the confirmed value the input started from), the latest input and the unsent changes.
+An accepted save becomes the next original. A failure, conflict or 30 seconds without a
+reply stops the session, and only a reload starts it again. A closed editor's session ends
+with its last save and leaves no draft behind.
+_Avoid_: retrying a write, or taking another writer's value as the original of typed input.
+
+**Detached draft**:
+A Focus draft bound to a saved request that it may differ from, as a History call can. It
+keeps the request's variables and history origin, and autosave to the original is off. The
+user saves it as a copy or reloads the request.
+_Avoid_: comparing by origin alone. The same request ID can hold a newer template.
 
 **Empty auth header/prefix**:
 Пустой Header name в auth-конфиге — состояние только буфера правки. При persist
@@ -61,8 +79,7 @@ _Avoid_: хранить «выбранную вкладку» — вид выв�
 **Смена вида auth — риск затирания (accepted risk)**:
 Переключение вида авторизации persist'ится немедленно, и стор держит только
 активный вариант конфига; поля неактивного варианта не сохраняются параллельно.
-Единственная защита — локальный буфер правки, пересеиваемый только при смене
-коллекции. Toast/undo нет — потеря полей прежнего вида при переключении принята
+Единственная защита — локальный буфер правки. Toast/undo нет — потеря полей прежнего вида при переключении принята
 сознательно.
 _Avoid_: undo-стек или хранение всех вариантов «на всякий случай» — стор всегда
 про один активный вариант.

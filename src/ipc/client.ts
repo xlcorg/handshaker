@@ -8,8 +8,8 @@ import type {
   EnvironmentIpc,
   ResolutionReportIpc,
   VarsResolveCtxIpc,
+  CollectionEditIpc,
   CollectionIpc,
-  CollectionMetaIpc,
   ItemIpc,
   ItemSnapshotIpc,
   SavedAuthConfigIpc,
@@ -298,24 +298,18 @@ export async function catalogInitialize(initial: CollectionIpc): Promise<Collect
   return result.data;
 }
 
-export async function collectionList(): Promise<CollectionMetaIpc[]> {
-  const r = await commands.collectionList();
+export async function collectionCreate(collection: CollectionIpc): Promise<void> {
+  const r = await commands.collectionCreate(collection);
   if (r.status === "error") throw r.error;
-  return r.data;
 }
 
-export async function collectionGet(id: string): Promise<CollectionIpc> {
-  const r = await commands.collectionGet(id);
-  if (r.status === "error") throw r.error;
-  return r.data;
-}
-
-export async function collectionUpsert(
-  collection: CollectionIpc,
-  previous: CollectionIpc | null = null,
+/** Rejects with `CatalogConflict` unless the live target still equals `edit.base`. */
+export async function collectionEdit(
+  id: string,
+  edit: CollectionEditIpc,
   explicitDelete = false,
 ): Promise<void> {
-  const r = await commands.collectionUpsert(collection, previous, explicitDelete);
+  const r = await commands.collectionEdit(id, edit, explicitDelete);
   if (r.status === "error") throw r.error;
 }
 
@@ -326,7 +320,7 @@ export async function collectionDelete(id: string): Promise<void> {
 
 export async function collectionSetVariables(
   id: string,
-  vars: Partial<{ [key in string]: string }>,
+  vars: CollectionIpc["variables"],
 ): Promise<void> {
   const r = await commands.collectionSetVariables(id, vars);
   if (r.status === "error") throw r.error;
@@ -626,9 +620,8 @@ export const ipc = {
   varsResolve,
   catalogSnapshot,
   catalogInitialize,
-  collectionList,
-  collectionGet,
-  collectionUpsert,
+  collectionCreate,
+  collectionEdit,
   collectionDelete,
   collectionSetVariables,
   collectionAddItem,

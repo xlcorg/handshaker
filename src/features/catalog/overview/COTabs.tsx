@@ -8,6 +8,7 @@ export interface COTabItem {
 
 interface COTabsProps {
   value: string;
+  /** Called only when another tab is picked. A click on the active tab leaves no editor. */
   onChange: (value: string) => void;
   items: COTabItem[];
 }
@@ -20,7 +21,7 @@ export function COTabs({ value, onChange, items }: COTabsProps) {
         return (
           <button
             key={it.value}
-            onClick={() => onChange(it.value)}
+            onClick={() => !active && onChange(it.value)}
             className={cn(
               "relative inline-flex items-center gap-1.5 px-2.5 text-[12.5px] transition-colors focus:outline-none",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
