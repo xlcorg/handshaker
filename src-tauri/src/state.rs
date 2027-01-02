@@ -8,6 +8,7 @@ use crate::agent_ipc::AgentHub;
 
 use handshaker_core::auth::oauth2::Oauth2TokenProvider;
 use handshaker_core::auth::TokenSource;
+use handshaker_core::catalog::coordinator::Coordinator;
 use handshaker_core::collections::{CollectionStore, FileCollectionStore, InMemoryCollectionStore};
 use handshaker_core::env::file_store::FileEnvironmentStore;
 use handshaker_core::env::in_memory::InMemoryEnvironmentStore;
@@ -77,9 +78,10 @@ pub struct AppState {
     pub recovered: Mutex<Vec<String>>,
     /// Handshaker data directory. `mcp_config.json` lives here, next to the other stores.
     pub data_dir: PathBuf,
-    /// Serializes `mcp_config.json` reads and writes. Held only around the file
-    /// operation, never across `.await` — same pattern as [`Self::recovered`].
-    pub mcp_lock: Arc<Mutex<()>>,
+    /// Serializes profile reads and writes for desktop commands and agents, then
+    /// notifies both. Shares [`Self::collection_store`]. Acquire `active_env` first
+    /// when an operation needs both.
+    pub catalog: Arc<Coordinator>,
     /// Agent IPC sessions for this process. The listener starts from `setup`.
     pub agent: Arc<AgentHub>,
 }
@@ -106,6 +108,9 @@ impl Default for AppState {
         let history_dir =
             std::env::temp_dir().join(format!("handshaker-history-{}", unique_temp_suffix()));
         let data_dir = std::env::temp_dir().join(format!("handshaker-mcp-{}", unique_temp_suffix()));
+        let collection_store = Arc::new(InMemoryCollectionStore::new());
+        let agent = AgentHub::new();
+        let catalog = Arc::new(Coordinator::new(&data_dir, collection_store.clone(), agent.clone()));
         let contract_cache: Arc<dyn ContractCache> = Arc::new(InMemoryContractCache::new());
         let oauth2_provider = Arc::new(Oauth2TokenProvider::new());
         let sender = build_sender(&oauth2_provider, &contract_cache).expect("build sender");
@@ -114,7 +119,7 @@ impl Default for AppState {
             env_store: Arc::new(InMemoryEnvironmentStore::new()),
             active_env: RwLock::new(None),
             active_env_path: None,
-            collection_store: Arc::new(InMemoryCollectionStore::new()),
+            collection_store,
             contract_cache,
             ui_state_store: Arc::new(
                 FileUiStateStore::load(&ui_dir).expect("temp ui-state store load"),
@@ -129,8 +134,8 @@ impl Default for AppState {
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(Vec::new()),
             data_dir,
-            mcp_lock: Arc::new(Mutex::new(())),
-            agent: AgentHub::new(),
+            catalog,
+            agent,
         }
     }
 }
@@ -195,6 +200,10 @@ impl AppState {
             .map(|p| p.display().to_string())
             .collect();
 
+        let collection_store = Arc::new(collection_store);
+        let agent = AgentHub::new();
+        let catalog = Arc::new(Coordinator::new(data_dir, collection_store.clone(), agent.clone()));
+
         let contract_cache: Arc<dyn ContractCache> =
             Arc::new(FileContractCache::load(data_dir.join("contracts"))?);
         let oauth2_provider = Arc::new(Oauth2TokenProvider::new());
@@ -204,7 +213,7 @@ impl AppState {
             env_store: Arc::new(env_store),
             active_env: RwLock::new(validated),
             active_env_path: Some(active_env_path),
-            collection_store: Arc::new(collection_store),
+            collection_store,
             contract_cache,
             ui_state_store: Arc::new(ui_state_store),
             history_store: Arc::new(history_store),
@@ -215,8 +224,8 @@ impl AppState {
             streams: Arc::new(StreamRegistry::new()),
             recovered: Mutex::new(recovered),
             data_dir: data_dir.to_path_buf(),
-            mcp_lock: Arc::new(Mutex::new(())),
-            agent: AgentHub::new(),
+            catalog,
+            agent,
         })
     }
 }

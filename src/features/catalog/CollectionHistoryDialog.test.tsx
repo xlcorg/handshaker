@@ -95,6 +95,18 @@ describe("Catalog version history", () => {
     expect(api.restore).not.toHaveBeenCalled();
   });
 
+  it("lists the history again when only its active point changed", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { rerender } = render(<CollectionHistoryDialog collections={[]} onClose={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: /Deleted items/ })).toBeDisabled();
+    api.list.mockResolvedValue([{ ...version, current: true }, { ...current, current: false }]);
+    // Each catalog change publishes a new tree, even over identical collections.
+    rerender(<CollectionHistoryDialog collections={[]} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Added items/ })).toBeDisabled());
+    await user.click(screen.getByRole("button", { name: /Deleted items/ }));
+    expect(api.preview).toHaveBeenCalledWith("now");
+  });
+
   it("returns to the catalog before deletion, previews all affected roots and never saves on switch", async () => {
     const other = { id: "c2", name: "Payments", missing: true };
     api.list.mockResolvedValue([version, { ...current, targets: [other], counts: { roots_removed: 1 } }]);

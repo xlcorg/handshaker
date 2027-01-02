@@ -70,11 +70,13 @@ pub fn rejected(code: WireErrorCode, message: impl Into<String>) -> ServerFrame 
 }
 
 pub fn err_reply(id: u64, code: WireErrorCode, message: impl Into<String>) -> ServerFrame {
+    error_reply(id, WireError::new(code, message))
+}
+
+pub fn error_reply(id: u64, error: WireError) -> ServerFrame {
     ServerFrame::Reply(Reply {
         id,
-        outcome: Outcome::Err {
-            error: WireError::new(code, message),
-        },
+        outcome: Outcome::Err { error },
     })
 }
 

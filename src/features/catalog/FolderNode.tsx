@@ -87,9 +87,9 @@ export function FolderNode({ collectionId, folder, depth = 1, cb }: FolderNodePr
                 <Folder className="size-3.5 flex-none text-muted-foreground" />
                 <RenameInput
                   initial={folder.name}
-                  onCommit={(name) => {
+                  onCommit={(name, base) => {
                     cb.onEditingChange(null);
-                    cb.onRenameItem(collectionId, folder.id, name);
+                    cb.onRenameItem(collectionId, folder.id, name, base);
                   }}
                   onCancel={() => cb.onEditingChange(null)}
                 />

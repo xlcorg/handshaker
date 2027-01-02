@@ -8,6 +8,7 @@ use std::path::Path;
 use handshaker_core::auth::SavedAuthConfig;
 use handshaker_core::bundle::{self, Bundle, ImportProblem};
 use handshaker_core::collections::Collection;
+use handshaker_core::env::Environment;
 use handshaker_core::error::CoreError;
 use tauri::State;
 
@@ -71,7 +72,21 @@ impl AppState {
     /// environment is untouched. Validation happens up front, so a foreign/corrupt
     /// file changes nothing.
     pub fn bundle_import_apply_impl(&self, paths: &[String], fingerprint: &str) -> Result<ImportResultIpc, CoreError> {
-        let input = bundle::read_import_for_profile(paths, &self.env_store.list())?;
+        let identities = |envs: &[Environment]| -> Vec<_> {
+            envs.iter().map(|e| (e.name.clone(), e.postman_source)).collect()
+        };
+        let (profile, input) = loop {
+            drop(self.catalog.begin()?);
+            // Read the files without the lock. They may be on a slow drive.
+            let environments = self.env_store.list();
+            let input = bundle::read_import_for_profile(paths, &environments)?;
+            let profile = self.catalog.begin()?;
+            // The fingerprint covers the destinations. Match them again if another
+            // writer changed them first.
+            if identities(&self.env_store.list()) == identities(&environments) {
+                break (profile, input);
+            }
+        };
         if input.fingerprint != fingerprint {
             return Err(CoreError::ImportChanged);
         }
@@ -79,10 +94,6 @@ impl AppState {
         let bundle = input.bundle;
         if postman && bundle.collections.is_empty() && bundle.environments.is_empty() {
             return Err(ImportProblem::NoData.into());
-        }
-        let _guard = self.mcp_lock.lock().expect("profile lock");
-        if !bundle.collections.is_empty() {
-            self.require_catalog_ready()?;
         }
 
         let mut collections_added = 0u32;
@@ -111,17 +122,8 @@ impl AppState {
                 after.push(imported);
             }
         }
-        let (outcome, environments_added, environments_updated) = handshaker_core::catalog::history::commit_import(
-            &self.data_dir,
-            self.collection_store.as_ref(),
-            before,
-            after,
-            self.env_store.as_ref(),
-            bundle.environments,
-        )?;
-        if !outcome.changed.is_empty() || !outcome.removed.is_empty() {
-            self.agent.catalog_changed(outcome.changed, outcome.removed);
-        }
+        let (environments_added, environments_updated) =
+            profile.import(before, after, self.env_store.as_ref(), bundle.environments)?;
 
         Ok(ImportResultIpc { collections_added, collections_updated, environments_added, environments_updated })
     }
@@ -237,6 +239,35 @@ mod tests {
 
         // Inspect must NOT mutate.
         assert_eq!(target.collection_list_impl().len(), 1);
+    }
+
+    #[test]
+    fn a_pending_commit_blocks_an_import_before_its_preview_can_look_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        state.collection_upsert_impl(empty_collection_ipc(1, "c1")).unwrap();
+        state.env_upsert_impl(env("dev", &[])).unwrap();
+        let paths = [dir.path().join("all.json").to_string_lossy().into_owned()];
+        state.bundle_export_impl(paths[0].clone(), None).unwrap();
+        let preview = state.bundle_import_inspect_impl(&paths).unwrap();
+        let journal = handshaker_core::catalog::storage::pending(&dir.path().join("collections"));
+        std::fs::write(&journal, "{}").unwrap();
+        // Inspection and export change nothing, so they stay available.
+        state.bundle_import_inspect_impl(&paths).unwrap();
+        state.bundle_export_impl(paths[0].clone(), None).unwrap();
+        let missing = ["missing.json".to_string()];
+        for (paths, fingerprint) in
+            [(&paths, preview.fingerprint.as_str()), (&paths, "stale"), (&missing, "stale")]
+        {
+            let result = state.bundle_import_apply_impl(paths, fingerprint).map(|_| ());
+            assert!(matches!(result, Err(CoreError::RecoveryRequired)), "{result:?}");
+        }
+        std::fs::remove_file(journal).unwrap();
+        let revision = state.agent.catalog_revision();
+        assert!(matches!(state.bundle_import_apply_impl(&paths, "stale"), Err(CoreError::ImportChanged)));
+        // Identical collections with updated environments leave the catalog alone.
+        state.bundle_import_apply_impl(&paths, &preview.fingerprint).unwrap();
+        assert_eq!(state.agent.catalog_revision(), revision);
     }
 
     #[test]

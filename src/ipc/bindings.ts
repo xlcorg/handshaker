@@ -667,6 +667,7 @@ export const commands = {
     collectionId: string,
     itemId: string,
     name: string,
+    base: string,
   ): Promise<Result<null, IpcError>> {
     try {
       return {
@@ -675,6 +676,7 @@ export const commands = {
           collectionId,
           itemId,
           name,
+          base,
         }),
       };
     } catch (e) {
@@ -1420,6 +1422,10 @@ export type IpcError =
   | { type: "GrpcStatus"; code: number; message: string }
   | { type: "NotImplemented"; message: string }
   | { type: "Persistence"; message: string }
+  /**
+   * The MCP settings file is unreadable. Catalog writes also depend on it.
+   */
+  | { type: "ConfigCorrupt"; message: string }
   /**
    * The edited catalog target is missing or no longer equals the original.
    */

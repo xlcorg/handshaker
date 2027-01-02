@@ -48,13 +48,13 @@ impl AppState {
 
     /// Inner logic for `env_upsert`. Validation lives in `EnvironmentStore::upsert`.
     pub fn env_upsert_impl(&self, env: Environment) -> Result<(), CoreError> {
-        let _guard = self.mcp_lock.lock().expect("profile lock");
+        let _profile = self.catalog.begin()?;
         self.env_store.upsert(env)
     }
 
     pub async fn env_rename_impl(&self, previous: &str, env: Environment) -> Result<(), CoreError> {
         let mut active = self.active_env.write().await;
-        let _guard = self.mcp_lock.lock().expect("profile lock");
+        let _profile = self.catalog.begin()?;
         // Let the store validate a name conflict without ever selecting its owner.
         if active.as_deref() != Some(previous) || self.env_store.get(&env.name).is_some() {
             return self.env_store.rename(previous, env);
@@ -86,6 +86,7 @@ impl AppState {
     /// Inner logic for `env_reorder`. Validation (exact permutation of the
     /// current env set) lives in `EnvironmentStore::reorder`.
     pub fn env_reorder_impl(&self, names: Vec<String>) -> Result<(), CoreError> {
+        let _profile = self.catalog.begin()?;
         self.env_store.reorder(&names)
     }
 
@@ -94,6 +95,7 @@ impl AppState {
     /// to `None` ≡ "No environment"). Idempotent for unknown names.
     pub async fn env_delete_impl(&self, name: &str) -> Result<(), CoreError> {
         let active = self.active_env.read().await;
+        let _profile = self.catalog.begin()?;
         if active.as_deref() == Some(name) {
             return Err(CoreError::InvalidTarget(format!(
                 "cannot delete active env `{name}`; switch first"
@@ -279,6 +281,68 @@ mod tests {
         let names: Vec<_> = state.env_list_impl().into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["a", "local", "c"]);
         assert_eq!(state.env_active_get_impl().await.as_deref(), Some("a"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn env_rename_holds_the_selection_before_it_waits_for_the_profile() {
+        let state = Arc::new(build_state(&[("dev", &[])], Some("dev")));
+        let mut local = state.env_store.get("dev").unwrap();
+        local.name = "local".into();
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let _profile = state.catalog.begin().unwrap();
+                held.send(()).unwrap();
+                released.recv().unwrap();
+            }
+        });
+        holding.recv().unwrap();
+        let rename = tokio::spawn({
+            let state = state.clone();
+            async move { state.env_rename_impl("dev", local).await }
+        });
+        // Nobody can change the selection while the rename waits for its turn.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while state.active_env.try_write().is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!rename.is_finished());
+        assert!(state.env_store.get("local").is_none());
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        rename.await.unwrap().unwrap();
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("local"));
+    }
+
+    #[tokio::test]
+    async fn env_writes_advise_a_restart_before_any_other_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let store = build_state(&[("dev", &[]), ("qa", &[])], None).env_store;
+        for env in store.list() {
+            state.env_upsert_impl(env).unwrap();
+        }
+        state.env_active_set_impl(Some("dev".into())).await.unwrap();
+        let journal =
+            handshaker_core::catalog::storage::pending(&dir.path().join("collections"));
+        std::fs::write(&journal, "{}").unwrap();
+        let taken = store.get("qa").unwrap();
+        for result in [
+            state.env_upsert_impl(taken.clone()),
+            state.env_rename_impl("dev", taken).await,
+            state.env_delete_impl("dev").await,
+            state.env_reorder_impl(vec!["missing".into()]),
+        ] {
+            assert!(matches!(result, Err(CoreError::RecoveryRequired)), "{result:?}");
+        }
+        assert!(!dir.path().join("active_env.rename").exists());
+        assert_eq!(state.env_active_get_impl().await.as_deref(), Some("dev"));
+        assert_eq!(state.env_list_impl().len(), 2);
     }
 
     #[tokio::test]

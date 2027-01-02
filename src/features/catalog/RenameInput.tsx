@@ -4,18 +4,21 @@ import { Input } from "@/components/ui/input";
 
 export interface RenameInputProps {
   initial: string;
-  onCommit: (name: string) => void;
+  /** `base` is the value shown when the input opened. */
+  onCommit: (name: string, base: string) => void;
   onCancel: () => void;
 }
 
 /** Inline rename field: autofocus+select, Enter/blur = commit (trimmed, non-empty, changed),
  *  Esc = cancel. Clicks are stopped so they don't bubble to the row's open handler. */
 export function RenameInput({ initial, onCommit, onCancel }: RenameInputProps) {
-  const [value, setValue] = useState(initial);
+  // `initial` follows other writers while the input is open.
+  const [base] = useState(initial);
+  const [value, setValue] = useState(base);
 
   const commit = () => {
     const v = value.trim();
-    if (v && v !== initial) onCommit(v);
+    if (v && v !== base) onCommit(v, base);
     else onCancel();
   };
 

@@ -246,6 +246,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sending_stays_available_while_a_commit_waits_for_recovery() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let journal = handshaker_core::catalog::storage::pending(&dir.path().join("collections"));
+        std::fs::write(journal, "{}").unwrap();
+        let request = wire_template(&server.uri());
+        http_send_impl(&state, request, no_ctx(), "r".into(), opts(5_000))
+            .await
+            .unwrap();
+        server.verify().await;
+    }
+
+    #[tokio::test]
     async fn http_send_invalid_url_is_a_structured_error_and_sends_nothing() {
         let fake = FakeHttpTransport::replying([]);
         let state = state_over(fake.clone());

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type {
+  IpcError,
   McpBinaryPathIpc,
   McpConfigIpc,
   McpEnvironmentIpc,
@@ -33,6 +34,18 @@ export interface McpConfigContextValue {
 }
 
 const McpConfigContext = createContext<McpConfigContextValue | null>(null);
+
+/** Only a restart clears a pending commit. An unreadable file needs the user's attention. */
+function describe(error: unknown, fallback: string): string {
+  switch ((error as IpcError | null)?.type) {
+    case "RecoveryRequired":
+      return messages.settings.mcp.recovery;
+    case "ConfigCorrupt":
+      return messages.settings.mcp.unreadable;
+    default:
+      return fallback;
+  }
+}
 
 export function McpConfigProvider({
   children,
@@ -79,9 +92,9 @@ export function McpConfigProvider({
         setEnvironments(state.environments);
         setBinaryPath(binary);
         setError(null);
-      } catch {
+      } catch (error) {
         if (revision.current === seq)
-          setError(messages.settings.mcp.loadFailed);
+          setError(describe(error, messages.settings.mcp.loadFailed));
       } finally {
         if (revision.current === seq) setLoading(false);
       }
@@ -111,9 +124,9 @@ export function McpConfigProvider({
             configRef.current = saved;
             setConfig(saved);
           }
-        } catch {
+        } catch (error) {
           if (revision.current === seq) {
-            setError(messages.settings.mcp.saveFailed);
+            setError(describe(error, messages.settings.mcp.saveFailed));
             try {
               const state = await mcpConfigGet();
               if (revision.current === seq) {
@@ -121,8 +134,8 @@ export function McpConfigProvider({
                 setConfig(state.config);
                 setEnvironments(state.environments);
               }
-            } catch {
-              setError(messages.settings.mcp.loadFailed);
+            } catch (error) {
+              setError(describe(error, messages.settings.mcp.loadFailed));
             }
           }
         } finally {

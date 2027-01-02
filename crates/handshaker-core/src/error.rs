@@ -97,6 +97,9 @@ pub enum CoreError {
     NotImplemented(String),
     #[error("persistence error: {0}")]
     Persistence(String),
+    /// The MCP settings file is unreadable. Catalog writes also depend on it.
+    #[error("Cannot read MCP settings. Check the configuration file: {0}")]
+    ConfigCorrupt(String),
     /// The edited catalog target is missing or no longer equals the original.
     #[error("The saved value changed. Reload before editing it again.")]
     CatalogConflict,

@@ -54,6 +54,18 @@ function findAncestors(items: ItemIpc[], itemId: string, acc: string[]): string[
   return null;
 }
 
+/** Depth-first lookup of an item by id within a collection's tree (folders nest). */
+export function findItemById(items: ItemIpc[], itemId: string): ItemIpc | undefined {
+  for (const it of items) {
+    if (it.id === itemId) return it;
+    if (it.type === "folder") {
+      const found = findItemById(it.items, itemId);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 /** Ordered container ids `[collectionId, ...folderIds]` to reach `itemId`, or null. */
 export function pathToItem(collections: CollectionIpc[], itemId: string | null): string[] | null {
   if (!itemId) return null;

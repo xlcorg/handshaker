@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use handshaker_core::agent::redact::{redact_diagnostic, redact_header_value};
 use handshaker_core::agent_wire::{
     AppliedOverrides, BodyOut, CallRequest, ExecutedRequest, NotReadReason, QueryRow,
-    ResponseStatus, SendParams, SendReport, WireErrorCode, WireHeader, WireProtocol,
+    ResponseStatus, SendParams, SendReport, WireError, WireErrorCode, WireHeader, WireProtocol,
 };
 use handshaker_core::collections::tree::find_item;
 use handshaker_core::collections::{
@@ -59,17 +59,15 @@ impl LimitsSnap {
     }
 }
 
-pub fn load_limits(deps: &SharedDeps, include_requests: bool) -> Result<LimitsSnap, ()> {
-    use handshaker_core::catalog::storage::{bind, execution_keys, require_ready};
-    let _guard = deps.mcp_lock.lock().expect("mcp lock");
-    require_ready(&deps.data_dir.join("collections")).map_err(|_| ())?;
-    let mut cfg = load_mcp_config(&deps.data_dir).map_err(|_| ())?;
+pub fn load_limits(deps: &SharedDeps, include_requests: bool) -> Result<LimitsSnap, WireError> {
+    use handshaker_core::catalog::storage::{bind, execution_keys};
+    let (profile, mut cfg) = super::catalog::admit(deps)?;
     // The handshake and catalog calls only need limits. Catalog transactions
     // read their own permissions and roots together under the same lock.
     if !include_requests || !cfg.enabled || cfg.allowed_request_ids.is_empty() {
         return Ok(bound(cfg));
     }
-    let records = deps.collections.catalog_snapshot();
+    let records = profile.collections().catalog_snapshot();
     if cfg.approvals.is_some() {
         bind(&mut cfg, &execution_keys(&records));
     }
@@ -78,8 +76,8 @@ pub fn load_limits(deps: &SharedDeps, include_requests: bool) -> Result<LimitsSn
     Ok(limits)
 }
 
-pub fn mcp_enabled(deps: &SharedDeps) -> bool {
-    load_mcp_config(&deps.data_dir).map(|cfg|cfg.enabled).unwrap_or(false)
+pub fn mcp_enabled(data_dir: &std::path::Path) -> bool {
+    load_mcp_config(data_dir).map(|cfg|cfg.enabled).unwrap_or(false)
 }
 
 fn bound(cfg: McpConfig) -> LimitsSnap {

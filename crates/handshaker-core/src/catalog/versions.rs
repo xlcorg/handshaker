@@ -869,8 +869,10 @@ pub fn save(profile: &Path, live: &[Record], label: Option<String>) -> Result<Uu
     Ok(id)
 }
 
-pub fn clear(profile: &Path) -> Result<()> {
+/// Calls `committed` once if this removed any versions. Cleanup can still fail after that.
+pub fn clear(profile: &Path, committed: impl FnOnce()) -> Result<()> {
     let mut index = current(profile)?;
+    let had_versions = !index.versions.is_empty();
     let files = index.files();
     index.retired.extend(files);
     index.versions.clear();
@@ -878,6 +880,9 @@ pub fn clear(profile: &Path) -> Result<()> {
     index.head = None;
     storage::private(&profile.join("agent-catalog"))?;
     index.commit(profile)?;
+    if had_versions {
+        committed();
+    }
     index.collect_retired(profile);
     if !index.retired.is_empty() {
         return Err(CoreError::Persistence(

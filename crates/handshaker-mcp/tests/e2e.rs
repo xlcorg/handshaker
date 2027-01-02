@@ -263,7 +263,7 @@ async fn lost_send_is_never_replayed_even_if_the_app_restarts() {
 
 #[tokio::test]
 async fn rejected_handshake_and_tool_failures_keep_their_error_categories() {
-    for code in ["Unauthorized", "ConfigCorrupt", "ProtocolMismatch"] {
+    for code in ["Unauthorized", "ConfigCorrupt", "Storage", "ProtocolMismatch"] {
         let (_dir, listener, mut mcp) = profile();
         mcp.init().await;
         let mut peer = Peer::accept(listener).await;
@@ -272,8 +272,9 @@ async fn rejected_handshake_and_tool_failures_keep_their_error_categories() {
         peer.write(json!({"frame":"rejected","error":{"code":code,"message":"rejected"}}))
             .await;
         let out = mcp.recv().await;
-        if code == "ConfigCorrupt" {
+        if matches!(code, "ConfigCorrupt" | "Storage") {
             assert_eq!(out["error"]["code"], -32603);
+            assert_eq!(out["error"]["message"], "rejected");
             assert_eq!(out["error"]["data"]["code"], code);
         } else {
             assert_eq!(failure(&out)["code"], code);

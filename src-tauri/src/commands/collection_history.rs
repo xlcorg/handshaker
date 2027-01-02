@@ -1,7 +1,7 @@
 //! Desktop collection history. Only metadata and summaries leave the profile.
 use crate::{ipc::error::IpcError, state::AppState};
 use handshaker_core::{
-    catalog::{history, storage, versions},
+    catalog::coordinator::Profile,
     CoreError,
 };
 use serde::Serialize;
@@ -56,11 +56,10 @@ fn id(value: &str) -> Result<Uuid, CoreError> {
         .map_err(|_| CoreError::InvalidTarget("Invalid history selection.".into()))
 }
 
-fn list(state: &AppState) -> Result<Vec<CollectionVersionIpc>, CoreError> {
-    let dir = &state.data_dir;
-    let live = state.collection_store.catalog_snapshot();
+fn list(profile: &Profile) -> Result<Vec<CollectionVersionIpc>, CoreError> {
+    let live = profile.collections().catalog_snapshot();
     let mut entries = Vec::new();
-    for version in versions::list(dir)? {
+    for version in profile.versions()? {
         let working_changes = version.has_working_changes(&live);
         entries.push(CollectionVersionIpc {
             id: version.id.to_string(),
@@ -93,8 +92,7 @@ fn list(state: &AppState) -> Result<Vec<CollectionVersionIpc>, CoreError> {
 pub async fn collection_versions(
     state: State<'_, AppState>,
 ) -> Result<Vec<CollectionVersionIpc>, IpcError> {
-    let _guard = state.mcp_lock.lock().expect("profile lock");
-    list(&state).map_err(Into::into)
+    list(&state.catalog.begin()?).map_err(Into::into)
 }
 
 #[tauri::command]
@@ -103,8 +101,7 @@ pub async fn save_collection_version(
     state: State<'_, AppState>,
     label: Option<String>,
 ) -> Result<String, IpcError> {
-    let _guard = state.mcp_lock.lock().expect("profile lock");
-    storage::require_ready(&state.data_dir.join("collections"))?;
+    let profile = state.catalog.begin()?;
     if label
         .as_ref()
         .is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control))
@@ -113,8 +110,7 @@ pub async fn save_collection_version(
             CoreError::InvalidTarget("Use a single line of up to 100 characters.".into()).into(),
         );
     }
-    let live = state.collection_store.catalog_snapshot();
-    Ok(versions::save(&state.data_dir, &live, label)?.to_string())
+    Ok(profile.save_version(label)?.to_string())
 }
 
 #[tauri::command]
@@ -123,12 +119,11 @@ pub async fn clear_collection_versions(
     state: State<'_, AppState>,
     version_ids: Vec<String>,
 ) -> Result<(), IpcError> {
-    let _guard = state.mcp_lock.lock().expect("profile lock");
-    clear(&state, version_ids).map_err(Into::into)
+    clear(&state.catalog.begin()?, version_ids).map_err(Into::into)
 }
 
-fn clear(state: &AppState, seen: Vec<String>) -> Result<(), CoreError> {
-    let current: HashSet<_> = versions::list(&state.data_dir)?
+fn clear(profile: &Profile, seen: Vec<String>) -> Result<(), CoreError> {
+    let current: HashSet<_> = profile.versions()?
         .into_iter()
         .map(|v| v.id.to_string())
         .collect();
@@ -137,7 +132,7 @@ fn clear(state: &AppState, seen: Vec<String>) -> Result<(), CoreError> {
             "History changed. Review the versions before clearing.".into(),
         ));
     }
-    versions::clear(&state.data_dir)
+    profile.clear_versions()
 }
 
 async fn env_keys(state: &AppState) -> BTreeSet<String> {
@@ -158,13 +153,8 @@ pub async fn preview_collection_restore(
     version_id: String,
 ) -> Result<RestorePreviewIpc, IpcError> {
     let env = env_keys(&state).await;
-    let _guard = state.mcp_lock.lock().expect("profile lock");
-    let p = history::preview(
-        &state.data_dir,
-        state.collection_store.as_ref(),
-        id(&version_id)?,
-        &env,
-    )?;
+    let profile = state.catalog.begin()?;
+    let p = profile.preview_restore(id(&version_id)?, &env)?;
     Ok(RestorePreviewIpc {
         token: p.token,
         targets: p
@@ -201,32 +191,38 @@ pub async fn restore_collection_version(
     token: String,
 ) -> Result<(), IpcError> {
     let env = env_keys(&state).await;
-    let _guard = state.mcp_lock.lock().expect("profile lock");
-    let result = history::restore(
-        &state.data_dir,
-        state.collection_store.as_ref(),
-        id(&version_id)?,
-        &env,
-        &token,
-    )?;
-    // A move between identical trees can still change the current history point.
-    state.agent.catalog_changed(result.changed, result.removed);
-    Ok(())
+    let profile = state.catalog.begin()?;
+    profile
+        .restore(id(&version_id)?, &env, &token)
+        .map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_ipc::{AgentSink, PresenceSnap};
     use handshaker_core::{
         auth::SavedAuthConfig,
         collections::{Collection, CollectionId},
     };
+    use std::sync::{Arc, Mutex};
 
-    #[test]
-    fn catalog_history_clear_requires_the_exact_reviewed_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AppState::load(dir.path()).unwrap();
-        let c = Collection {
+    type Event = (u64, Vec<Uuid>, Vec<Uuid>);
+
+    #[derive(Default)]
+    struct Window(Mutex<Vec<Event>>);
+
+    impl AgentSink for Window {
+        fn presence(&self, _: PresenceSnap) {}
+        fn catalog_changed(&self, revision: u64, changed: Vec<Uuid>, removed: Vec<Uuid>) {
+            self.0.lock().unwrap().push((revision, changed, removed));
+        }
+        fn history_changed(&self, _: u32) {}
+        fn history_failed(&self, _: String) {}
+    }
+
+    fn accounts() -> Collection {
+        Collection {
             id: CollectionId::new(),
             name: "Accounts".into(),
             items: vec![],
@@ -239,26 +235,62 @@ mod tests {
             created_at: 0.0,
             expanded: false,
             links: vec![],
-        };
-        let store = state.collection_store.as_ref();
-        history::commit(dir.path(), store, vec![], vec![c.clone()], "edit").unwrap();
-        let manual = versions::save(
-            dir.path(),
-            &store.catalog_snapshot(),
-            Some("Complete catalog".into()),
-        )
-        .unwrap();
-        let first = list(&state).unwrap();
+        }
+    }
+
+    #[test]
+    fn saving_and_clearing_history_advance_the_revision_once_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let window = Arc::new(Window::default());
+        state.agent.set_sink(window.clone());
+        let take = || std::mem::take(&mut *window.0.lock().unwrap());
+        let profile = state.catalog.begin().unwrap();
+        clear(&profile, vec![]).unwrap();
+        assert_eq!(take(), []);
+        profile.commit(vec![], vec![accounts()], "edit").unwrap();
+        take();
+
+        let start = state.agent.catalog_revision();
+        let moved = |step: u64| (start + step, vec![], vec![]);
+        for (step, label) in [(1, "A"), (2, "B")] {
+            let saved = profile.save_version(Some(label.into())).unwrap();
+            assert_eq!(take(), [moved(step)], "{label}");
+            let rows = list(&profile).unwrap();
+            let current: Vec<_> = rows.iter().filter(|v| v.current).collect();
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0].id, saved.to_string());
+        }
+        let reviewed: Vec<_> = list(&profile).unwrap().into_iter().map(|v| v.id).collect();
+        assert!(clear(&profile, reviewed[1..].to_vec()).is_err());
+        assert_eq!(take(), []);
+        clear(&profile, reviewed).unwrap();
+        assert!(list(&profile).unwrap().is_empty());
+        assert_eq!(take(), [moved(3)]);
+        clear(&profile, vec![]).unwrap();
+        assert_eq!(take(), []);
+        assert_eq!(state.agent.catalog_revision(), start + 3);
+    }
+
+    #[test]
+    fn catalog_history_clear_requires_the_exact_reviewed_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let c = accounts();
+        let profile = state.catalog.begin().unwrap();
+        profile.commit(vec![], vec![c.clone()], "edit").unwrap();
+        let manual = profile.save_version(Some("Complete catalog".into())).unwrap();
+        let first = list(&profile).unwrap();
         assert_eq!(
             first.iter().find(|row| row.current).unwrap().id,
             manual.to_string()
         );
-        history::commit(dir.path(), store, vec![c], vec![], "edit").unwrap();
-        assert!(clear(&state, first.into_iter().map(|v| v.id).collect()).is_err());
-        let rows = list(&state).unwrap();
+        profile.commit(vec![c], vec![], "edit").unwrap();
+        assert!(clear(&profile, first.into_iter().map(|v| v.id).collect()).is_err());
+        let rows = list(&profile).unwrap();
         assert_eq!(rows.iter().filter(|v| v.current).count(), 1);
         assert!(rows.iter().any(|v| v.current && v.targets[0].missing));
-        clear(&state, rows.into_iter().map(|v| v.id).collect()).unwrap();
-        assert!(list(&state).unwrap().is_empty());
+        clear(&profile, rows.into_iter().map(|v| v.id).collect()).unwrap();
+        assert!(list(&profile).unwrap().is_empty());
     }
 }

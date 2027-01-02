@@ -80,7 +80,7 @@ export function CollectionHistoryDialog({ collections, onClose }: Props) {
       setVersions(null);
       navigate("list");
     } catch (err) {
-      catalogEdits.handleRecovery(err);
+      catalogEdits.handleBlocked(err);
       setError(historyError(err, action.kind === "clear" ? m.clearFailed : m.saveFailed));
     } finally {
       setBusy(false);

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { catalogEdits } from "./catalogEdits";
+import { catalogEdits, type EditTarget } from "./catalogEdits";
 import { watchCatalog } from "./catalogSync";
 import { ipc } from "@/ipc/client";
 import type { CollectionIpc, ItemIpc } from "@/ipc/bindings";
 import { newId } from "@/lib/ids";
 import { messages } from "@/lib/messages";
 import { toast } from "sonner";
+import { findItemById } from "./treeNav";
 import {
   bumpUsageInTree,
   insertItemInTree,
@@ -30,11 +31,13 @@ export interface UseCatalogTree {
   reload: () => Promise<void>;
   createCollection: (name: string, initial?: { id: string; item: ItemIpc }) => Promise<string>;
   deleteCollection: (collectionId: string) => Promise<void>;
-  renameCollection: (collectionId: string, name: string) => Promise<void>;
+  /** `base` is the name the edit started from. The save conflicts if it no longer holds. */
+  renameCollection: (collectionId: string, name: string, base: string) => Promise<void>;
   setPinned: (collectionId: string, pinned: boolean) => Promise<void>;
   setExpanded: (collectionId: string, itemId: string | null, expanded: boolean) => Promise<void>;
   addItem: (collectionId: string, parentId: string | null, item: ItemIpc) => Promise<void>;
-  renameItem: (collectionId: string, itemId: string, name: string) => Promise<void>;
+  /** Like `renameCollection`, for a folder or request. */
+  renameItem: (collectionId: string, itemId: string, name: string, base: string) => Promise<void>;
   /** Record one execution of a saved request (use_count++ / last_used_at). Best-effort. */
   bumpUsage: (collectionId: string, itemId: string, usedAt: number) => Promise<void>;
   deleteItem: (collectionId: string, itemId: string) => Promise<void>;
@@ -63,18 +66,6 @@ function buildCollection(name: string, initial?: { id: string; item: ItemIpc }):
     created_at: Date.now(),
     expanded: false,
   };
-}
-
-/** Depth-first lookup of an item by id within a collection's tree (folders nest). */
-function findItemById(items: ItemIpc[], itemId: string): ItemIpc | undefined {
-  for (const it of items) {
-    if (it.id === itemId) return it;
-    if (it.type === "folder") {
-      const found = findItemById(it.items, itemId);
-      if (found) return found;
-    }
-  }
-  return undefined;
 }
 
 /** Display name of an item in a collection, for toast messages (falls back to a generic word). */
@@ -121,6 +112,7 @@ export function useCatalogTree(): UseCatalogTree {
       next: (prev: CollectionIpc[]) => CollectionIpc[],
       call: () => Promise<unknown>,
       labels: { ok?: string; err?: string },
+      target?: EditTarget,
     ) => {
       const snapshot = treeRef.current;
       const proposed = next(snapshot);
@@ -140,7 +132,7 @@ export function useCatalogTree(): UseCatalogTree {
           if (!proposed.some(c => c.id === root.id) && !current.some(c => c.id === root.id)) rolled.splice(index, 0, root);
         }
         apply(rolled);
-        if (!catalogEdits.handleRecovery(e) && labels.err) toast.error(labels.err);
+        if (!catalogEdits.handleBlocked(e, target) && labels.err) toast.error(labels.err);
         // A save can land on top of this edit and keep it from rolling back.
         void watch.current?.refresh();
         throw e;
@@ -173,15 +165,14 @@ export function useCatalogTree(): UseCatalogTree {
   );
 
   const renameCollection = useCallback(
-    (collectionId: string, name: string) => {
-      const prevName = collectionNameOf(treeRef.current, collectionId);
-      return optimistic(
+    (collectionId: string, name: string, base: string) =>
+      optimistic(
         (prev) => renameCollectionInTree(prev, collectionId, name),
         // Only the value being replaced has to match, not the whole collection.
-        () => ipc.collectionEdit(collectionId, { field: "name", base: prevName, next: name }),
-        { ok: m.renamed(name), err: m.renameFailed(prevName) },
-      );
-    },
+        () => ipc.collectionEdit(collectionId, { field: "name", base, next: name }),
+        { ok: m.renamed(name), err: m.renameFailed(base) },
+        { collectionId, field: "name" },
+      ),
     [optimistic],
   );
 
@@ -221,14 +212,13 @@ export function useCatalogTree(): UseCatalogTree {
   );
 
   const renameItem = useCallback(
-    (collectionId: string, itemId: string, name: string) => {
-      const prevName = itemNameOf(treeRef.current, collectionId, itemId);
-      return optimistic(
+    (collectionId: string, itemId: string, name: string, base: string) =>
+      optimistic(
         (prev) => renameItemInTree(prev, collectionId, itemId, name),
-        () => ipc.collectionRenameItem(collectionId, itemId, name),
-        { ok: m.renamed(name), err: m.renameFailed(prevName) },
-      );
-    },
+        () => ipc.collectionRenameItem(collectionId, itemId, name, base),
+        { ok: m.renamed(name), err: m.renameFailed(base) },
+        { collectionId, field: "name", itemId },
+      ),
     [optimistic],
   );
 
@@ -270,7 +260,7 @@ export function useCatalogTree(): UseCatalogTree {
         const items = treeRef.current.find((c) => c.id === collectionId)?.items ?? [];
         return findItemById(items, newItemId) ?? null;
       } catch (e) {
-        if (!catalogEdits.handleRecovery(e)) toast.error(m.duplicateFailed(name));
+        if (!catalogEdits.handleBlocked(e)) toast.error(m.duplicateFailed(name));
         throw e;
       }
     },

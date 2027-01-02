@@ -78,6 +78,8 @@ pub enum IpcError {
     GrpcStatus { code: i32, message: String },
     NotImplemented { message: String },
     Persistence { message: String },
+    /// The MCP settings file is unreadable. Catalog writes also depend on it.
+    ConfigCorrupt { message: String },
     /// The edited catalog target is missing or no longer equals the original.
     CatalogConflict {
         message: String,
@@ -139,6 +141,9 @@ impl From<CoreError> for IpcError {
             }
             CoreError::NotImplemented(m) => IpcError::NotImplemented { message: m },
             CoreError::Persistence(m) => IpcError::Persistence { message: m },
+            e @ CoreError::ConfigCorrupt(_) => IpcError::ConfigCorrupt {
+                message: e.to_string(),
+            },
             e @ CoreError::CatalogConflict => IpcError::CatalogConflict {
                 message: e.to_string(),
             },
@@ -191,6 +196,7 @@ mod tests {
             CoreError::GrpcStatus { code: 1, message: "m".into() },
             CoreError::NotImplemented("n".into()),
             CoreError::Persistence("p".into()),
+            CoreError::ConfigCorrupt("p".into()),
             CoreError::CatalogConflict,
             CoreError::RecoveryRequired,
             CoreError::ResolveFailed { unresolved: vec!["v".into()], cycle: None },
@@ -211,7 +217,7 @@ mod tests {
 
         assert_eq!(
             cases.len(),
-            32,
+            33,
             "Update this test when CoreError variants change"
         );
 

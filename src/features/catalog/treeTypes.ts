@@ -13,8 +13,9 @@ export interface TreeCallbacks {
   onEditingChange: (id: string | null) => void;
   onOpenRequest: (collectionId: string, req: SavedRequestIpc) => void;
   onOpenCollection: (collectionId: string) => void;
-  onRenameItem: (collectionId: string, itemId: string, name: string) => void;
-  onRenameCollection: (collectionId: string, name: string) => void;
+  /** `base` is the name the edit started from. */
+  onRenameItem: (collectionId: string, itemId: string, name: string, base: string) => void;
+  onRenameCollection: (collectionId: string, name: string, base: string) => void;
   onDuplicateItem: (collectionId: string, itemId: string) => void;
   /** Request deletion of an item (CollectionTree opens the confirm dialog). */
   onRequestDeleteItem: (collectionId: string, itemId: string) => void;

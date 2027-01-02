@@ -32,9 +32,10 @@ async fn mcp_round_trip_through_the_live_app() {
     let built = lab(vec![], true);
     let mut deps = built.deps.clone();
     let dir = deps.data_dir.clone();
-    deps.collections = std::sync::Arc::new(
+    let collections = Arc::new(
         handshaker_core::collections::FileCollectionStore::load(dir.join("collections")).unwrap(),
     );
+    deps.catalog = Arc::new(Coordinator::new(&dir, collections.clone(), AgentHub::new()));
     let id = built.ids.request;
     let env = built.ids.env;
     let grpc = Uuid::from_u128(0x12);
@@ -52,7 +53,7 @@ async fn mcp_round_trip_through_the_live_app() {
         value: "{{missing}}".into(),
         enabled: true,
     });
-    deps.collections
+    collections
         .upsert(collection(
             Uuid::from_u128(0x21),
             vec![saved, saved_grpc(grpc)],
@@ -66,7 +67,7 @@ async fn mcp_round_trip_through_the_live_app() {
         prefix: "Bearer ".into(),
         environments: vec![],
     });
-    deps.collections.upsert(secured).unwrap();
+    collections.upsert(secured).unwrap();
     write_config(&dir, false, &[id, grpc], &[env], &[]);
     let app = start(deps, Duration::from_secs(45), MAX_FRAME_BYTES).await;
 
