@@ -260,7 +260,12 @@ def write_seed(dest: Path) -> None:
 
 
 def load_data(path: Path):
-    return json.loads(path.read_text())["data"]
+    data = json.loads(path.read_text())["data"]
+    # Local catalog bookkeeping is written beside the collection and is not
+    # part of the Handshaker export the drive compares.
+    if isinstance(data, dict):
+        data.pop("catalog_stamps", None)
+    return data
 
 
 def diff(a, b, path: str = "") -> str | None:
@@ -542,9 +547,15 @@ def start_echo() -> subprocess.Popen:
     env = os.environ.copy()
     env["HTTP_ECHO_LOG"] = str(ECHO_LOG)
     env["HTTP_ECHO_PORT"] = "8765"
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", 8765), timeout=0.2):
+            raise DriveError("port 8765 is already taken")
+    except OSError:
+        pass
     proc = subprocess.Popen([sys.executable, str(ECHO)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 5
-    import socket
 
     while time.time() < deadline:
         try:
@@ -685,7 +696,7 @@ def main() -> None:
         bad.write_text("{ not json\n")
         arm(str(bad))
         open_actions("import")
-        bad_toast = wait_toast("parse", timeout=10)
+        bad_toast = wait_toast("Invalid JSON", timeout=10)
         print(f"corrupt toast: {bad_toast}", flush=True)
         shot("transfer-import-corrupt")
         if (data_dir() / "collections" / f"{CID}.json").exists():
@@ -695,7 +706,7 @@ def main() -> None:
         wrong.write_text(json.dumps({"schema_version": 1, "data": {"kind": "other", "collections": [], "environments": []}}))
         arm(str(wrong))
         open_actions("import")
-        kind_toast = wait_toast("not a Handshaker export", timeout=10)
+        kind_toast = wait_toast("invalid or requires a newer version", timeout=10)
         print(f"kind toast: {kind_toast}", flush=True)
         shot("transfer-import-wrong-kind")
 
@@ -705,7 +716,7 @@ def main() -> None:
         )
         arm(str(future))
         open_actions("import")
-        version_toast = wait_toast("unsupported schema", timeout=10)
+        version_toast = wait_toast("invalid or requires a newer version", timeout=10)
         print(f"version toast: {version_toast}", flush=True)
         shot("transfer-import-schema")
 

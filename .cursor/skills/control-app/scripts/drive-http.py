@@ -597,6 +597,7 @@ def import_collection(path: Path) -> None:
 
 
 def open_request_auth() -> None:
+    maybe_discard()
     click('xpath=//button[normalize-space()="Auth"]')
     wait_until(
         "return !!document.querySelector('[aria-label=\"Inherit from collection\"]')",
@@ -933,6 +934,7 @@ def main() -> None:
 
     click('xpath=//div[@data-node-id][.//span[normalize-space()="Echo probe"]]')
     time.sleep(0.4)
+    maybe_discard()
     open_request_auth()
     click('[aria-label="Inherit from collection"]')
     wait_request_auth("Echo probe", lambda auth: auth.get("kind") == "none")

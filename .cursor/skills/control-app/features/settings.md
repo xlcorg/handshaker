@@ -12,7 +12,7 @@ and in `src-tauri/Cargo.toml`.
 - Appearance — zoom (`aria-label="Zoom in"`, `Zoom out`, and `Reset zoom` only when the factor is not 1), sidebar, split direction, word wrap, method-picker group style (`aria-label="method-list-style"`), variable highlight (`aria-label="var-highlight-scheme"`). At 100% the Appearance pane has no Reset button.
 - History — `Confirm before clearing` (`aria-label="Confirm before clearing"`). On by default. Off makes Clear history delete the log on the first click. The value is `confirmClearHistory` in `handshaker.prefs.v1`.
 - Network — request deadline and max message size.
-- MCP — `Enable MCP` starts off. Select allowed environments and requests independently. The pane also exposes timeout, response size, extra redacted headers and the `Cursor MCP config` snippet. Keep Handshaker open for tool calls. See [the agent drive](mcp-server.md#verify-the-desktop).
+- MCP — `Enable MCP` starts off. `Allow deletion` (`aria-label="Allow deletion"`) also starts off. Select allowed environments and requests independently. The pane also exposes timeout, response size, extra redacted headers and the `Cursor MCP config` snippet. Keep Handshaker open for tool calls. See [the agent drive](mcp-server.md#verify-the-desktop).
 - Keyboard — shortcut list.
 - Import / Export — the same `handshaker-export` bundle as the sidebar. Buttons are `Export` and `Import` inside the dialog, with no aria-label. `scripts/drive-transfer.py` drives both. The file picker is a native dialog. See `collections.md` for the format, the merge, and the fetch stub.
 - About — version, runtime `tauri 2 · react 18`, and Check for updates.
