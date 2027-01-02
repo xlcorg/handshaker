@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CollectionEditIpc,
@@ -6,6 +6,7 @@ import type {
   HttpTemplateIpc,
   ItemIpc,
   SavedAuthConfigIpc,
+  UiStateIpc,
 } from "@/ipc/bindings";
 
 /** The real app, queue, IPC facade and generated bindings over an in-memory Rust side. */
@@ -20,13 +21,18 @@ const rust = vi.hoisted(() => {
     /** Commits whose reply the test releases itself. */
     held: [] as Reply[],
     hold: false,
-    /** Creations that are committed but not answered. */
-    created: [] as Array<() => void>,
+    /** Creations that are committed but not answered. An error takes the commit back. */
+    created: [] as Array<(error?: unknown) => void>,
     holdCreated: false,
+    failCreate: false,
     holdReads: false,
     reads: [] as Array<() => void>,
     pendingJournal: false,
     record: null as unknown,
+    settings: { sort_key: null, active_request: null } as UiStateIpc,
+    /** Commands whose reply waits in `gated` until the test releases it. */
+    gates: new Set<string>(),
+    gated: [] as Array<() => void>,
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({
@@ -52,17 +58,36 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
   check: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/features/bodyview/BodyView", () => ({ BodyView: () => null }));
+const picker = vi.hoisted(() => ({
+  select: (_: { service: string; method: string; kind: "unary" }) => {},
+  quickAdd: (_service: string, _method: string) => {},
+}));
+vi.mock("@/features/shell/MethodPicker", () => ({
+  MethodPicker: ({
+    onSelect,
+    onQuickAdd,
+  }: {
+    onSelect: typeof picker.select;
+    onQuickAdd: typeof picker.quickAdd;
+  }) => {
+    picker.select = onSelect;
+    picker.quickAdd = onQuickAdd;
+    return null;
+  },
+}));
 
 import { WorkflowApp } from "./WorkflowApp";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CatalogProvider } from "@/features/catalog/CatalogProvider";
 import { catalogEdits, deepEqual } from "@/features/catalog/catalogEdits";
+import { patchUiState, resetUiState } from "@/features/catalog/uiState";
 import { historyStore } from "@/features/history/store";
 import {
   callRecord,
   httpCallRecord,
   summary,
 } from "@/features/history/testFixtures";
+import { newHttpStep } from "@/features/http/model";
 import { workflowStore } from "@/features/workflow/store";
 import { messages } from "@/lib/messages";
 
@@ -159,6 +184,11 @@ function applyEdit(id: string, edit: CollectionEditIpc) {
   });
 }
 
+const gate = async (command: string) => {
+  if (rust.gates.has(command))
+    await new Promise<void>((resolve) => rust.gated.push(resolve));
+};
+
 async function invoke(
   command: string,
   args: Record<string, unknown>,
@@ -188,6 +218,7 @@ async function invoke(
       });
     }
     case "collection_add_item":
+      if (rust.failCreate) throw { type: "Persistence", message: "disk" };
       commit(
         (tree) =>
           void tree
@@ -195,10 +226,40 @@ async function invoke(
             .items.push(args.item as ItemIpc),
       );
       if (rust.holdCreated)
-        await new Promise<void>((resolve) => rust.created.push(resolve));
+        await new Promise<void>((resolve, reject) => {
+          rust.created.push((error) => {
+            if (!error) return resolve();
+            commit((tree) => {
+              const root = tree.find((c) => c.id === args.collectionId)!;
+              const { id } = args.item as ItemIpc;
+              root.items = root.items.filter((item) => item.id !== id);
+            });
+            reject(error);
+          });
+        });
       return null;
-    case "app_settings_get":
-      return { sort_key: null, active_request: null };
+    case "collection_duplicate_item": {
+      const source = requestOf(args.itemId as string);
+      const copy = { ...source, id: "copy", name: `${source.name} copy` };
+      commit(
+        (tree) =>
+          void tree
+            .find((c) => c.id === args.collectionId)!
+            .items.push(structuredClone(copy)),
+      );
+      await gate(command);
+      return copy.id;
+    }
+    case "app_settings_get": {
+      const settings = rust.settings;
+      await gate(command);
+      return settings;
+    }
+    // Commands run concurrently, so a write takes effect whenever it gets its turn.
+    case "app_settings_set":
+      await gate(command);
+      rust.settings = args.patch as UiStateIpc;
+      return null;
     case "agent_presence_get":
       return {
         revision: 0,
@@ -219,6 +280,7 @@ async function invoke(
     case "history_list":
       return { revision: 1, rows: rust.record ? [summary()] : [] };
     case "history_get":
+      await gate(command);
       return rust.record;
     case "auth_effective":
       return { kind: "none" };
@@ -227,6 +289,10 @@ async function invoke(
   }
 }
 
+const grpcTemplate = {
+  protocol: "grpc" as const,
+  ...callRecord({ request: { metadata: [] } }).call.request,
+};
 const oldCall = () =>
   httpCallRecord({
     origin: { collection_id: "c1", request_id: "c1-a" },
@@ -245,6 +311,10 @@ const edits = () =>
           explicitDelete: boolean;
         },
     );
+const sends = () =>
+  rust.invoke.mock.calls.filter(([command]) =>
+    ["http_send", "grpc_send", "stream_open"].includes(command),
+  );
 const urls = () =>
   edits().map(({ edit }) =>
     [edit.base, edit.next].map((t) => (t as HttpTemplateIpc).url_template),
@@ -260,6 +330,10 @@ const clickTree = async (name: string) => {
   fireEvent.click(within(screen.getByRole("tree")).getByText(name));
   await wait();
 };
+const answerCreation = async (error?: unknown) => {
+  await act(async () => rust.created.shift()!(error));
+  await wait();
+};
 const openTab = (name: string) => fireEvent.click(screen.getByText(name));
 
 beforeEach(async () => {
@@ -271,15 +345,20 @@ beforeEach(async () => {
     hold: false,
     created: [] as Array<() => void>,
     holdCreated: false,
+    failCreate: false,
     holdReads: false,
     reads: [],
     pendingJournal: false,
     record: null,
+    settings: { sort_key: null, active_request: null },
+    gates: new Set<string>(),
+    gated: [],
   });
   rust.invoke.mockReset().mockImplementation(invoke);
   catalogEdits.reset();
   workflowStore.reset();
   historyStore.reset();
+  resetUiState();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -451,10 +530,6 @@ describe("saving a bound request", () => {
         url_template,
       }),
     );
-  const answerCreation = async () => {
-    await act(async () => rust.created.shift()!());
-    await wait();
-  };
 
   it("2. a History draft saved as a copy autosaves to the copy only", async () => {
     const copy = await saveHistoryCopy();
@@ -651,10 +726,6 @@ describe("saving a bound request", () => {
     },
   );
 
-  const grpcTemplate = {
-    protocol: "grpc" as const,
-    ...callRecord({ request: { metadata: [] } }).call.request,
-  };
   const addRow = (value: string) => {
     fireEvent.click(screen.getByLabelText("add metadata row"));
     fireEvent.change(screen.getByLabelText("metadata-key-0"), {
@@ -740,6 +811,808 @@ describe("saving a bound request", () => {
       draftDirty: true,
       draft: { template: { url_template: "mine" } },
     });
+  });
+});
+
+describe("the remembered request", () => {
+  const remembered = () => rust.settings.active_request?.item_id ?? null;
+  const focused = () =>
+    workflowStore.getState().draftOrigin?.requestId ?? null;
+  const copyId = (name = "Copy") =>
+    rust.tree[0].items.find((item) => item.name === name)!.id;
+
+  /** Quit without an orderly shutdown, then launch over the same files. */
+  async function restart() {
+    cleanup();
+    catalogEdits.reset();
+    workflowStore.reset();
+    historyStore.reset();
+    resetUiState();
+    await start();
+  }
+  const release = async (from: "first" | "last" = "first") => {
+    await act(
+      async () =>
+        void (from === "first" ? rust.gated.shift() : rust.gated.pop())!(),
+    );
+    await wait();
+  };
+  const releaseAll = async () => {
+    while (rust.gated.length) await release();
+  };
+  async function unboundDraft(url = "mine") {
+    const { aria } = messages.catalog.sidebar;
+    fireEvent.keyDown(screen.getByLabelText(aria.newItem), { key: "Enter" });
+    fireEvent.click(screen.getByLabelText(aria.newHttpRequest));
+    await wait();
+    typeUrl(url);
+    await wait();
+  }
+  const pressKey = async (key: string) => {
+    fireEvent.keyDown(window, { key, ctrlKey: true });
+    await wait();
+  };
+  const click = async (text: string, role = "dialog") => {
+    fireEvent.click(within(screen.getByRole(role)).getByText(text));
+    await wait();
+  };
+  const submitCopy = async () => {
+    fireEvent.change(
+      screen.getByLabelText(messages.catalog.saveDialog.requestNameLabel),
+      { target: { value: "Copy" } },
+    );
+    await click("Alpha");
+    await click(messages.catalog.saveDialog.save);
+  };
+  const openRecord = async () => {
+    fireEvent.click(screen.getByTestId("history-row-open"));
+    await wait();
+  };
+  const savedCall = () =>
+    httpCallRecord({
+      origin: { collection_id: "c1", request_id: "c1-a" },
+      request: { ...template() },
+    });
+
+  it("restores the request opened last from the tree", async () => {
+    await start();
+    await clickTree("Alpha first");
+    await clickTree("Alpha second");
+    await restart();
+    expect(focused()).toBe("c1-b");
+  });
+
+  it("restores a request opened from History, and the replay saves nothing", async () => {
+    rust.record = savedCall();
+    await start();
+    await clickTree("Alpha second");
+    await openRecord();
+    await openRecord();
+    await wait(5000);
+    expect(edits()).toEqual([]);
+    expect(sends()).toEqual([]);
+    await restart();
+    expect(focused()).toBe("c1-a");
+  });
+
+  it("restores the copy after Duplicate", async () => {
+    await start();
+    await clickTree("Alpha first");
+    fireEvent.click(
+      screen.getByLabelText(messages.workflow.focus.duplicateRequest),
+    );
+    await wait();
+    expect(focused()).toBe("copy");
+    await restart();
+    expect(focused()).toBe("copy");
+  });
+
+  it("restores a draft saved as a new request", async () => {
+    await start();
+    await clickTree("Alpha second");
+    await unboundDraft();
+    await pressKey("s");
+    await submitCopy();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(focused()).toBe(copyId());
+    await restart();
+    expect(focused()).toBe(copyId());
+    expect(urlField()).toHaveValue("mine");
+  });
+
+  it("keeps the last saved request when an unbound draft is open at exit", async () => {
+    await start();
+    await clickTree("Alpha second");
+    await pressKey("n");
+    expect(focused()).toBeNull();
+    await restart();
+    expect(focused()).toBe("c1-b");
+  });
+
+  it("restores the destination when the draft was saved on the way to it", async () => {
+    await start();
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    await submitCopy();
+    expect(focused()).toBe("c1-b");
+    expect(savedUrl(copyId())).toBe("mine");
+    await restart();
+    expect(focused()).toBe("c1-b");
+  });
+
+  it("restores the destination when the draft was discarded", async () => {
+    await start();
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Discard", "alertdialog");
+    await restart();
+    expect(focused()).toBe("c1-b");
+  });
+
+  it.each(["discard", "Save"])(
+    "cancelling the %s dialog keeps the draft and the remembered request",
+    async (dialog) => {
+      await start();
+      await clickTree("Alpha first");
+      await unboundDraft();
+      await clickTree("Alpha second");
+      if (dialog === "Save") await click("Save…", "alertdialog");
+      await click("Cancel", dialog === "Save" ? "dialog" : "alertdialog");
+      expect(workflowStore.getState()).toMatchObject({
+        draftOrigin: null,
+        draftDirty: true,
+        draft: { template: { url_template: "mine" } },
+      });
+      expect(remembered()).toBe("c1-a");
+
+      // The cancelled open does not come back with a later Save.
+      await pressKey("s");
+      await submitCopy();
+      expect(focused()).toBe(copyId());
+      expect(remembered()).toBe(copyId());
+    },
+  );
+
+  it("remembers the new request when the open is cancelled while it is being saved", async () => {
+    rust.holdCreated = true;
+    await start();
+    await clickTree("Alpha first");
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    await submitCopy();
+    await click("Cancel");
+    expect(remembered()).toBe("c1-a");
+    await act(async () => rust.created.shift()!());
+    await wait();
+    expect(focused()).toBe(copyId());
+    expect(remembered()).toBe(copyId());
+  });
+
+  it("does not remember a copy whose draft was replaced before it was saved", async () => {
+    rust.holdCreated = true;
+    await start();
+    await unboundDraft();
+    await pressKey("s");
+    await submitCopy();
+    await click("Cancel");
+    await clickTree("Alpha second");
+    await click("Discard", "alertdialog");
+    await act(async () => rust.created.shift()!());
+    await wait();
+    expect(focused()).toBe("c1-b");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it("does not run an open that is still asking when an earlier save finishes", async () => {
+    rust.holdCreated = true;
+    await start();
+    await unboundDraft();
+    await pressKey("s");
+    await submitCopy();
+    await click("Cancel");
+    await clickTree("Alpha second");
+    await act(async () => rust.created.shift()!());
+    await wait();
+    expect(focused()).toBe(copyId());
+    expect(remembered()).toBe(copyId());
+    await click("Discard", "alertdialog");
+    expect(focused()).toBe("c1-b");
+  });
+
+  it("a failed Save keeps the draft, and a retry continues to the destination", async () => {
+    await start();
+    await clickTree("Alpha first");
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    rust.failCreate = true;
+    await submitCopy();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(workflowStore.getState()).toMatchObject({
+      draftOrigin: null,
+      draftDirty: true,
+      draft: { template: { url_template: "mine" } },
+    });
+    expect(remembered()).toBe("c1-a");
+
+    rust.failCreate = false;
+    await click(messages.catalog.saveDialog.save);
+    expect(focused()).toBe("c1-b");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it("asks again when the saved copy conflicts before the destination opens", async () => {
+    rust.holdCreated = true;
+    await start();
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    await submitCopy();
+    act(() =>
+      workflowStore.editHttpTemplate(workflowStore.getState().draft!.id, {
+        url_template: "mine too",
+      }),
+    );
+    commit((tree) => {
+      (tree[0].items[2] as ReturnType<typeof request>).template.url_template =
+        "theirs";
+    });
+    await wait();
+    await act(async () => rust.created.shift()!());
+    await wait();
+    expect(workflowStore.getState().draft).toMatchObject({
+      template: { url_template: "mine too" },
+    });
+    expect(focused()).toBe(copyId());
+    await click("Discard", "alertdialog");
+    expect(focused()).toBe("c1-b");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it("a Duplicate that finishes late leaves the newer draft alone", async () => {
+    await start();
+    await clickTree("Alpha first");
+    rust.gates.add("collection_duplicate_item");
+    fireEvent.click(
+      screen.getByLabelText(messages.workflow.focus.duplicateRequest),
+    );
+    await wait();
+    await clickTree("Alpha second");
+    await unboundDraft();
+    await release();
+    expect(requestOf("copy")).toBeDefined();
+    expect(workflowStore.getState()).toMatchObject({
+      draftOrigin: null,
+      draft: { template: { url_template: "mine" } },
+    });
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it("a Duplicate keeps input that stopped saving meanwhile", async () => {
+    await start();
+    await clickTree("Alpha first");
+    rust.gates.add("collection_duplicate_item");
+    fireEvent.click(
+      screen.getByLabelText(messages.workflow.focus.duplicateRequest),
+    );
+    await wait();
+    typeUrl("mine");
+    commit((tree) => {
+      (tree[0].items[0] as ReturnType<typeof request>).template.url_template =
+        "theirs";
+    });
+    await wait();
+    await release();
+    expect(focused()).toBe("c1-a");
+    expect(urlField()).toHaveValue("mine");
+    expect(draftStatus()).toBe(m.status.conflict);
+  });
+
+  it.each([false, true])(
+    "Create new from a stopped draft opens the copy unless input followed (%s)",
+    async (typed) => {
+      Object.assign(rust.tree[0].items[0], { template: grpcTemplate });
+      await start();
+      await clickTree("Alpha first");
+      const patch = (requestJson: string) =>
+        act(() =>
+          workflowStore.updateGrpcDraft(workflowStore.getState().draft!.id, {
+            requestJson,
+          }),
+        );
+      patch("mine");
+      commit((tree) => {
+        Object.assign(tree[0].items[0], {
+          template: { ...grpcTemplate, body_template: "theirs" },
+        });
+      });
+      await wait();
+      expect(draftStatus()).toBe(m.status.conflict);
+      rust.holdCreated = true;
+      act(() =>
+        picker.select({ service: "echo.v1.Echo", method: "Other", kind: "unary" }),
+      );
+      await click(messages.workflow.methodChange.create, "alertdialog");
+      if (typed) patch("mine later");
+      await act(async () => rust.created.shift()!());
+      await wait();
+      expect(workflowStore.getState().draft).toMatchObject(
+        typed
+          ? { method: "Say", requestJson: "mine later" }
+          : { method: "Other", requestJson: "mine" },
+      );
+      expect(remembered()).toBe(typed ? "c1-a" : copyId("Other"));
+    },
+  );
+
+  it("a History call that loads late does not replace a newer open", async () => {
+    rust.record = savedCall();
+    rust.gates.add("history_get");
+    await start();
+    await openRecord();
+    await clickTree("Alpha second");
+    while (rust.gated.length) await release();
+    expect(focused()).toBe("c1-b");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  /** Start with "Alpha second" remembered, the settings late, and the call of "Alpha
+   *  first" clicked in an empty Focus. Resolves to the release of the call's record. */
+  async function openRecordDuringStartup() {
+    rust.record = savedCall();
+    rust.settings = {
+      sort_key: null,
+      active_request: { collection_id: "c1", item_id: "c1-b" },
+    };
+    rust.gates.add("app_settings_get").add("history_get");
+    await start();
+    const settings = rust.gated.length;
+    await openRecord();
+    expect(focused()).toBeNull();
+    // The open and the preview both ask for the record.
+    const replies = rust.gated.splice(settings);
+    rust.gates.clear();
+    return async () => {
+      await act(async () => replies.forEach((reply) => reply()));
+      await wait();
+    };
+  }
+
+  it.each(["settings", "record"])(
+    "a History call clicked during startup opens with the %s first",
+    async (first) => {
+      const replyRecord = await openRecordDuringStartup();
+      if (first === "record") await replyRecord();
+      await releaseAll();
+      if (first === "settings") {
+        expect(focused()).toBe("c1-b");
+        await replyRecord();
+      }
+      expect(focused()).toBe("c1-a");
+      expect(remembered()).toBe("c1-a");
+      expect(sends()).toEqual([]);
+      await restart();
+      expect(focused()).toBe("c1-a");
+    },
+  );
+
+  it("startup still restores when the clicked History call is gone", async () => {
+    const replyRecord = await openRecordDuringStartup();
+    rust.record = null;
+    await releaseAll();
+    await replyRecord();
+    expect(focused()).toBe("c1-b");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it("an open after the startup restore wins over an earlier History call", async () => {
+    const replyRecord = await openRecordDuringStartup();
+    await releaseAll();
+    await unboundDraft();
+    await replyRecord();
+    expect(focused()).toBeNull();
+    expect(urlField()).toHaveValue("mine");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it.each(["Discard", "Save…", "Cancel"])(
+    "a History call that loads during a later discard prompt does not change its target, %s",
+    async (choice) => {
+      rust.record = savedCall();
+      rust.gates.add("history_get");
+      await start();
+      await unboundDraft();
+      await openRecord();
+      await clickTree("Alpha second");
+      await releaseAll();
+      expect(urlField()).toHaveValue("mine");
+      await click(choice, "alertdialog");
+      if (choice === "Save…") await submitCopy();
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(focused()).toBe(choice === "Cancel" ? null : "c1-b");
+      expect(remembered()).toBe(choice === "Cancel" ? null : "c1-b");
+      if (choice === "Cancel") expect(urlField()).toHaveValue("mine");
+    },
+  );
+
+  it("a History call that loads after a later open was cancelled stays closed", async () => {
+    rust.record = savedCall();
+    rust.gates.add("history_get");
+    await start();
+    await unboundDraft();
+    await openRecord();
+    await clickTree("Alpha second");
+    await click("Cancel", "alertdialog");
+    await releaseAll();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(focused()).toBeNull();
+    expect(urlField()).toHaveValue("mine");
+  });
+
+  it("a late History call asks about the dirty draft and opens on Discard", async () => {
+    rust.record = savedCall();
+    rust.gates.add("history_get");
+    await start();
+    await unboundDraft();
+    await openRecord();
+    await releaseAll();
+    expect(focused()).toBeNull();
+    await click("Discard", "alertdialog");
+    expect(focused()).toBe("c1-a");
+    expect(remembered()).toBe("c1-a");
+  });
+
+  it("a History call clicked during a slow quick add opens instead of its request", async () => {
+    Object.assign(rust.tree[0].items[1], { template: grpcTemplate });
+    rust.record = savedCall();
+    rust.gates.add("history_get");
+    rust.holdCreated = true;
+    await start();
+    await clickTree("Alpha second");
+    act(() => picker.quickAdd("echo.v1.Echo", "Other"));
+    await wait();
+    await openRecord();
+    await answerCreation();
+    expect(focused()).toBe("c1-b");
+    await releaseAll();
+    expect(focused()).toBe("c1-a");
+  });
+
+  const creations = {
+    Duplicate: {
+      async begin() {
+        rust.gates.add("collection_duplicate_item");
+        fireEvent.click(
+          screen.getByLabelText(messages.workflow.focus.duplicateRequest),
+        );
+        await wait();
+        return rust.gated.pop()!;
+      },
+      createdId: () => "copy",
+    },
+    "Create new": {
+      async begin() {
+        rust.holdCreated = true;
+        act(() =>
+          picker.select({ service: "echo.v1.Echo", method: "Other", kind: "unary" }),
+        );
+        await click(messages.workflow.methodChange.create, "alertdialog");
+        return rust.created.shift()!;
+      },
+      createdId: () => copyId("Other"),
+    },
+  };
+
+  it.each(
+    (["Duplicate", "Create new"] as const).flatMap((action) =>
+      (["creation", "History call"] as const).flatMap((clickedLast) =>
+        (["creation", "History call"] as const).map((answeredFirst) => ({
+          action,
+          clickedLast,
+          answeredFirst,
+        })),
+      ),
+    ),
+  )(
+    "$action and a History call: the $clickedLast is clicked last and opens, with the $answeredFirst answered first",
+    async ({ action, clickedLast, answeredFirst }) => {
+      const { begin, createdId } = creations[action];
+      Object.assign(rust.tree[0].items[1], { template: grpcTemplate });
+      rust.record = savedCall();
+      rust.gates.add("history_get");
+      await start();
+      await clickTree("Alpha second");
+
+      let replyCreation!: () => void;
+      if (clickedLast === "History call") replyCreation = await begin();
+      await openRecord();
+      // The open and the preview both ask for the record.
+      const replyRecord = rust.gated.splice(0);
+      expect(replyRecord.length).toBeGreaterThan(0);
+      if (clickedLast === "creation") replyCreation = await begin();
+      expect(focused()).toBe("c1-b");
+
+      const answers = [[replyCreation], replyRecord];
+      if (answeredFirst === "History call") answers.reverse();
+      for (const replies of answers) {
+        await act(async () => replies.forEach((reply) => reply()));
+        await wait();
+      }
+
+      const expected = clickedLast === "creation" ? createdId() : "c1-a";
+      expect(focused()).toBe(expected);
+      expect(remembered()).toBe(expected);
+      expect(requestOf(createdId())).toBeDefined();
+      await wait(5000);
+      expect(edits()).toEqual([]);
+      expect(sends()).toEqual([]);
+      rust.gates.clear();
+      await restart();
+      expect(focused()).toBe(expected);
+      expect(sends()).toEqual([]);
+    },
+  );
+
+  it.each([
+    { clickedLast: "History call", expected: "c1-a" },
+    { clickedLast: "reload", expected: "c1-b" },
+  ])(
+    "a History call and a slow reload of a detached draft: the $clickedLast is clicked last and wins",
+    async ({ clickedLast, expected }) => {
+      rust.record = savedCall();
+      rust.gates.add("history_get");
+      await start();
+      act(() =>
+        workflowStore.setDraft(
+          { ...newHttpStep(), template: template({ url_template: "old" }) },
+          { collectionId: "c1", requestId: "c1-b" },
+        ),
+      );
+      typeUrl("old edited");
+      await wait();
+      expect(draftStatus()).toBe(m.status.detached);
+      const reload = async () => {
+        rust.holdReads = true;
+        fireEvent.click(screen.getByText(m.reloadRequest));
+        await wait();
+      };
+      if (clickedLast === "History call") await reload();
+      await openRecord();
+      if (clickedLast === "reload") await reload();
+      rust.holdReads = false;
+      await act(async () => rust.reads.splice(0).forEach((reply) => reply()));
+      await wait();
+      expect(focused()).toBe("c1-b");
+      expect(urlField()).toHaveValue("x");
+      await releaseAll();
+      expect(focused()).toBe(expected);
+      expect(edits()).toEqual([]);
+      expect(sends()).toEqual([]);
+    },
+  );
+
+  it("a draft saved before its History call loads is remembered, then the call", async () => {
+    rust.record = savedCall();
+    rust.gates.add("history_get");
+    await start();
+    await unboundDraft();
+    await openRecord();
+    await pressKey("s");
+    await submitCopy();
+    expect(remembered()).toBe(copyId());
+    await releaseAll();
+    expect(focused()).toBe("c1-a");
+    expect(remembered()).toBe("c1-a");
+  });
+
+  const nameField = () =>
+    screen.getByLabelText<HTMLInputElement>(
+      messages.catalog.saveDialog.requestNameLabel,
+    );
+  const typeName = (value: string) =>
+    fireEvent.change(nameField(), { target: { value } });
+  const saveButton = () =>
+    within(screen.getByRole("dialog")).getByText(
+      messages.catalog.saveDialog.save,
+    );
+
+  /** Submit "Copy" for an unbound draft and cancel before the reply. */
+  async function cancelSlowSave() {
+    rust.holdCreated = true;
+    await start();
+    await unboundDraft();
+    await pressKey("s");
+    await submitCopy();
+    await click("Cancel");
+  }
+
+  /** Cancel a slow save, then choose Save… on the way elsewhere. */
+  async function saveAgainOnTheWay() {
+    await cancelSlowSave();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    typeName("Second");
+    await click("Beta");
+  }
+
+  it.each(["succeeds", "fails"])(
+    "a cancelled save that %s late leaves the next Save dialog alone",
+    async (outcome) => {
+      await saveAgainOnTheWay();
+      expect(saveButton()).toBeEnabled();
+      await answerCreation(
+        outcome === "fails" ? { type: "Persistence", message: "disk" } : undefined,
+      );
+      expect(nameField()).toHaveValue("Second");
+      expect(focused()).toBe(outcome === "fails" ? null : copyId());
+      expect(urlField()).toHaveValue("mine");
+
+      // The dialog still saves where the user chose, and continues to the request.
+      rust.holdCreated = false;
+      await click(messages.catalog.saveDialog.save);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        rust.tree[1].items.filter((item) => item.name === "Second"),
+      ).toHaveLength(1);
+      expect(focused()).toBe("c1-b");
+      expect(remembered()).toBe("c1-b");
+    },
+  );
+
+  it("cancelling the next Save dialog after a late save opens nothing", async () => {
+    await saveAgainOnTheWay();
+    await answerCreation();
+    await click("Cancel");
+    expect(focused()).toBe(copyId());
+    expect(remembered()).toBe(copyId());
+  });
+
+  it("a cancelled save that succeeds late leaves the Save dialog of another draft alone", async () => {
+    await cancelSlowSave();
+    await clickTree("Alpha second");
+    await click("Discard", "alertdialog");
+    await unboundDraft("newer");
+    await clickTree("Alpha first");
+    await click("Save…", "alertdialog");
+    typeName("Second");
+    await answerCreation();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(nameField()).toHaveValue("Second");
+    expect(urlField()).toHaveValue("newer");
+    expect(focused()).toBeNull();
+
+    rust.holdCreated = false;
+    await click("Alpha");
+    await click(messages.catalog.saveDialog.save);
+    expect(savedUrl(copyId("Second"))).toBe("newer");
+    expect(focused()).toBe("c1-a");
+  });
+
+  it("a save that is answered after a newer one does not take the draft back", async () => {
+    await cancelSlowSave();
+    await pressKey("s");
+    typeName("Second");
+    await click("Alpha");
+    await click(messages.catalog.saveDialog.save);
+    await act(async () => rust.created.pop()!());
+    await wait();
+    expect(focused()).toBe(copyId("Second"));
+    await answerCreation();
+    expect(focused()).toBe(copyId("Second"));
+    expect(remembered()).toBe(copyId("Second"));
+  });
+
+  it("Ctrl+S in the Save dialog keeps its name and its destination", async () => {
+    await start();
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    typeName("Typed");
+    await pressKey("s");
+    expect(nameField()).toHaveValue("Typed");
+    await click("Alpha");
+    await click(messages.catalog.saveDialog.save);
+    expect(savedUrl(copyId("Typed"))).toBe("mine");
+    expect(focused()).toBe("c1-b");
+  });
+
+  it("a new request asked for during a save replaces the open it was saved for", async () => {
+    rust.holdCreated = true;
+    await start();
+    await unboundDraft();
+    await clickTree("Alpha second");
+    await click("Save…", "alertdialog");
+    await submitCopy();
+    await pressKey("n");
+    await answerCreation();
+    expect(focused()).toBe(copyId());
+    await click("Discard", "alertdialog");
+    expect(focused()).toBeNull();
+    expect(remembered()).toBe(copyId());
+  });
+
+  it("startup does not replace a draft that is already open", async () => {
+    rust.settings = {
+      sort_key: null,
+      active_request: { collection_id: "c1", item_id: "c1-a" },
+    };
+    rust.gates.add("app_settings_get");
+    await start();
+    await unboundDraft();
+    while (rust.gated.length) await release();
+    expect(focused()).toBeNull();
+    expect(urlField()).toHaveValue("mine");
+    expect(remembered()).toBe("c1-a");
+  });
+
+  it("an open before the settings arrive survives them", async () => {
+    rust.settings = {
+      sort_key: "recent",
+      active_request: { collection_id: "c1", item_id: "c1-a" },
+    };
+    rust.gates.add("app_settings_get");
+    await start();
+    await clickTree("Alpha second");
+    while (rust.gated.length) await release();
+    expect(focused()).toBe("c1-b");
+    await act(() => patchUiState({ links_placement: "strip" }));
+    expect(rust.settings).toMatchObject({
+      sort_key: "recent",
+      active_request: { item_id: "c1-b" },
+    });
+  });
+
+  it("the last open wins when an earlier settings write is slower", async () => {
+    await start();
+    rust.gates.add("app_settings_set");
+    await clickTree("Alpha first");
+    await clickTree("Alpha second");
+    while (rust.gated.length) await release("last");
+    expect(remembered()).toBe("c1-b");
+  });
+
+  it.each([200, 550])(
+    "a switch %d ms after typing shows the next request at once and saves once",
+    async (ms) => {
+      await start();
+      await clickTree("Alpha first");
+      rust.hold = true;
+      typeUrl("xy");
+      await wait(ms);
+      fireEvent.click(
+        within(screen.getByRole("tree")).getByText("Alpha second"),
+      );
+      expect(focused()).toBe("c1-b");
+      expect(urlField()).toHaveValue("x");
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      await wait(5000);
+      await act(async () => rust.held.shift()!.ok());
+      await wait(5000);
+      expect(urls()).toEqual([["x", "xy"]]);
+      expect([savedUrl(), savedUrl("c1-b")]).toEqual(["xy", "x"]);
+      await restart();
+      expect(focused()).toBe("c1-b");
+    },
+  );
+
+  it("a save that fails after the switch warns and keeps the new selection", async () => {
+    await start();
+    await clickTree("Alpha first");
+    rust.hold = true;
+    typeUrl("xy");
+    await wait(550);
+    await clickTree("Alpha second");
+    await act(async () =>
+      rust.held.shift()!.fail({ type: "Persistence", message: "disk" }),
+    );
+    await wait(5000);
+    expect(notices()[0]).toHaveTextContent("Alpha first");
+    expect(edits()).toHaveLength(1);
+    expect(focused()).toBe("c1-b");
+    expect(urlField()).toHaveValue("x");
+    expect(remembered()).toBe("c1-b");
   });
 });
 

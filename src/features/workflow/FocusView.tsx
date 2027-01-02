@@ -14,6 +14,7 @@ import { useCatalog } from "@/features/catalog/CatalogProvider";
 import { openSavedRequest } from "@/features/catalog/actions";
 import { catalogEdits, editKey } from "@/features/catalog/catalogEdits";
 import {
+  draftNeedsSave,
   reloadDraft,
   useDraftSaveStatus,
 } from "@/features/catalog/draftAutosave";
@@ -30,6 +31,8 @@ import { messages } from "@/lib/messages";
 const copy = messages.catalog.edits;
 
 export interface FocusViewProps {
+  /** WorkflowApp's `claimNavigation`, for the actions here that open another draft. */
+  claimNavigation?: () => () => boolean;
   /** Open the Save dialog for the current unbound draft (Ctrl+S / the Save button). */
   onRequestSave?: () => void;
   /** One-click save of a method row from MethodPicker to the collection. */
@@ -37,6 +40,7 @@ export interface FocusViewProps {
 }
 
 export function FocusView({
+  claimNavigation = () => () => true,
   onRequestSave,
   onQuickAddMethod,
 }: FocusViewProps = {}) {
@@ -53,6 +57,7 @@ export function FocusView({
   // The copy is made from the saved request, so the latest edit has to be saved first.
   async function duplicate() {
     if (!origin) return;
+    const isLatest = claimNavigation();
     const { collectionId, requestId } = origin;
     if (
       !(await catalogEdits.flush(
@@ -62,11 +67,18 @@ export function FocusView({
       return;
     const item = await duplicateItem(origin.collectionId, origin.requestId);
     if (!item || item.type !== "request") return;
+    toast.success(messages.workflow.focus.duplicatedAs(item.name));
+    // Keep Focus when the user moved on or typed input that could not be saved.
+    if (
+      !isLatest() ||
+      workflowStore.getState().draftOrigin !== origin ||
+      draftNeedsSave()
+    )
+      return;
     openSavedRequest(origin.collectionId, item);
     void patchUiState({
       active_request: { collection_id: origin.collectionId, item_id: item.id },
     });
-    toast.success(messages.workflow.focus.duplicatedAs(item.name));
   }
 
   // Figma-style autoRename: when the method changes on an origin-bound request whose name
@@ -87,11 +99,18 @@ export function FocusView({
     );
   };
 
+  function reload() {
+    // Reloading a detached draft opens its saved request as a new draft.
+    if (save === "detached") claimNavigation();
+    void reloadDraft();
+  }
+
   const { onSelectMethod, dialog } = useMethodChange({
     draft,
     origin,
     currentTree: () => tree,
     addItem,
+    claimNavigation,
     openSaved: (collectionId, saved) => {
       openSavedRequest(collectionId, saved);
       void patchUiState({
@@ -146,7 +165,7 @@ export function FocusView({
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => void reloadDraft()}
+                    onClick={reload}
                   >
                     {copy.reloadRequest}
                   </Button>

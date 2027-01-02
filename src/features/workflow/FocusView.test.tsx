@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { CollectionIpc, ItemIpc } from "@/ipc/bindings";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -612,9 +612,41 @@ describe("FocusView saved method confirmation", () => {
     await waitFor(() =>
       expect(workflowStore.getState().draftOrigin?.requestId).toBe(item.id),
     );
+    expect(mockPatchUiState).toHaveBeenLastCalledWith({
+      active_request: { collection_id: "c1", item_id: item.id },
+    });
     expect(screen.getByText("CALL:DeleteX")).toBeInTheDocument();
     expect(cat.renameItem).not.toHaveBeenCalled();
   });
+
+  it.each(["another request", "the same request again"])(
+    "Create that finishes after opening %s leaves Focus there",
+    async (target) => {
+      const user = userEvent.setup();
+      let added!: () => void;
+      cat.addItem.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (added = resolve)),
+      );
+      bindSaved("GetX");
+      renderFV();
+      await pickDifferent(user);
+      await user.click(screen.getByRole("button", { name: copy.create }));
+      const requestId = target === "another request" ? "r2" : "r1";
+      const newer = newStep({
+        address: "h:443",
+        tls: null,
+        service: "p.S",
+        method: "GetY",
+      });
+      act(() =>
+        workflowStore.setDraft(newer, { collectionId: "c1", requestId }),
+      );
+      await act(async () => added());
+      expect(workflowStore.getState().draft?.id).toBe(newer.id);
+      expect(workflowStore.getState().draftOrigin?.requestId).toBe(requestId);
+      expect(mockPatchUiState).not.toHaveBeenCalled();
+    },
+  );
 
   it("Create at the collection root uses a null parent", async () => {
     const user = userEvent.setup();

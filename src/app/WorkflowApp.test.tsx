@@ -80,6 +80,7 @@ vi.mock("@/features/catalog/actions", () => ({
 }));
 vi.mock("@/features/catalog/save", () => ({
   saveNewRequest: vi.fn().mockResolvedValue("req-new"),
+  addRequestTree: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/features/catalog/uiState", () => ({
   loadUiState: vi.fn().mockResolvedValue({ sort_key: null, active_request: null }),
@@ -134,10 +135,17 @@ vi.mock("@/features/catalog/CatalogProvider", () => ({
   }),
 }));
 vi.mock("@/features/workflow/FocusView", () => ({
-  FocusView: ({ onRequestSave }: { onRequestSave?: () => void }) => (
+  FocusView: ({
+    onRequestSave,
+    onQuickAddMethod,
+  }: {
+    onRequestSave?: () => void;
+    onQuickAddMethod?: (service: string, method: string) => void;
+  }) => (
     <div>
       FOCUS
       <button type="button" onClick={() => onRequestSave?.()}>focus-save</button>
+      <button type="button" onClick={() => onQuickAddMethod?.("p.S", "New")}>quick-add</button>
     </div>
   ),
 }));
@@ -163,7 +171,8 @@ import { WorkflowApp } from "./WorkflowApp";
 import { workflowStore } from "@/features/workflow/store";
 import { addStep } from "@/features/workflow/reducers";
 import { newStep } from "@/features/workflow/model";
-import { saveNewRequest } from "@/features/catalog/save";
+import { catalogEdits } from "@/features/catalog/catalogEdits";
+import { addRequestTree, saveNewRequest } from "@/features/catalog/save";
 import { openSavedRequest, newHttpRequestDraft, newRequestDraft } from "@/features/catalog/actions";
 import { newHttpStep } from "@/features/http/model";
 import { envActiveGet, ipc } from "@/ipc/client";
@@ -172,6 +181,7 @@ import { callRecord, summary } from "@/features/history/testFixtures";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  catalogEdits.reset();
   workflowStore.reset();
   historyStore.reset();
   vi.mocked(openSavedRequest).mockReset();
@@ -324,6 +334,22 @@ describe("WorkflowApp Save flow", () => {
     expect(vi.mocked(saveNewRequest).mock.calls[0].slice(1)).toEqual([
       http, { collectionId: "c1", parentId: null, name: "POST users" },
     ]);
+  });
+});
+
+describe("WorkflowApp quick add", () => {
+  it.each([false, true])("opens the new request unless the user moved on (%s)", async (moved) => {
+    let added!: () => void;
+    vi.mocked(addRequestTree).mockImplementationOnce(() => new Promise((resolve) => (added = resolve)));
+    const user = userEvent.setup();
+    render(<WorkflowApp />);
+    setBoundDraft();
+    await user.click(screen.getByText("quick-add"));
+    if (moved) await user.click(screen.getByText("open-req"));
+    await act(async () => added());
+    expect(openSavedRequest).toHaveBeenCalledTimes(1);
+    const [, opened] = vi.mocked(openSavedRequest).mock.calls[0];
+    expect(opened.id === "rX").toBe(moved);
   });
 });
 
