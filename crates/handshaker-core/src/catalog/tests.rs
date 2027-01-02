@@ -350,6 +350,22 @@ fn previews_and_receipts_survive_restart_without_send_or_delete_access() {
     );
 }
 #[test]
+fn a_desktop_commit_makes_the_expected_revision_of_an_agent_stale() {
+    let lab = Lab::new();
+    let root = lab.create("API", 1);
+    let root = lab.get(&root);
+    let before = lab.store.list();
+    let mut after = before.clone();
+    after[0].description = Some("desktop".into());
+    history::commit(lab.dir.path(), &lab.store, before, after.clone(), "edit").unwrap();
+    let rename = json!([{"op":"set_properties","patch":{"name":"Agent"}}]);
+    let error = lab.edit(&root, rename.clone()).unwrap_err();
+    assert_eq!(error.code, Code::Conflict);
+    assert_eq!(lab.store.list(), after);
+    lab.edit(&lab.get(&root), rename).unwrap();
+}
+
+#[test]
 fn edit_revokes_execution_and_deletes_require_explicit_permission_and_commit() {
     let lab = Lab::new();
     let root = lab.create("Items", 1);

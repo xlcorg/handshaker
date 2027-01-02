@@ -9,6 +9,7 @@ import {
 } from "./alert-dialog";
 import { Button } from "./button";
 import { Dialog, DialogOverlay, DialogPortal } from "./dialog";
+import { Input } from "./input";
 
 const FORWARD_REF = Symbol.for("react.forward_ref");
 
@@ -20,7 +21,7 @@ function isForwardRef(component: unknown): boolean {
   );
 }
 
-describe("forwardRef on the dialog overlay and Button", () => {
+describe("forwardRef on the dialog overlay, Button and Input", () => {
   it("DialogOverlay, AlertDialogOverlay, and Button are forwardRef components", () => {
     expect(isForwardRef(DialogOverlay)).toBe(true);
     expect(isForwardRef(AlertDialogOverlay)).toBe(true);
@@ -40,6 +41,12 @@ describe("forwardRef on the dialog overlay and Button", () => {
     );
     expect(anchor.current).toBeInstanceOf(HTMLButtonElement);
     expect(anchor.current?.textContent).toBe("Anchor");
+  });
+
+  it("attaches a ref to the input", () => {
+    const ref = createRef<HTMLInputElement>();
+    render(<Input ref={ref} />);
+    expect(ref.current).toBeInstanceOf(HTMLInputElement);
   });
 
   it("attaches a ref to the dialog overlay", () => {

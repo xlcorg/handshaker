@@ -1,34 +1,7 @@
 import type { CatalogChanged, CollectionIpc } from "@/ipc/bindings";
 import { agentPresenceGet, ipc } from "@/ipc/client";
 import { onAgentPresenceChanged, onCatalogChanged } from "@/ipc/events";
-import { workflowStore } from "@/features/workflow/store";
-import { findSavedRequest } from "./treeNav";
-
-/** Keep an open editor's text even if its item is removed, moved or replaced. */
-export function reconcileDraft(
-  before: CollectionIpc[],
-  after: CollectionIpc[],
-) {
-  const { draftOrigin: origin } = workflowStore.getState();
-  if (!origin) return;
-  const previous = findSavedRequest(
-    before,
-    origin.collectionId,
-    origin.requestId,
-  );
-  const current = findSavedRequest(
-    after,
-    origin.collectionId,
-    origin.requestId,
-  );
-  if (
-    !current ||
-    (previous &&
-      JSON.stringify(previous.template) !== JSON.stringify(current.template))
-  ) {
-    workflowStore.detachCatalogDraft();
-  }
-}
+import { catalogEdits, withReply } from "./catalogEdits";
 
 export function mergeRoots(
   tree: CollectionIpc[],
@@ -46,37 +19,42 @@ export function mergeRoots(
   return result.concat(Array.from(roots.values()));
 }
 
-const restoreListeners = new Set<(ids: string[]) => Promise<void>>();
-
-/** Called only after the user confirms a full replacement. The IPC result
- * can arrive on either side of CatalogChanged, so refresh on the same queue. */
-export async function notifyCollectionRestore(ids: string[]) {
-  await Promise.all(Array.from(restoreListeners, (listener) => listener(ids)));
-}
-
-/** The subscription precedes the snapshot. One reader serializes application
- * of roots, even if a notification arrives while the previous fetch is pending. */
+/** The one refresh path. The subscription precedes the first snapshot, and every read
+ * takes its turn in the save queue, so an older snapshot cannot replace a newer save. */
 export function watchCatalog(
   current: () => CollectionIpc[],
-  apply: (roots: CollectionIpc[]) => void,
-  initial: () => Promise<void>,
-  onRestored?: (ids: string[]) => void,
+  starter: () => CollectionIpc,
 ) {
   let stopped = false;
   let revision = -1;
-  let dirty = false;
-  const pendingRestores = new Set<string>();
+  let dirty = true;
+  let seeded = false;
+  let failing = false;
+  // At most one full read and one revision check wait for their turn. Saves would
+  // otherwise queue behind a growing backlog while the backend does not answer.
+  let waiting: Promise<boolean> | null = null;
+  let checking = false;
   const unlisten: Array<() => void> = [];
-  let queue = Promise.resolve();
-  function enqueue(work: () => Promise<void>) {
-    queue = queue
-      .then(async () => {
-        if (!stopped) await work();
-      })
-      .catch(() => {
-        dirty = true;
-      });
-    return queue;
+  function enqueue(work: () => Promise<void>): Promise<boolean> {
+    return catalogEdits.exclusive(async () => {
+      if (stopped) return false;
+      try {
+        await work();
+        return true;
+      } catch {
+        // Background retries report a lasting failure once.
+        if (!failing && !stopped) catalogEdits.refreshFailed();
+        failing = dirty = true;
+        return false;
+      }
+    });
+  }
+  function refresh(): Promise<boolean> {
+    waiting ??= enqueue(async () => {
+      waiting = null;
+      await reconcile();
+    });
+    return waiting;
   }
   async function reconcile(event?: CatalogChanged) {
     if (event && !dirty && revision >= event.revision) return;
@@ -84,33 +62,41 @@ export function watchCatalog(
       event && !dirty && revision + 1 === event.revision
         ? [...event.changed_ids, ...event.removed_ids]
         : null;
-    let snapshot = await ipc.catalogSnapshot(ids);
+    let snapshot = await withReply(ipc.catalogSnapshot(ids));
     if (ids && snapshot.revision !== event?.revision) {
-      snapshot = await ipc.catalogSnapshot(null);
+      snapshot = await withReply(ipc.catalogSnapshot(null));
     }
     if (stopped || snapshot.revision < revision) return;
-    const before = current();
-    const next =
-      ids && event?.revision === snapshot.revision
-        ? mergeRoots(before, ids, snapshot.collections)
-        : snapshot.collections;
-    reconcileDraft(before, next);
-    apply(next);
-    if (pendingRestores.size) {
-      onRestored?.([...pendingRestores]);
-      pendingRestores.clear();
+    // Only a new profile gets a starter collection. The backend rechecks history
+    // and returns any concurrent writes when this is a restart.
+    if (!seeded && snapshot.collections.length === 0) {
+      snapshot.collections = await withReply(ipc.catalogInitialize(starter()));
+      if (stopped) return;
     }
+    seeded = true;
+    catalogEdits.replaceTree(
+      ids && event?.revision === snapshot.revision
+        ? mergeRoots(current(), ids, snapshot.collections)
+        : snapshot.collections,
+    );
     revision = snapshot.revision;
-    dirty = false;
+    dirty = failing = false;
   }
   function check(remote: number) {
-    if (remote > revision || dirty)
-      enqueue(async () => {
-        if (remote > revision || dirty) await reconcile();
-      });
+    if (checking || (remote <= revision && !dirty)) return;
+    checking = true;
+    void enqueue(async () => {
+      checking = false;
+      if (remote > revision || dirty) await reconcile();
+    });
   }
   async function subscribe() {
-    const stop = await onCatalogChanged((e) => enqueue(() => reconcile(e)));
+    const stop = await onCatalogChanged((e) =>
+      void enqueue(async () => {
+        if (dirty) void refresh();
+        else await reconcile(e);
+      }),
+    );
     if (stopped) stop();
     else unlisten.push(stop);
     const presence = await onAgentPresenceChanged((e) =>
@@ -119,26 +105,11 @@ export function watchCatalog(
     if (stopped) presence();
     else unlisten.push(presence);
   }
-  enqueue(async () => {
-    try {
-      await subscribe();
-    } catch {
-      if (!stopped) await initial();
-      dirty = true;
-      return;
-    }
-    if (!stopped) await initial();
-    if (!stopped) await reconcile();
-  });
-  const refreshAfterRestore = (ids: string[]) => enqueue(async () => {
-    // Mark these only once older reads finish. A failed read is retried
-    // through the normal gap reconciliation path.
-    for (const id of ids) pendingRestores.add(id);
-    await reconcile();
-  });
-  restoreListeners.add(refreshAfterRestore);
-  const wake = () => enqueue(() => reconcile());
-  window.addEventListener("focus", wake);
+  // Without events the revision check below still finds every change.
+  const ready = subscribe()
+    .catch(() => {})
+    .then(refresh);
+  window.addEventListener("focus", refresh);
   // A dropped final event is invisible until the next activity. Compare only
   // the independent revision here, without reloading the catalog on every tick.
   const timer = window.setInterval(() => {
@@ -148,11 +119,19 @@ export function watchCatalog(
         dirty = true;
       });
   }, 5000);
-  return () => {
-    stopped = true;
-    restoreListeners.delete(refreshAfterRestore);
-    window.clearInterval(timer);
-    window.removeEventListener("focus", wake);
-    unlisten.forEach((fn) => fn());
+  return {
+    ready,
+    /** False when the saved values could not be read. */
+    async refresh() {
+      const ok = await refresh();
+      if (!ok && !stopped) catalogEdits.refreshFailed();
+      return ok;
+    },
+    stop() {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      unlisten.forEach((fn) => fn());
+    },
   };
 }

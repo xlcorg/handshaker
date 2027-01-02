@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import type { ItemIpc, RequestTemplateIpc } from "@/ipc/bindings";
+import type { ItemIpc } from "@/ipc/bindings";
 
 vi.mock("@/ipc/client", () => ({
+  agentPresenceGet: vi.fn(async () => ({ catalog_revision: 0 })),
   ipc: {
-    collectionList: vi.fn(),
+    catalogSnapshot: vi.fn(),
     catalogInitialize: vi.fn(),
-    collectionGet: vi.fn(),
-    collectionUpsert: vi.fn(),
+    collectionCreate: vi.fn(),
+    collectionEdit: vi.fn(),
     collectionDelete: vi.fn(),
     collectionAddItem: vi.fn(),
     collectionRenameItem: vi.fn(),
@@ -25,39 +26,47 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { ipc } from "@/ipc/client";
 import { toast } from "sonner";
 import type { CollectionIpc } from "@/ipc/bindings";
+import { catalogEdits } from "./catalogEdits";
 import { useCatalogTree } from "./useCatalogTree";
+
+/** What the backend returns from now on. */
+function serve(...collections: CollectionIpc[]) {
+  vi.mocked(ipc.catalogSnapshot).mockImplementation(async () => ({ revision: 1, collections }));
+}
 
 function col(id: string, name = id): CollectionIpc {
   return {
-    id, name, items: [], variables: {}, auth: { kind: "none" }, default_tls: false,
+    id, name, items: [], variables: [], auth: { kind: "none" }, default_tls: false,
     skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
   };
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  catalogEdits.reset();
+});
 
 describe("useCatalogTree.reload", () => {
   it("loads each listed collection", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValue([{ id: "c1", name: "c1" }]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue(col("c1"));
+    serve(col("c1"));
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.tree.map((c) => c.id)).toEqual(["c1"]);
   });
 
   it("offers a starter collection once on an empty first load", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValue([]);
+    serve();
     vi.mocked(ipc.catalogInitialize).mockImplementation(async (seed) => [seed]);
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.tree).toHaveLength(1);
     expect(result.current.tree[0].name).toBe("My Collection");
     expect(ipc.catalogInitialize).toHaveBeenCalledTimes(1);
-    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+    expect(ipc.collectionCreate).not.toHaveBeenCalled();
   });
 
   it("keeps an empty version empty after restart and subsequent reloads", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValue([]);
+    serve();
     vi.mocked(ipc.catalogInitialize).mockResolvedValue([]);
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -65,39 +74,37 @@ describe("useCatalogTree.reload", () => {
     await act(() => result.current.reload());
     expect(result.current.tree).toEqual([]);
     expect(ipc.catalogInitialize).toHaveBeenCalledTimes(1);
-    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+    expect(ipc.collectionCreate).not.toHaveBeenCalled();
   });
 
   it("does not seed on reload after the last collection disappears", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValueOnce([{ id: "c1", name: "c1" }]).mockResolvedValue([]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue(col("c1"));
+    serve(col("c1"));
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.tree).toHaveLength(1);
+    serve();
     await act(() => result.current.reload());
     expect(result.current.tree).toEqual([]);
     expect(ipc.catalogInitialize).not.toHaveBeenCalled();
-    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+    expect(ipc.collectionCreate).not.toHaveBeenCalled();
   });
 
   it("uses the actual catalog when an agent creates a root during startup", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValue([]);
+    serve();
     vi.mocked(ipc.catalogInitialize).mockResolvedValue([col("agent")]);
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.tree).toEqual([col("agent")]);
-    expect(ipc.collectionUpsert).not.toHaveBeenCalled();
+    expect(ipc.collectionCreate).not.toHaveBeenCalled();
   });
 
   it("currentTree from an earlier render returns the tree a later reload applied", async () => {
-    vi.mocked(ipc.collectionList).mockResolvedValue([{ id: "c1", name: "c1" }]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue(col("c1"));
+    serve(col("c1"));
     const { result } = renderHook(() => useCatalogTree());
     await waitFor(() => expect(result.current.loading).toBe(false));
     const { currentTree, reload } = result.current;
 
-    vi.mocked(ipc.collectionList).mockResolvedValue([{ id: "c2", name: "c2" }]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue(col("c2"));
+    serve(col("c2"));
     let seen: string[] = [];
     await act(async () => {
       await reload();
@@ -109,8 +116,7 @@ describe("useCatalogTree.reload", () => {
 
 describe("optimistic mutations + rollback", () => {
   async function loaded() {
-    vi.mocked(ipc.collectionList).mockResolvedValue([{ id: "c1", name: "c1" }]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue({
+    serve({
       ...col("c1"),
       items: [{
         type: "request",
@@ -128,14 +134,14 @@ describe("optimistic mutations + rollback", () => {
 
   it("publishes an initial subtree and collection with one write", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.collectionCreate).mockResolvedValue(undefined);
     const item = { ...result.current.tree[0].items[0], id: "r2" };
     const folder: ItemIpc = { type: "folder", id: "f2", name: "Group", items: [item], expanded: false };
     await act(async () => {
       expect(await result.current.createCollection("Fresh", { id: "c2", item: folder })).toBe("c2");
     });
-    expect(ipc.collectionUpsert).toHaveBeenCalledTimes(1);
-    expect(ipc.collectionUpsert).toHaveBeenCalledWith(
+    expect(ipc.collectionCreate).toHaveBeenCalledTimes(1);
+    expect(ipc.collectionCreate).toHaveBeenCalledWith(
       expect.objectContaining({ id: "c2", name: "Fresh", items: [folder] }),
     );
     expect(ipc.collectionAddItem).not.toHaveBeenCalled();
@@ -159,18 +165,18 @@ describe("optimistic mutations + rollback", () => {
     expect(result.current.tree[0].items[0].name).toBe("r1"); // reverted
   });
 
-  it("setPinned upserts the patched collection", async () => {
+  it("setPinned checks and writes only the pin", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.collectionEdit).mockResolvedValue(undefined);
     await act(async () => { await result.current.setPinned("c1", true); });
     expect(result.current.tree[0].pinned).toBe(true);
-    expect(ipc.collectionUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", pinned: true }), expect.objectContaining({ id: "c1" }));
+    expect(ipc.collectionEdit).toHaveBeenCalledWith("c1", { field: "pinned", base: false, next: true });
   });
 
   it("duplicateItem reloads the affected collection from the backend and returns the copied item", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionDuplicateItem).mockResolvedValue("r1-copy");
-    vi.mocked(ipc.collectionGet).mockResolvedValue({
+    serve({
       ...col("c1"),
       name: "c1-reloaded",
       items: [
@@ -200,49 +206,6 @@ describe("optimistic mutations + rollback", () => {
       await expect(result.current.duplicateItem("c1", "r1")).rejects.toBeTruthy();
     });
     expect(toast.error).toHaveBeenCalledWith('Couldn\'t duplicate "r1"');
-  });
-
-  it("updateItemContent replaces content optimistically and upserts the collection", async () => {
-    const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
-    const content: RequestTemplateIpc = {
-      protocol: "grpc",
-      address_template: "new:443",
-      tls_override: null,
-      service: "p.v2.S",
-      method: "NewM",
-      body_template: '{"b":2}',
-      metadata: [],
-      auth: { kind: "none" },
-    };
-    await act(async () => { await result.current.updateItemContent("c1", "r1", content); });
-    const item = result.current.tree[0].items[0] as Extract<ItemIpc, { type: "request" }>;
-    expect(item.template.method).toBe("NewM");
-    expect(item.name).toBe("r1"); // preserved from the original
-    expect(ipc.collectionUpsert).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "c1" }),
-      expect.objectContaining({ id: "c1" }),
-    );
-  });
-
-  it("updateItemContent rolls back when the upsert rejects", async () => {
-    const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockRejectedValue({ message: "disk full" });
-    const content: RequestTemplateIpc = {
-      protocol: "grpc",
-      address_template: "new",
-      tls_override: null,
-      service: "S",
-      method: "NewM",
-      body_template: "{}",
-      metadata: [],
-      auth: { kind: "none" },
-    };
-    await act(async () => {
-      await expect(result.current.updateItemContent("c1", "r1", content)).rejects.toBeTruthy();
-    });
-    const item = result.current.tree[0].items[0] as Extract<ItemIpc, { type: "request" }>;
-    expect(item.template.method).toBe("m"); // reverted to the seeded value
   });
 
   it("bumpUsage increments use_count + sets last_used_at and persists via collectionBumpUsage", async () => {
@@ -286,21 +249,21 @@ describe("optimistic mutations + rollback", () => {
 
   it("setPinned toasts Pinned on success", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.collectionEdit).mockResolvedValue(undefined);
     await act(async () => { await result.current.setPinned("c1", true); });
     expect(toast.success).toHaveBeenCalledWith('Pinned "c1"');
   });
 
   it("setPinned toasts Unpinned with the collection name", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.collectionEdit).mockResolvedValue(undefined);
     await act(async () => { await result.current.setPinned("c1", false); });
     expect(toast.success).toHaveBeenCalledWith('Unpinned "c1"');
   });
 
   it("createCollection toasts the name on failure", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockRejectedValue({ message: "boom" });
+    vi.mocked(ipc.collectionCreate).mockRejectedValue({ message: "boom" });
     await act(async () => {
       await expect(result.current.createCollection("New Col")).rejects.toBeTruthy();
     });
@@ -323,12 +286,13 @@ describe("optimistic mutations + rollback", () => {
 
   it("renameCollection toasts the new name on success and the old name on failure", async () => {
     const { result } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockResolvedValue(undefined);
+    vi.mocked(ipc.collectionEdit).mockResolvedValue(undefined);
     await act(async () => { await result.current.renameCollection("c1", "Renamed Col"); });
     expect(toast.success).toHaveBeenCalledWith('Renamed to "Renamed Col"');
+    expect(ipc.collectionEdit).toHaveBeenCalledWith("c1", { field: "name", base: "c1", next: "Renamed Col" });
 
     const { result: r2 } = await loaded();
-    vi.mocked(ipc.collectionUpsert).mockRejectedValue({ message: "boom" });
+    vi.mocked(ipc.collectionEdit).mockRejectedValue({ message: "boom" });
     await act(async () => {
       await expect(r2.current.renameCollection("c1", "Renamed Col")).rejects.toBeTruthy();
     });
@@ -352,6 +316,16 @@ describe("optimistic mutations + rollback", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("a tree action blocked by a pending commit shows the restart notice", async () => {
+    const { result } = await loaded();
+    vi.mocked(ipc.collectionRenameItem).mockRejectedValue({ type: "RecoveryRequired", message: "restart" });
+    await act(async () => {
+      await expect(result.current.renameItem("c1", "r1", "Renamed")).rejects.toBeTruthy();
+    });
+    expect(catalogEdits.notices()).toEqual([expect.objectContaining({ key: "recovery", reload: false })]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it("deleteItem toasts the item kind", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionDeleteItem).mockResolvedValue(null);
@@ -362,8 +336,7 @@ describe("optimistic mutations + rollback", () => {
 
 describe("useCatalogTree setExpanded", () => {
   async function loadedWithFolder() {
-    vi.mocked(ipc.collectionList).mockResolvedValue([{ id: "c1", name: "c1" }]);
-    vi.mocked(ipc.collectionGet).mockResolvedValue({
+    serve({
       ...col("c1"),
       items: [{ type: "folder", id: "f1", name: "f1", items: [], expanded: false }],
     });
@@ -418,11 +391,7 @@ describe("useCatalogTree move", () => {
       items: [{ type: "folder", id: "f1", name: "f1", items: [], expanded: false }, reqItem("r3")],
     } as CollectionIpc;
     const c2 = col("c2");
-    vi.mocked(ipc.collectionList).mockResolvedValue([
-      { id: "c1", name: "c1" },
-      { id: "c2", name: "c2" },
-    ]);
-    vi.mocked(ipc.collectionGet).mockImplementation(async (id: string) => (id === "c1" ? c1 : c2));
+    serve(c1, c2);
     const hook = renderHook(() => useCatalogTree());
     await waitFor(() => expect(hook.result.current.loading).toBe(false));
     return hook;

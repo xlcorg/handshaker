@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { CollectionVersionIpc, RestorePreviewIpc } from "@/ipc/bindings";
 import { collectionHistory } from "@/ipc/collectionHistory";
-import { notifyCollectionRestore } from "./catalogSync";
+import { catalogEdits } from "./catalogEdits";
 import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
 
 vi.mock("@/ipc/collectionHistory", () => ({
@@ -15,7 +15,8 @@ vi.mock("@/ipc/collectionHistory", () => ({
     save: vi.fn(),
   },
 }));
-vi.mock("./catalogSync", () => ({ notifyCollectionRestore: vi.fn() }));
+vi.mock("@/ipc/client", () => ({ ipc: {} }));
+const refresh = vi.spyOn(catalogEdits, "refresh").mockResolvedValue(true);
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 const api = vi.mocked(collectionHistory);
@@ -116,7 +117,7 @@ describe("Catalog version history", () => {
     await user.click(screen.getByRole("button", { name: "Switch version" }));
     expect(api.restore).toHaveBeenCalledWith("v", "verified");
     expect(api.save).not.toHaveBeenCalled();
-    expect(notifyCollectionRestore).toHaveBeenCalledWith(["c", "c2"]);
+    expect(refresh).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
   });
 

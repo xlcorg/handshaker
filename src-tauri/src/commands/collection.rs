@@ -3,17 +3,15 @@
 //! unit-testable without Tauri's `State<'_, T>` plumbing — see the `#[cfg(test)]`
 //! block at the bottom.
 
-use indexmap::IndexMap;
-
-use handshaker_core::catalog::{history, versions};
+use handshaker_core::catalog::{history, storage, versions};
 use handshaker_core::collections::ids::{CollectionId, ItemId};
 use handshaker_core::collections::{tree, Collection, Item};
 use handshaker_core::error::CoreError;
 use tauri::State;
 
 use crate::ipc::collection::{
-    parse_collection_id, parse_item_id, CollectionIpc, CollectionMetaIpc, ItemIpc, ItemSnapshotIpc,
-    SavedAuthConfigIpc,
+    parse_collection_id, parse_item_id, CollectionEditIpc, CollectionIpc, CollectionLinkIpc,
+    CollectionMetaIpc, ItemIpc, ItemSnapshotIpc, SavedAuthConfigIpc, TlsDefaultsIpc, VariablesIpc,
 };
 use crate::ipc::error::IpcError;
 use crate::state::AppState;
@@ -22,7 +20,20 @@ fn parse_opt_item_id(s: Option<String>) -> Result<Option<ItemId>, CoreError> {
     s.map(|v| parse_item_id(&v)).transpose()
 }
 
+/// Apply one edit only while its target still holds the value the user edited.
+fn replace<T: PartialEq>(live: &mut T, base: T, next: T) -> Result<(), CoreError> {
+    if *live != base {
+        return Err(CoreError::CatalogConflict);
+    }
+    *live = next;
+    Ok(())
+}
+
 impl AppState {
+    pub(super) fn require_catalog_ready(&self) -> Result<(), CoreError> {
+        storage::require_ready(&self.data_dir.join("collections"))
+    }
+
     fn require_collection(&self, id: CollectionId) -> Result<Collection, CoreError> {
         self.collection_store
             .get(id)
@@ -35,7 +46,7 @@ impl AppState {
         let _guard = self.mcp_lock.lock().expect("profile lock");
         let mut live = self.collection_store.list();
         if live.is_empty() && !versions::initialized(&self.data_dir)? {
-            checked_upsert(self, initial, None, false)?;
+            self.collection_create_impl(initial)?;
             live = self.collection_store.list();
         }
         Ok(live.into_iter().map(CollectionIpc::from_core).collect())
@@ -80,6 +91,7 @@ impl AppState {
         reason: &str,
         edit: impl FnOnce(&mut Collection) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
+        self.require_catalog_ready()?;
         let before = self.require_collection(id)?;
         let mut after = before.clone();
         let result = edit(&mut after)?;
@@ -89,22 +101,94 @@ impl AppState {
 
     #[cfg(test)]
     pub fn collection_upsert_impl(&self, collection: CollectionIpc) -> Result<(), CoreError> {
-        let previous = self.collection_store.get(parse_collection_id(&collection.id)?);
-        checked_upsert(self, collection, previous.map(CollectionIpc::from_core), false)
+        let next = collection.into_core()?;
+        let previous = self.collection_store.get(next.id);
+        self.commit_collections(previous.into_iter().collect(), vec![next], "edit")
+    }
+
+    /// Publish a new root. An existing one is only changed through its own edits.
+    fn collection_create_impl(&self, collection: CollectionIpc) -> Result<(), CoreError> {
+        self.commit_collections(vec![], vec![collection.into_core()?], "edit")
+    }
+
+    /// `explicit_delete` marks a removed Variables or Links row. Clearing a name while
+    /// renaming can also shorten the list, and that must not create a version.
+    pub fn collection_edit_impl(
+        &self,
+        id: &str,
+        edit: CollectionEditIpc,
+        explicit_delete: bool,
+    ) -> Result<(), CoreError> {
+        use CollectionEditIpc as Edit;
+        self.require_catalog_ready()?;
+        let before = self
+            .collection_store
+            .get(parse_collection_id(id)?)
+            .ok_or(CoreError::CatalogConflict)?;
+        let mut c = before.clone();
+        match edit {
+            Edit::Name { base, next } => replace(&mut c.name, base, next)?,
+            Edit::Pinned { base, next } => replace(&mut c.pinned, base, next)?,
+            Edit::Description { base, next } => replace(&mut c.description, base, next)?,
+            Edit::Tls { base, next } => {
+                let mut live = TlsDefaultsIpc {
+                    default_tls: c.default_tls,
+                    skip_tls_verify: c.skip_tls_verify,
+                };
+                replace(&mut live, base, next)?;
+                c.default_tls = live.default_tls;
+                c.skip_tls_verify = live.skip_tls_verify;
+            }
+            Edit::Auth { base, next } => replace(&mut c.auth, base.into_core(), next.into_core())?,
+            Edit::Variables { base, next } => {
+                let mut live: VariablesIpc = c.variables.into_iter().collect();
+                replace(&mut live, base, next)?;
+                let count = live.len();
+                c.variables = live.into_iter().collect();
+                // The map keeps one entry per name, so a repeated name would drop a variable.
+                if c.variables.len() != count {
+                    return Err(CoreError::InvalidTarget("repeated variable name".into()));
+                }
+            }
+            Edit::Links { base, next } => replace(
+                &mut c.links,
+                base.into_iter().map(CollectionLinkIpc::into_core).collect(),
+                next.into_iter().map(CollectionLinkIpc::into_core).collect(),
+            )?,
+            Edit::Request {
+                item_id,
+                base,
+                next,
+            } => match tree::find_item_mut(&mut c.items, parse_item_id(&item_id)?) {
+                Some(Item::Request(r)) => {
+                    replace(&mut r.template, base.into_core(), next.into_core())?
+                }
+                _ => return Err(CoreError::CatalogConflict),
+            },
+        }
+        let removed = explicit_delete
+            && (before.variables.len() > c.variables.len() || before.links.len() > c.links.len());
+        let reason = if removed { "delete_entries" } else { "edit" };
+        self.commit_collections(vec![before], vec![c], reason)
     }
 
     pub fn collection_delete_impl(&self, id: &str) -> Result<(), CoreError> {
         let cid = parse_collection_id(id)?;
+        self.require_catalog_ready()?;
         if let Some(before) = self.collection_store.get(cid) {
             self.commit_collections(vec![before], vec![], "edit")?;
         }
         Ok(())
     }
 
-    pub fn collection_set_variables_impl(&self, id: &str, vars: IndexMap<String, String>) -> Result<(), CoreError> {
+    pub fn collection_set_variables_impl(
+        &self,
+        id: &str,
+        vars: VariablesIpc,
+    ) -> Result<(), CoreError> {
         let cid = parse_collection_id(id)?;
         self.edit_collection(cid, "edit", |c| {
-            c.variables = vars;
+            c.variables = vars.into_iter().collect();
             Ok(())
         })
     }
@@ -152,6 +236,7 @@ impl AppState {
         }
         let iid = parse_item_id(item_id)?;
         let new_parent = parse_opt_item_id(new_parent_id)?;
+        self.require_catalog_ready()?;
         let source = self.require_collection(scid)?;
         let target = self.require_collection(tcid)?;
         let mut src = source.clone();
@@ -278,57 +363,6 @@ pub async fn catalog_snapshot(
     })
 }
 
-// The UI sends the exact base of a full-tree replacement. An old autosave must
-// never recreate a removed item or replace unrelated changes in this root.
-fn checked_upsert(
-    state: &AppState,
-    next: CollectionIpc,
-    previous: Option<CollectionIpc>,
-    explicit_delete: bool,
-) -> Result<(), CoreError> {
-    use handshaker_core::catalog::storage::content;
-    let mut next = next.into_core()?;
-    let saved = state.collection_store.get(next.id);
-    let base = previous.map(CollectionIpc::into_core).transpose()?;
-    match (base, saved.as_ref()) {
-        (None, None) => {}
-        (Some(base), Some(latest)) if content(&base) == content(latest) => {
-            next.expanded = latest.expanded;
-            fn preserve(items: &mut [Item], old: &[Item]) {
-                for item in items {
-                    match item {
-                        Item::Request(r) => {
-                            if let Some(Item::Request(prior)) = tree::find_item(old, r.id) {
-                                r.last_used_at = prior.last_used_at;
-                                r.use_count = prior.use_count
-                            }
-                        }
-                        Item::Folder(f) => {
-                            if let Some(Item::Folder(prior)) = tree::find_item(old, f.id) {
-                                f.expanded = prior.expanded
-                            }
-                            preserve(&mut f.items, old)
-                        }
-                    }
-                }
-            }
-            preserve(&mut next.items, &latest.items);
-        }
-        _ => {
-            return Err(CoreError::InvalidTarget(
-                "The collection changed. Review your edits.".into(),
-            ))
-        }
-    }
-    // A row's key can change while typing. A checkpoint requires a delete
-    // action and fewer persisted rows, so removing an empty draft stays free.
-    let removed = explicit_delete && saved.as_ref().is_some_and(|old| {
-        old.variables.len() > next.variables.len() || old.links.len() > next.links.len()
-    });
-    let reason = if removed { "delete_entries" } else { "edit" };
-    state.commit_collections(saved.into_iter().collect(), vec![next], reason)
-}
-
 #[tauri::command]
 #[specta::specta]
 pub async fn catalog_initialize(
@@ -352,14 +386,28 @@ pub async fn collection_get(state: State<'_, AppState>, id: String) -> Result<Co
 
 #[tauri::command]
 #[specta::specta]
-pub async fn collection_upsert(
+pub async fn collection_create(
     state: State<'_, AppState>,
     collection: CollectionIpc,
-    previous: Option<CollectionIpc>,
-    explicit_delete: Option<bool>,
 ) -> Result<(), IpcError> {
     let _guard = state.mcp_lock.lock().expect("profile lock");
-    checked_upsert(&state, collection, previous, explicit_delete.unwrap_or_default()).map_err(IpcError::from)
+    state
+        .collection_create_impl(collection)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn collection_edit(
+    state: State<'_, AppState>,
+    id: String,
+    edit: CollectionEditIpc,
+    explicit_delete: bool,
+) -> Result<(), IpcError> {
+    let _guard = state.mcp_lock.lock().expect("profile lock");
+    state
+        .collection_edit_impl(&id, edit, explicit_delete)
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -371,9 +419,15 @@ pub async fn collection_delete(state: State<'_, AppState>, id: String) -> Result
 
 #[tauri::command]
 #[specta::specta]
-pub async fn collection_set_variables(state: State<'_, AppState>, id: String, vars: IndexMap<String, String>) -> Result<(), IpcError> {
+pub async fn collection_set_variables(
+    state: State<'_, AppState>,
+    id: String,
+    vars: VariablesIpc,
+) -> Result<(), IpcError> {
     let _guard = state.mcp_lock.lock().expect("profile lock");
-    state.collection_set_variables_impl(&id, vars).map_err(IpcError::from)
+    state
+        .collection_set_variables_impl(&id, vars)
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -471,7 +525,7 @@ mod tests {
             id: Uuid::from_u128(id).to_string(),
             name: name.into(),
             items: vec![],
-            variables: IndexMap::new(),
+            variables: vec![],
             auth: SavedAuthConfigIpc::None,
             default_tls: false,
             skip_tls_verify: false,
@@ -508,6 +562,22 @@ mod tests {
             items: vec![],
             expanded: false,
         })
+    }
+
+    fn vars(rows: &[(&str, &str)]) -> VariablesIpc {
+        rows.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn template(body: &str) -> RequestTemplateIpc {
+        let ItemIpc::Request(mut r) = request_ipc(20, "r") else {
+            unreachable!()
+        };
+        if let RequestTemplateIpc::Grpc(g) = &mut r.template {
+            g.body_template = body.into();
+        }
+        r.template
     }
 
     fn cid(id: u128) -> String {
@@ -758,23 +828,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::load(dir.path()).unwrap();
         let mut base = empty_collection_ipc(1, "api");
-        base.variables.insert("host".into(), "localhost".into());
-        state.collection_upsert_impl(base.clone()).unwrap();
-        let mut renamed = base.clone();
-        renamed.variables.clear();
-        renamed.variables.insert("server".into(), "localhost".into());
-        checked_upsert(&state, renamed.clone(), Some(base.clone()), false).unwrap();
+        base.variables = vars(&[("host", "localhost")]);
+        state.collection_upsert_impl(base).unwrap();
+        let edit = |from: &[(&str, &str)], to: &[(&str, &str)], delete: bool| {
+            let edit = CollectionEditIpc::Variables {
+                base: vars(from),
+                next: vars(to),
+            };
+            state.collection_edit_impl(&cid(1), edit, delete)
+        };
+        let host = [("host", "localhost")];
+        let server = [("server", "localhost")];
+        edit(&host, &server, false).unwrap();
         let revision = state.agent.catalog_revision();
 
         // Removing a blank draft row sends unchanged persisted data.
-        checked_upsert(&state, renamed.clone(), Some(renamed.clone()), true).unwrap();
+        edit(&server, &server, true).unwrap();
         assert_eq!(state.agent.catalog_revision(), revision);
-        let mut removed = renamed.clone();
-        removed.variables.clear();
-        assert!(checked_upsert(&state, removed.clone(), Some(base), true).is_err());
+        assert!(matches!(
+            edit(&host, &[], true),
+            Err(CoreError::CatalogConflict)
+        ));
         assert_eq!(versions::list(dir.path()).unwrap().len(), 2);
 
-        checked_upsert(&state, removed, Some(renamed), true).unwrap();
+        edit(&server, &[], true).unwrap();
         let entries = versions::list(dir.path()).unwrap();
         assert_eq!(entries.len(), 3);
         let (_, roots) = versions::load(dir.path(), entries[0].id).unwrap();
@@ -785,6 +862,272 @@ mod tests {
         let (_, saved) = versions::load_snapshot(dir.path(), entries[1].id).unwrap();
         assert_eq!(saved[0].collection.variables["host"], "localhost");
         assert_eq!(state.agent.catalog_revision(), revision + 1);
+    }
+
+    #[test]
+    fn an_edit_writes_only_its_target_to_live_data() {
+        let state = AppState::default();
+        let mut c = empty_collection_ipc(1, "c");
+        c.items = vec![request_ipc(20, "r")];
+        state.collection_upsert_impl(c).unwrap();
+        // Another writer changes everything around the edited template.
+        state
+            .collection_rename_item_impl(&cid(1), &cid(20), "renamed".into())
+            .unwrap();
+        state
+            .collection_bump_usage_impl(&cid(1), &cid(20), 7.0)
+            .unwrap();
+        state
+            .collection_set_variables_impl(&cid(1), vars(&[("a", "1")]))
+            .unwrap();
+
+        let edit = CollectionEditIpc::Request {
+            item_id: cid(20),
+            base: template("{}"),
+            next: template("xy"),
+        };
+        state.collection_edit_impl(&cid(1), edit, false).unwrap();
+        let got = state.collection_get_impl(&cid(1)).unwrap();
+        assert_eq!(got.variables, vars(&[("a", "1")]));
+        let ItemIpc::Request(r) = &got.items[0] else {
+            panic!()
+        };
+        assert_eq!((r.name.as_str(), r.use_count), ("renamed", 1));
+        assert!(matches!(&r.template, RequestTemplateIpc::Grpc(g) if g.body_template == "xy"));
+    }
+
+    #[test]
+    fn an_edit_rejects_a_changed_or_missing_target_without_writing() {
+        use CollectionEditIpc as Edit;
+        let state = AppState::default();
+        let mut c = empty_collection_ipc(1, "c");
+        c.items = vec![request_ipc(20, "r"), folder_ipc(30, "f")];
+        c.variables = vars(&[("a", "1"), ("b", "2")]);
+        c.skip_tls_verify = true;
+        c.links = vec![
+            CollectionLinkIpc {
+                name: "one".into(),
+                url: "1".into(),
+            },
+            CollectionLinkIpc {
+                name: "two".into(),
+                url: "2".into(),
+            },
+        ];
+        state.collection_upsert_impl(c.clone()).unwrap();
+        let before = state.collection_store.list();
+        let request = |item: u128, base: &str| Edit::Request {
+            item_id: cid(item),
+            base: template(base),
+            next: template("stale"),
+        };
+        let mut reversed = c.links.clone();
+        reversed.reverse();
+        let tls = |default_tls, skip_tls_verify| TlsDefaultsIpc {
+            default_tls,
+            skip_tls_verify,
+        };
+        let basic = |password: &str| SavedAuthConfigIpc::Basic {
+            username: "u".into(),
+            password: password.into(),
+            environments: vec![],
+        };
+        for (id, edit) in [
+            (1, request(20, "older body")),
+            (1, request(21, "{}")),
+            (1, request(30, "{}")),
+            (2, request(20, "{}")),
+            (
+                2,
+                Edit::Name {
+                    base: "c".into(),
+                    next: "x".into(),
+                },
+            ),
+            (
+                1,
+                Edit::Name {
+                    base: "old".into(),
+                    next: "x".into(),
+                },
+            ),
+            (
+                1,
+                Edit::Pinned {
+                    base: true,
+                    next: false,
+                },
+            ),
+            (
+                1,
+                Edit::Description {
+                    base: Some("old".into()),
+                    next: None,
+                },
+            ),
+            // One flag matches. The pair does not.
+            (
+                1,
+                Edit::Tls {
+                    base: tls(false, false),
+                    next: tls(true, false),
+                },
+            ),
+            (
+                1,
+                Edit::Auth {
+                    base: basic("old"),
+                    next: basic("new"),
+                },
+            ),
+            (
+                1,
+                Edit::Variables {
+                    base: vars(&[("b", "2"), ("a", "1")]),
+                    next: vars(&[]),
+                },
+            ),
+            (
+                1,
+                Edit::Links {
+                    base: reversed,
+                    next: vec![],
+                },
+            ),
+        ] {
+            let result = state.collection_edit_impl(&cid(id), edit.clone(), false);
+            assert!(
+                matches!(result, Err(CoreError::CatalogConflict)),
+                "{edit:?}"
+            );
+        }
+        assert_eq!(state.collection_store.list(), before);
+    }
+
+    #[test]
+    fn variables_keep_their_order_with_integer_names() {
+        let state = AppState::default();
+        let mut c = empty_collection_ipc(1, "c");
+        c.variables = vars(&[("z", "0"), ("10", "a"), ("2", "b"), ("02", "c")]);
+        state.collection_upsert_impl(c.clone()).unwrap();
+        let read = || {
+            let live = state.collection_get_impl(&cid(1)).unwrap();
+            serde_json::to_value(live.variables).unwrap()
+        };
+        assert_eq!(
+            read(),
+            serde_json::json!([["z", "0"], ["10", "a"], ["2", "b"], ["02", "c"]])
+        );
+        let edit = |base: &VariablesIpc, next: &[(&str, &str)]| {
+            let edit = CollectionEditIpc::Variables {
+                base: base.clone(),
+                next: vars(next),
+            };
+            state.collection_edit_impl(&cid(1), edit, false)
+        };
+        let next = [("z", "0"), ("10", "a"), ("2", "new"), ("02", "c")];
+        edit(&c.variables, &next).unwrap();
+        assert_eq!(read(), serde_json::to_value(vars(&next)).unwrap());
+
+        // Another writer moves an integer name. The values stay the same.
+        let moved = [("2", "new"), ("z", "0"), ("10", "a"), ("02", "c")];
+        let revision = state.agent.catalog_revision();
+        edit(&vars(&next), &moved).unwrap();
+        assert_eq!(state.agent.catalog_revision(), revision + 1);
+        let stale = edit(&vars(&next), &[("z", "mine")]);
+        assert!(matches!(stale, Err(CoreError::CatalogConflict)));
+        assert_eq!(read(), serde_json::to_value(vars(&moved)).unwrap());
+    }
+
+    #[test]
+    fn a_repeated_variable_name_never_reaches_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        let saved = vars(&[("host", "revised"), ("mode", "two")]);
+        let mut c = empty_collection_ipc(1, "c");
+        c.variables = saved.clone();
+        state.collection_upsert_impl(c).unwrap();
+        let revision = state.agent.catalog_revision();
+        for explicit_delete in [false, true] {
+            let edit = CollectionEditIpc::Variables {
+                base: saved.clone(),
+                next: vars(&[("mode", "revised"), ("mode", "two")]),
+            };
+            let result = state.collection_edit_impl(&cid(1), edit, explicit_delete);
+            assert!(
+                matches!(result, Err(CoreError::InvalidTarget(_))),
+                "{result:?}"
+            );
+        }
+        assert_eq!(state.agent.catalog_revision(), revision);
+        let restarted = AppState::load(dir.path()).unwrap();
+        let live = restarted.collection_get_impl(&cid(1)).unwrap();
+        assert_eq!(live.variables, saved);
+    }
+
+    #[test]
+    fn a_pending_journal_blocks_every_catalog_write_until_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        for id in [1, 2] {
+            let mut c = empty_collection_ipc(id, "c");
+            c.items = vec![request_ipc(20 + id, "r")];
+            state.collection_upsert_impl(c).unwrap();
+        }
+        let journal = storage::pending(&dir.path().join("collections"));
+        std::fs::write(&journal, "{}").unwrap();
+        let unchanged = || CollectionEditIpc::Name {
+            base: "c".into(),
+            next: "c".into(),
+        };
+        let results = [
+            state.collection_edit_impl(&cid(1), unchanged(), false),
+            state.collection_edit_impl(&cid(2), unchanged(), false),
+            // A conflict would suggest a reload, which cannot help here.
+            state.collection_edit_impl(&cid(404), unchanged(), false),
+            state.collection_create_impl(empty_collection_ipc(3, "new")),
+            state.collection_delete_impl(&cid(404)),
+            state.collection_rename_item_impl(&cid(1), &cid(404), "x".into()),
+            state.collection_move_item_across_impl(&cid(1), &cid(404), &cid(2), None, 0),
+            state.collection_bump_usage_impl(&cid(1), &cid(21), 1.0),
+            state.collection_set_expanded_impl(&cid(1), None, true),
+        ];
+        for (i, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(CoreError::RecoveryRequired)),
+                "write {i}: {result:?}"
+            );
+        }
+        std::fs::remove_file(journal).unwrap();
+        state
+            .collection_edit_impl(&cid(2), unchanged(), false)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_commit_that_leaves_its_journal_reports_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path()).unwrap();
+        state
+            .collection_upsert_impl(empty_collection_ipc(1, "c"))
+            .unwrap();
+        // The collection file cannot be replaced, so the commit stops after its journal.
+        let file = dir
+            .path()
+            .join("collections")
+            .join(format!("{}.json", cid(1)));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("keep"), "").unwrap();
+        let edit = CollectionEditIpc::Name {
+            base: "c".into(),
+            next: "new".into(),
+        };
+        let result = state.collection_edit_impl(&cid(1), edit, false);
+        assert!(
+            matches!(result, Err(CoreError::RecoveryRequired)),
+            "{result:?}"
+        );
     }
 
     #[test]

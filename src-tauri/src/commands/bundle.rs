@@ -81,6 +81,9 @@ impl AppState {
             return Err(ImportProblem::NoData.into());
         }
         let _guard = self.mcp_lock.lock().expect("profile lock");
+        if !bundle.collections.is_empty() {
+            self.require_catalog_ready()?;
+        }
 
         let mut collections_added = 0u32;
         let mut collections_updated = 0u32;
@@ -180,7 +183,8 @@ mod tests {
 
     use super::*;
     use crate::ipc::collection::{
-        CollectionIpc, FolderIpc, GrpcTemplateIpc, ItemIpc, RequestTemplateIpc, SavedAuthConfigIpc, SavedRequestIpc,
+        CollectionEditIpc, CollectionIpc, FolderIpc, GrpcTemplateIpc, ItemIpc, RequestTemplateIpc,
+        SavedAuthConfigIpc, SavedRequestIpc,
     };
 
     fn apply(state: &AppState, path: &Path) -> Result<ImportResultIpc, CoreError> {
@@ -194,7 +198,7 @@ mod tests {
             id: Uuid::from_u128(id).to_string(),
             name: name.into(),
             items: vec![],
-            variables: IndexMap::new(),
+            variables: vec![],
             auth: SavedAuthConfigIpc::None,
             default_tls: false,
             skip_tls_verify: false,
@@ -546,6 +550,17 @@ mod tests {
             assert_eq!(std::fs::read(&root_path).unwrap(), old_root);
             assert!(!dir.path().join("collections/.catalog-commit").exists());
             assert_eq!(versions::current_id(dir.path()).unwrap(), head);
+            // The verified rollback leaves the other collections writable.
+            if blocker.ends_with(format!("{new_id}.json")) {
+                let other = empty_collection_ipc(9, "other");
+                target.collection_upsert_impl(other.clone()).unwrap();
+                let edit = CollectionEditIpc::Name {
+                    base: "other".into(),
+                    next: "saved".into(),
+                };
+                target.collection_edit_impl(&other.id, edit, false).unwrap();
+                target.collection_delete_impl(&other.id).unwrap();
+            }
             drop(target);
             std::fs::remove_dir(blocker).unwrap();
 
@@ -712,7 +727,7 @@ mod tests {
         let mut from_file = empty_collection_ipc(1, "from-file");
         from_file.description = Some("from-file".into());
         from_file.default_tls = true;
-        from_file.variables.insert("host".into(), "file".into());
+        from_file.variables = vec![("host".into(), "file".into())];
         from_file.auth = SavedAuthConfigIpc::EnvVar {
             env_var: "HS_BEARER".into(),
             header_name: "authorization".into(),
@@ -733,7 +748,7 @@ mod tests {
         source.bundle_export_impl(src.to_string_lossy().into_owned(), None).unwrap();
 
         let mut local = empty_collection_ipc(1, "local-name");
-        local.variables.insert("only-local".into(), "stay".into());
+        local.variables = vec![("only-local".into(), "stay".into())];
         local.items = vec![
             request_ipc(10, "keep", "Keep"),
             folder_ipc(20, "folder", vec![request_ipc(21, "nested-match", "Old"), request_ipc(22, "nested-keep", "NestedKeep")]),
@@ -751,8 +766,7 @@ mod tests {
         assert_eq!(got.name, "from-file");
         assert_eq!(got.description.as_deref(), Some("from-file"));
         assert!(got.default_tls);
-        assert_eq!(got.variables.get("host").map(String::as_str), Some("file"));
-        assert!(got.variables.get("only-local").is_none());
+        assert_eq!(got.variables, [("host".into(), "file".into())]);
         assert!(matches!(got.auth, SavedAuthConfigIpc::EnvVar { ref env_var, .. } if env_var == "HS_BEARER"));
 
         let root_ids: Vec<&str> = got.items.iter().map(item_id).collect();

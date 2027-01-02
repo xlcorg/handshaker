@@ -23,7 +23,7 @@ function folder(id: string, items: ItemIpc[]): Extract<ItemIpc, { type: "folder"
 }
 function col(id: string, items: ItemIpc[]): CollectionIpc {
   return {
-    id, name: id, items, variables: {}, auth: { kind: "none" }, default_tls: false,
+    id, name: id, items, variables: [], auth: { kind: "none" }, default_tls: false,
     skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
   };
 }
@@ -174,7 +174,7 @@ describe("moveItemWithinTree", () => {
   // c1: [ f1{ r2 }, r3, r4 ]
   const base = (): CollectionIpc[] => [
     {
-      id: "c1", name: "c1", variables: {}, auth: { kind: "none" }, default_tls: false,
+      id: "c1", name: "c1", variables: [], auth: { kind: "none" }, default_tls: false,
       skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
       items: [
         { type: "folder", id: "f1", name: "f1", items: [reqItem("r2")], expanded: false },
@@ -205,12 +205,12 @@ describe("moveItemWithinTree", () => {
 describe("moveItemAcrossTree", () => {
   const base = (): CollectionIpc[] => [
     {
-      id: "c1", name: "c1", variables: {}, auth: { kind: "none" }, default_tls: false,
+      id: "c1", name: "c1", variables: [], auth: { kind: "none" }, default_tls: false,
       skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
       items: [reqItem("r2")],
     },
     {
-      id: "c2", name: "c2", variables: {}, auth: { kind: "none" }, default_tls: false,
+      id: "c2", name: "c2", variables: [], auth: { kind: "none" }, default_tls: false,
       skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false,
       items: [{ type: "folder", id: "f5", name: "f5", items: [], expanded: false }],
     },

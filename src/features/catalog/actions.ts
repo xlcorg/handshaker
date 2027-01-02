@@ -1,15 +1,18 @@
-import type { SavedRequestIpc } from "@/ipc/bindings";
+import type { RequestTemplateIpc, SavedRequestIpc } from "@/ipc/bindings";
 import { workflowStore } from "@/features/workflow/store";
 import { newStep } from "@/features/workflow/model";
 import { newHttpStep } from "@/features/http/model";
 import { callKeyOf, lastExecutedFor, seedFrom } from "@/features/workflow/lastExecuted";
+import { catalogEdits } from "./catalogEdits";
 import { draftFromTemplate } from "./mapping";
 
 /** Open a saved request in Focus as the global pending-draft, bound to its origin.
  *  The Response panel is seeded with THIS session's last executed call of the same
  *  call key (from the workflow history). */
 export function openSavedRequest(collectionId: string, saved: SavedRequestIpc): void {
-  const draft = draftFromTemplate(saved.template, collectionId);
+  // The caller's copy can be older than the tree or a save that is still running.
+  const template = catalogEdits.current({ collectionId, field: "request", requestId: saved.id });
+  const draft = draftFromTemplate((template as RequestTemplateIpc | undefined) ?? saved.template, collectionId);
   const last = lastExecutedFor(workflowStore.activeWorkflow().steps, callKeyOf(draft));
   workflowStore.setDraft(seedFrom(draft, last), {
     collectionId,

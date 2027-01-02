@@ -5,7 +5,7 @@ import { DialogFooter } from "@/components/ui/dialog";
 import type { CollectionVersionIpc, RestorePreviewIpc } from "@/ipc/bindings";
 import { collectionHistory } from "@/ipc/collectionHistory";
 import { messages } from "@/lib/messages";
-import { notifyCollectionRestore } from "./catalogSync";
+import { catalogEdits } from "./catalogEdits";
 import {
   changeLabel,
   displayNames,
@@ -58,10 +58,11 @@ export function VersionPreview({ version, busy, setBusy, onBack, onClose }: Prop
     setBusy(true);
     try {
       await collectionHistory.restore(version.id, preview.token);
-      await notifyCollectionRestore(preview.targets.map((t) => t.id));
+      await catalogEdits.refresh();
       toast.success(copy ? m.restored : reset ? m.resetDone : m.switched);
       onClose();
     } catch (err) {
+      catalogEdits.handleRecovery(err);
       setPreview(null);
       setWarning(historyError(err, m.restoreFailed));
       setRefresh((n) => n + 1);

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ipc, type ImportResultIpc, type ImportSummaryIpc, type IpcError } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 import { bumpEnvRevision } from "@/features/envs/envRevision";
+import { catalogEdits } from "./catalogEdits";
 
 const copy = messages.catalog.transfer;
 
@@ -83,7 +84,7 @@ export async function applyImport(paths: string[], fingerprint: string): Promise
     toast.success(copy.imported(added, updated));
     return result;
   } catch (e) {
-    toast.error(importError(e));
+    if (!catalogEdits.handleRecovery(e)) toast.error(importError(e));
     return null;
   }
 }

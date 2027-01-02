@@ -1,15 +1,17 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { CatalogChanged, CollectionIpc } from "@/ipc/bindings";
-import { workflowStore } from "@/features/workflow/store";
-import { newHttpStep } from "@/features/http/model";
-import { notifyCollectionRestore, reconcileDraft, watchCatalog } from "./catalogSync";
+import { catalogEdits } from "./catalogEdits";
+import { watchCatalog } from "./catalogSync";
 
 const events = vi.hoisted(() => ({
   snapshot: vi.fn(),
   changed: vi.fn(),
   presence: vi.fn(),
 }));
-vi.mock("@/ipc/client", () => ({ ipc: { catalogSnapshot: events.snapshot } }));
+vi.mock("@/ipc/client", () => ({
+  agentPresenceGet: async () => ({ catalog_revision: 0 }),
+  ipc: { catalogSnapshot: events.snapshot },
+}));
 vi.mock("@/ipc/events", () => ({
   onCatalogChanged: events.changed,
   onAgentPresenceChanged: events.presence,
@@ -20,7 +22,7 @@ function root(id: string): CollectionIpc {
     id,
     name: id,
     items: [],
-    variables: {},
+    variables: [],
     auth: { kind: "none" },
     default_tls: false,
     skip_tls_verify: false,
@@ -31,9 +33,23 @@ function root(id: string): CollectionIpc {
   };
 }
 
-afterEach(() => {
-  vi.clearAllMocks();
-  workflowStore.reset();
+let tree: CollectionIpc[] = [];
+const apply = vi.fn((next: CollectionIpc[]) => {
+  tree = next;
+});
+function connect() {
+  const watch = watchCatalog(() => tree, () => root("starter"));
+  catalogEdits.connect({ tree: () => tree, apply, refresh: watch.refresh });
+  return watch;
+}
+
+beforeEach(() => {
+  tree = [];
+  vi.resetAllMocks();
+  apply.mockImplementation((next) => {
+    tree = next;
+  });
+  catalogEdits.reset();
 });
 
 it("buffers changes during the snapshot, applies a move together and repairs gaps and failed reads", async () => {
@@ -60,15 +76,7 @@ it("buffers changes during the snapshot, applies a move together and repairs gap
     .mockResolvedValueOnce({ revision: 3, collections: [other] })
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({ revision: 4, collections: [first] });
-  let tree: CollectionIpc[] = [];
-  const apply = vi.fn((next) => {
-    tree = next;
-  });
-  const stop = watchCatalog(
-    () => tree,
-    apply,
-    async () => {},
-  );
+  const { stop } = connect();
   try {
     await vi.waitFor(() => expect(tree).toEqual([other, second]));
     expect(events.snapshot).toHaveBeenNthCalledWith(2, ["two", "one"]);
@@ -88,31 +96,7 @@ it("buffers changes during the snapshot, applies a move together and repairs gap
   expect(remove).toHaveBeenCalledTimes(2);
 });
 
-it("preserves text and detaches a moved or deleted draft without retargeting it", () => {
-  const draft = newHttpStep();
-  draft.template.url_template = "https://example.test/unsaved";
-  const origin = { collectionId: "one", requestId: "req" };
-  workflowStore.setDraft(draft, origin);
-  const old = root("one");
-  old.items.push({
-    id: "req",
-    type: "request",
-    name: "One",
-    last_used_at: null,
-    use_count: 0,
-    template: { protocol: "http", ...draft.template },
-  });
-  reconcileDraft([old], [{ ...old, name: "Other" }]);
-  expect(workflowStore.getState().draftOrigin).toEqual(origin);
-  reconcileDraft([old], [{ ...old, id: "two" }]);
-  expect(workflowStore.getState()).toMatchObject({
-    draftOrigin: null,
-    draftDirty: true,
-    draft: { collectionId: null, template: draft.template },
-  });
-});
-
-it("reseeds settings only after an authoritative post-restore snapshot", async () => {
+it("applies an import over an older reload, whichever of them was requested first", async () => {
   let change!: (event: CatalogChanged) => void;
   events.changed.mockImplementation(async (fn) => {
     change = fn;
@@ -120,31 +104,58 @@ it("reseeds settings only after an authoritative post-restore snapshot", async (
   });
   events.presence.mockResolvedValue(vi.fn());
   const old = root("one");
-  const restored = { ...old, variables: { host: "recovered" } };
+  const imported = { ...old, variables: [["host", "imported"] as [string, string]] };
   let release!: () => void;
   events.snapshot
     .mockResolvedValueOnce({ revision: 1, collections: [old] })
     .mockImplementationOnce(() => new Promise((resolve) => {
-      release = () => resolve({ revision: 2, collections: [old] });
+      release = () => resolve({ revision: 1, collections: [old] });
     }))
-    .mockResolvedValueOnce({ revision: 3, collections: [restored] });
-  let tree: CollectionIpc[] = [];
-  const reseed = vi.fn((_ids: string[]) => tree[0].variables);
-  const stop = watchCatalog(() => tree, (next) => { tree = next; }, async () => {}, reseed);
+    .mockResolvedValueOnce({ revision: 2, collections: [imported] })
+    // A reader that started earlier can still answer last.
+    .mockResolvedValueOnce({ revision: 1, collections: [old] });
+  const watch = connect();
   try {
-    await vi.waitFor(() => expect(tree).toEqual([old]));
-    change({ revision: 2, changed_ids: ["one"], removed_ids: [] });
+    await watch.ready;
+    const reload = watch.refresh();
     await vi.waitFor(() => expect(release).toBeDefined());
-    const refresh = notifyCollectionRestore(["one"]);
-    change({ revision: 3, changed_ids: ["one"], removed_ids: [] });
-    expect(reseed).not.toHaveBeenCalled();
+    change({ revision: 2, changed_ids: ["one"], removed_ids: [] });
     release();
-    await refresh;
-    expect(reseed).toHaveReturnedWith({ host: "recovered" });
-    expect(reseed).toHaveBeenCalledTimes(1);
-    expect(reseed).toHaveBeenCalledWith(["one"]);
-    expect(events.snapshot).toHaveBeenCalledTimes(3);
+    await reload;
+    await vi.waitFor(() => expect(tree).toEqual([imported]));
+    await watch.refresh();
+    expect(events.snapshot).toHaveBeenCalledTimes(4);
+    expect(tree).toEqual([imported]);
   } finally {
-    stop();
+    watch.stop();
+  }
+});
+
+it("reports a failed or unanswered refresh once and keeps the queue going", async () => {
+  vi.useFakeTimers();
+  events.changed.mockResolvedValue(vi.fn());
+  events.presence.mockResolvedValue(vi.fn());
+  events.snapshot.mockImplementation(() => new Promise(() => {}));
+  const watch = connect();
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await watch.ready).toBe(false);
+    expect(catalogEdits.notices()).toEqual([expect.objectContaining({ key: "refresh", reload: true })]);
+    catalogEdits.dismiss("refresh");
+    for (let i = 0; i < 10; i++) window.dispatchEvent(new Event("focus"));
+    // A save behind the unanswered reads still gets its turn.
+    const save = vi.fn(async () => {});
+    void catalogEdits.exclusive(save);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalled();
+    expect(catalogEdits.notices()).toEqual([]);
+    events.snapshot.mockResolvedValue({ revision: 1, collections: [root("one")] });
+    const refreshed = watch.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await refreshed).toBe(true);
+    expect(tree).toEqual([root("one")]);
+  } finally {
+    watch.stop();
+    vi.useRealTimers();
   }
 });

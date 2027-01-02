@@ -587,17 +587,30 @@ export const commands = {
       else return { status: "error", error: e as any };
     }
   },
-  async collectionUpsert(
+  async collectionCreate(
     collection: CollectionIpc,
-    previous: CollectionIpc | null,
-    explicitDelete: boolean | null,
   ): Promise<Result<null, IpcError>> {
     try {
       return {
         status: "ok",
-        data: await TAURI_INVOKE("collection_upsert", {
-          collection,
-          previous,
+        data: await TAURI_INVOKE("collection_create", { collection }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: "error", error: e as any };
+    }
+  },
+  async collectionEdit(
+    id: string,
+    edit: CollectionEditIpc,
+    explicitDelete: boolean,
+  ): Promise<Result<null, IpcError>> {
+    try {
+      return {
+        status: "ok",
+        data: await TAURI_INVOKE("collection_edit", {
+          id,
+          edit,
           explicitDelete,
         }),
       };
@@ -619,7 +632,7 @@ export const commands = {
   },
   async collectionSetVariables(
     id: string,
-    vars: Partial<{ [key in string]: string }>,
+    vars: [string, string][],
   ): Promise<Result<null, IpcError>> {
     try {
       return {
@@ -1109,11 +1122,29 @@ export type CatalogSnapshot = {
   revision: number;
   collections: CollectionIpc[];
 };
+/**
+ * One edit of a saved value. `base` is the confirmed value the user edited and must
+ * still equal the live one. Nothing outside the named target is written.
+ */
+export type CollectionEditIpc =
+  | { field: "name"; base: string; next: string }
+  | { field: "pinned"; base: boolean; next: boolean }
+  | { field: "description"; base: string | null; next: string | null }
+  | { field: "tls"; base: TlsDefaultsIpc; next: TlsDefaultsIpc }
+  | { field: "auth"; base: SavedAuthConfigIpc; next: SavedAuthConfigIpc }
+  | { field: "variables"; base: [string, string][]; next: [string, string][] }
+  | { field: "links"; base: CollectionLinkIpc[]; next: CollectionLinkIpc[] }
+  | {
+      field: "request";
+      item_id: string;
+      base: RequestTemplateIpc;
+      next: RequestTemplateIpc;
+    };
 export type CollectionIpc = {
   id: string;
   name: string;
   items: ItemIpc[];
-  variables: Partial<{ [key in string]: string }>;
+  variables: [string, string][];
   auth: SavedAuthConfigIpc;
   default_tls: boolean;
   skip_tls_verify: boolean;
@@ -1389,6 +1420,14 @@ export type IpcError =
   | { type: "GrpcStatus"; code: number; message: string }
   | { type: "NotImplemented"; message: string }
   | { type: "Persistence"; message: string }
+  /**
+   * The edited catalog target is missing or no longer equals the original.
+   */
+  | { type: "CatalogConflict"; message: string }
+  /**
+   * Catalog writes stay paused until a restart recovers the pending commit.
+   */
+  | { type: "RecoveryRequired"; message: string }
   | { type: "InvalidUrl"; problem: UrlProblemIpc }
   | { type: "InvalidOverride"; message: string };
 export type ItemIpc =
@@ -1717,6 +1756,10 @@ export type SummaryLineIpc =
       url_template: string;
       ending: HttpEndingIpc;
     };
+/**
+ * Both flags are compared and saved together.
+ */
+export type TlsDefaultsIpc = { default_tls: boolean; skip_tls_verify: boolean };
 /**
  * Structured classification of a transport-connect failure. Lets the frontend
  * narrow on a kind instead of regex-parsing the message string.

@@ -28,7 +28,7 @@ function col(over: Partial<CollectionIpc> = {}): CollectionIpc {
     id: "c",
     name: "C",
     items: [],
-    variables: {},
+    variables: [],
     auth: { kind: "none" },
     default_tls: false,
     skip_tls_verify: false,

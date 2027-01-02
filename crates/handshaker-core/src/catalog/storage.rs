@@ -345,9 +345,7 @@ fn apply(dir: &Path, journal: &Journal) -> std::result::Result<(), CoreError> {
 
 pub fn require_ready(dir: &Path) -> std::result::Result<(), CoreError> {
     if pending(dir).try_exists().unwrap_or(true) {
-        return Err(CoreError::Persistence(
-            "Restart Handshaker to recover the pending catalog change.".into(),
-        ));
+        return Err(CoreError::RecoveryRequired);
     }
     Ok(())
 }

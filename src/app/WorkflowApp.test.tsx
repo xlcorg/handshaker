@@ -10,7 +10,7 @@ const switcherFixtures = vi.hoisted(() => {
     use_count: 0,
   };
   const beta = { ...alpha, id: "b", name: "Beta", template: { ...alpha.template, method: "GetBeta" } };
-  const tree = [{ id: "c1", name: "C1", items: [alpha, beta], variables: {}, auth: { kind: "none" } }];
+  const tree = [{ id: "c1", name: "C1", items: [alpha, beta], variables: [], auth: { kind: "none" } }];
   return { alpha, beta, tree };
 });
 
@@ -80,10 +80,6 @@ vi.mock("@/features/catalog/actions", () => ({
 }));
 vi.mock("@/features/catalog/save", () => ({
   saveNewRequest: vi.fn().mockResolvedValue("req-new"),
-  autosaveDraft: vi.fn(),
-}));
-vi.mock("@/features/catalog/useAutosaveDraft", () => ({
-  useAutosaveDraft: vi.fn(),
 }));
 vi.mock("@/features/catalog/uiState", () => ({
   loadUiState: vi.fn().mockResolvedValue({ sort_key: null, active_request: null }),
@@ -128,7 +124,6 @@ vi.mock("@/features/catalog/DiscardDraftDialog", () => ({
 vi.mock("@/features/catalog/CatalogProvider", () => ({
   useCatalog: () => ({
     tree: switcherFixtures.tree,
-    restored: {},
     currentTree: () => switcherFixtures.tree,
     bumpUsage: vi.fn().mockResolvedValue(undefined),
     loading: false,
@@ -136,7 +131,6 @@ vi.mock("@/features/catalog/CatalogProvider", () => ({
     reload: vi.fn().mockResolvedValue(undefined),
     addItem: vi.fn().mockResolvedValue(undefined),
     createCollection: vi.fn().mockResolvedValue("c-new"),
-    updateItemContent: vi.fn().mockResolvedValue(undefined),
   }),
 }));
 vi.mock("@/features/workflow/FocusView", () => ({

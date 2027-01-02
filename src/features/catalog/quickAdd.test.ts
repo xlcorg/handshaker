@@ -15,7 +15,7 @@ const col = (id: string, name: string, items: ItemIpc[] = []): CollectionIpc => 
   id,
   name,
   items,
-  variables: {},
+  variables: [],
   auth: { kind: "none" },
   default_tls: false,
   skip_tls_verify: false,

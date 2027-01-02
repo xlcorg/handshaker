@@ -27,7 +27,8 @@ export interface HttpAuthCollection {
 }
 
 export interface HttpAuthTabProps {
-  draftId: string;
+  /** Refills the form from `auth` when it changes. */
+  seedKey: string;
   auth: RequestAuthIpc;
   collection: HttpAuthCollection | null;
   onChange: (auth: RequestAuthIpc) => void;
@@ -44,7 +45,7 @@ function inheritSummary(collection: HttpAuthCollection | null): string {
 }
 
 export function HttpAuthTab({
-  draftId,
+  seedKey,
   auth,
   collection,
   onChange,
@@ -53,7 +54,7 @@ export function HttpAuthTab({
   variables,
 }: HttpAuthTabProps) {
   const stored: SavedAuthConfigIpc = auth.kind === "override" ? auth.config : { kind: "none" };
-  const [form, setForm] = useEditBuffer(draftId, stored, configToForm);
+  const [form, setForm] = useEditBuffer(seedKey, stored, configToForm);
   const mode: Mode = auth.kind === "inherit" ? "inherit" : form.kind;
 
   const select = (next: Mode) => {

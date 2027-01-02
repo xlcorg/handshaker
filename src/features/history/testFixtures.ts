@@ -163,7 +163,7 @@ export function collection(id: string, items: ItemIpc[]): CollectionIpc {
     id,
     name: id,
     items,
-    variables: {},
+    variables: [],
     auth: { kind: "none" },
     default_tls: false,
     skip_tls_verify: false,

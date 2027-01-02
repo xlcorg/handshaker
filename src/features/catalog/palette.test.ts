@@ -26,7 +26,7 @@ function folder(id: string, name: string, items: ItemIpc[]): ItemIpc {
 }
 function col(id: string, name: string, items: ItemIpc[]): CollectionIpc {
   return {
-    id, name, items, variables: {}, auth: { kind: "none" },
+    id, name, items, variables: [], auth: { kind: "none" },
     default_tls: false, skip_tls_verify: false, pinned: false, description: null, created_at: 0,
     expanded: false,
   };

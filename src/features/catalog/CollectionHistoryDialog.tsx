@@ -17,6 +17,7 @@ import { collectionHistory } from "@/ipc/collectionHistory";
 import { formatByteCount } from "@/lib/grpc-status";
 import { messages } from "@/lib/messages";
 import { VersionPreview } from "./VersionPreview";
+import { catalogEdits } from "./catalogEdits";
 import {
   branchContext,
   displayNames,
@@ -79,6 +80,7 @@ export function CollectionHistoryDialog({ collections, onClose }: Props) {
       setVersions(null);
       navigate("list");
     } catch (err) {
+      catalogEdits.handleRecovery(err);
       setError(historyError(err, action.kind === "clear" ? m.clearFailed : m.saveFailed));
     } finally {
       setBusy(false);

@@ -7,7 +7,10 @@ import { VarHighlightInput } from "@/features/vars/VarHighlightInput";
 import type { ResolutionReportIpc } from "@/ipc/bindings";
 import type { VarCandidate } from "@/features/vars/candidates";
 import type { ResolveKey } from "@/features/workflow/resolveKey";
+import { messages } from "@/lib/messages";
 import { VAR_FIELD_FRAME, VAR_FIELD_METRICS } from "./varField";
+
+const m = messages.catalog.overview.variables;
 
 export interface VarRow {
   id: string;
@@ -37,14 +40,13 @@ export function VariablesBlock({ rows, onChange, resolveRow, resolveKey, variabl
     return (
       <div className="flex flex-col items-start gap-3">
         <div className="w-full rounded-md border border-dashed border-border/80 px-4 py-6 text-center">
-          <p className="text-[12.5px] text-muted-foreground/70">No collection variables yet.</p>
+          <p className="text-[12.5px] text-muted-foreground/70">{m.emptyTitle}</p>
           <p className="text-[11px] text-muted-foreground/55 mt-0.5">
-            Reusable values like base URLs or IDs — referenced as{" "}
-            <span className="font-mono">{"{{name}}"}</span> in requests.
+            {m.emptyHintBefore} <span className="font-mono">{"{{name}}"}</span> {m.emptyHintAfter}
           </p>
         </div>
         <Button variant="outline" size="xs" className="gap-1.5" onClick={add}>
-          <Plus size={12} /> Add variable
+          <Plus size={12} /> {m.add}
         </Button>
       </div>
     );
@@ -54,10 +56,10 @@ export function VariablesBlock({ rows, onChange, resolveRow, resolveKey, variabl
     <div className="flex flex-col gap-1.5">
       <div className="grid grid-cols-[1fr_1.4fr_28px] gap-2 px-1 pb-0.5">
         <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/55">
-          Name
+          {m.columnName}
         </span>
         <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/55">
-          Value
+          {m.columnValue}
         </span>
         <span />
       </div>
@@ -66,7 +68,7 @@ export function VariablesBlock({ rows, onChange, resolveRow, resolveKey, variabl
           <Input
             value={row.k}
             onChange={(e) => upd(row.id, "k", e.target.value)}
-            placeholder="name"
+            placeholder={m.namePlaceholder}
             className="h-8 font-mono text-[12.5px]"
           />
           <VarHighlightInput
@@ -74,16 +76,16 @@ export function VariablesBlock({ rows, onChange, resolveRow, resolveKey, variabl
             onChange={(v) => upd(row.id, "v", v)}
             resolver={resolveRow}
             resolveKey={resolveKey}
-            placeholder="value"
-            ariaLabel="variable value"
+            placeholder={m.valuePlaceholder}
+            ariaLabel={m.valueAria}
             metrics={VAR_FIELD_METRICS}
             variables={variables}
             className={VAR_FIELD_FRAME}
           />
-          <Tooltip content="Remove">
+          <Tooltip content={m.remove}>
             <button
               onClick={() => del(row.id)}
-              aria-label="Remove variable"
+              aria-label={m.removeAria}
               className="h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground/55 hover:text-destructive hover:bg-destructive/10 opacity-0 group-hover/var:opacity-100 focus-visible:opacity-100 transition-[opacity,color,background-color]"
             >
               <Trash2 size={13} />
@@ -98,7 +100,7 @@ export function VariablesBlock({ rows, onChange, resolveRow, resolveKey, variabl
           className="gap-1.5 text-muted-foreground hover:text-foreground -ml-1.5"
           onClick={add}
         >
-          <Plus size={12} /> Add variable
+          <Plus size={12} /> {m.add}
         </Button>
       </div>
     </div>

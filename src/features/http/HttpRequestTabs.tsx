@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { HttpTemplateIpc, ResolutionReportIpc } from "@/ipc/bindings";
 import { UnderlineTabs } from "@/components/ui/underline-tabs";
+import { flushDraft } from "@/features/catalog/draftAutosave";
 import { MetadataEditor } from "@/features/workflow/MetadataEditor";
 import type { VarCandidate } from "@/features/vars/candidates";
 import type { ResolveKey } from "@/features/workflow/resolveKey";
@@ -12,7 +13,8 @@ import { HttpBodyEditor } from "./HttpBodyEditor";
 type Tab = "params" | "headers" | "body" | "auth" | "settings";
 
 export interface HttpRequestTabsProps {
-  draftId: string;
+  /** Changes when the draft or its replaced content has to refill the edit buffers. */
+  seedKey: string;
   template: HttpTemplateIpc;
   collection: HttpAuthCollection | null;
   onChange: (patch: Partial<HttpTemplateIpc>) => void;
@@ -25,7 +27,7 @@ export interface HttpRequestTabsProps {
 }
 
 export function HttpRequestTabs({
-  draftId,
+  seedKey,
   template,
   collection,
   onChange,
@@ -53,7 +55,10 @@ export function HttpRequestTabs({
       <div className="flex h-10 flex-none items-center border-b border-border px-3.5">
         <UnderlineTabs<Tab>
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            if (next !== tab) flushDraft();
+            setTab(next);
+          }}
           items={[
             { value: "params", label: t.params },
             { value: "headers", label: t.headers },
@@ -68,6 +73,7 @@ export function HttpRequestTabs({
         {tab === "headers" && rowsEditor("headers")}
         {tab === "body" && (
           <HttpBodyEditor
+            seedKey={seedKey}
             body={template.body}
             onChange={(body) => onChange({ body })}
             onSubmit={onSubmit}
@@ -79,7 +85,7 @@ export function HttpRequestTabs({
         {tab === "auth" && (
           <div className="h-full overflow-auto">
             <HttpAuthTab
-              draftId={draftId}
+              seedKey={seedKey}
               auth={template.auth}
               collection={collection}
               onChange={(auth) => onChange({ auth })}

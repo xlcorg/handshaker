@@ -23,7 +23,7 @@ const copy = messages.http.auth;
 
 function renderTab(auth: RequestAuthIpc, collection: { name: string; auth: SavedAuthConfigIpc } | null, onChange = vi.fn()) {
   render(
-    <HttpAuthTab draftId="draft-1" auth={auth} collection={collection} onChange={onChange} />,
+    <HttpAuthTab seedKey="draft-1" auth={auth} collection={collection} onChange={onChange} />,
   );
   return onChange;
 }

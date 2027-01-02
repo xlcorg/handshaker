@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { catalogEdits } from "./catalogEdits";
 import { watchCatalog } from "./catalogSync";
 import { ipc } from "@/ipc/client";
-import type { CollectionIpc, ItemIpc, RequestTemplateIpc } from "@/ipc/bindings";
+import type { CollectionIpc, ItemIpc } from "@/ipc/bindings";
 import { newId } from "@/lib/ids";
+import { messages } from "@/lib/messages";
 import { toast } from "sonner";
 import {
   bumpUsageInTree,
@@ -13,17 +15,17 @@ import {
   removeItemFromTree,
   renameCollectionInTree,
   renameItemInTree,
-  replaceItemInTree,
   setCollectionPinned,
   setNodeExpanded,
 } from "./treeEdit";
+
+const m = messages.catalog.treeActions;
 
 export interface UseCatalogTree {
   tree: CollectionIpc[];
   /** The tree as of the last applied change, before React re-renders. An action deferred
    *  behind `reload()` reads this, because `tree` in its closure is the stale render. */
   currentTree: () => CollectionIpc[];
-  restored: Record<string, number>;
   loading: boolean;
   reload: () => Promise<void>;
   createCollection: (name: string, initial?: { id: string; item: ItemIpc }) => Promise<string>;
@@ -33,7 +35,6 @@ export interface UseCatalogTree {
   setExpanded: (collectionId: string, itemId: string | null, expanded: boolean) => Promise<void>;
   addItem: (collectionId: string, parentId: string | null, item: ItemIpc) => Promise<void>;
   renameItem: (collectionId: string, itemId: string, name: string) => Promise<void>;
-  updateItemContent: (collectionId: string, itemId: string, content: RequestTemplateIpc) => Promise<void>;
   /** Record one execution of a saved request (use_count++ / last_used_at). Best-effort. */
   bumpUsage: (collectionId: string, itemId: string, usedAt: number) => Promise<void>;
   deleteItem: (collectionId: string, itemId: string) => Promise<void>;
@@ -53,7 +54,7 @@ function buildCollection(name: string, initial?: { id: string; item: ItemIpc }):
     id: initial?.id ?? newId(),
     name,
     items: initial ? [initial.item] : [],
-    variables: {},
+    variables: [],
     auth: { kind: "none" },
     default_tls: false,
     skip_tls_verify: false,
@@ -62,11 +63,6 @@ function buildCollection(name: string, initial?: { id: string; item: ItemIpc }):
     created_at: Date.now(),
     expanded: false,
   };
-}
-
-function errMsg(e: unknown): string {
-  const t = e as { message?: string; type?: string };
-  return t?.message ?? t?.type ?? "operation failed";
 }
 
 /** Depth-first lookup of an item by id within a collection's tree (folders nest). */
@@ -81,15 +77,15 @@ function findItemById(items: ItemIpc[], itemId: string): ItemIpc | undefined {
   return undefined;
 }
 
-/** Display name of an item in a collection, for toast messages (falls back to "item"). */
+/** Display name of an item in a collection, for toast messages (falls back to a generic word). */
 function itemNameOf(tree: CollectionIpc[], collectionId: string, itemId: string): string {
   const items = tree.find((c) => c.id === collectionId)?.items ?? [];
-  return findItemById(items, itemId)?.name ?? "item";
+  return findItemById(items, itemId)?.name ?? m.unknownItem;
 }
 
-/** Display name of a collection, for toast messages (falls back to "collection"). */
+/** Display name of a collection, for toast messages (falls back to a generic word). */
 function collectionNameOf(tree: CollectionIpc[], collectionId: string): string {
-  return tree.find((c) => c.id === collectionId)?.name ?? "collection";
+  return tree.find((c) => c.id === collectionId)?.name ?? m.unknownCollection;
 }
 
 export function useCatalogTree(): UseCatalogTree {
@@ -104,46 +100,33 @@ export function useCatalogTree(): UseCatalogTree {
 
   const currentTree = useCallback(() => treeRef.current, []);
 
-  const load = useCallback(async (initial: boolean) => {
+  const watch = useRef<ReturnType<typeof watchCatalog> | null>(null);
+  const reload = useCallback(async () => {
     setLoading(true);
-    try {
-      const metas = await ipc.collectionList();
-      // Only a new profile gets a starter collection. The backend rechecks
-      // history and returns any concurrent writes when this is a restart.
-      if (initial && metas.length === 0) {
-        apply(await ipc.catalogInitialize(buildCollection("My Collection")));
-      } else {
-        apply(await Promise.all(metas.map((m) => ipc.collectionGet(m.id))));
-      }
-    } catch (e) {
-      toast.error(errMsg(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [apply]);
+    await watch.current?.refresh();
+    setLoading(false);
+  }, []);
 
-  const reload = useCallback(() => load(false), [load]);
-  const [restored, setRestored] = useState<Record<string, number>>({});
-  useEffect(() => watchCatalog(currentTree, apply, () => load(true), (ids) => {
-    setRestored((old) => {
-      const next = { ...old };
-      for (const id of ids) next[id] = (old[id] ?? 0) + 1;
-      return next;
-    });
-  }), [currentTree, apply, load]);
+  useEffect(() => {
+    const active = watchCatalog(currentTree, () => buildCollection(m.starterName));
+    watch.current = active;
+    catalogEdits.connect({ tree: currentTree, apply, refresh: active.refresh });
+    void active.ready.then(() => setLoading(false));
+    return active.stop;
+  }, [currentTree, apply]);
 
   /** Apply a local transform, run the IPC call, toast the result, roll back on rejection. */
   const optimistic = useCallback(
     async (
       next: (prev: CollectionIpc[]) => CollectionIpc[],
-      call: (before: CollectionIpc[]) => Promise<unknown>,
+      call: () => Promise<unknown>,
       labels: { ok?: string; err?: string },
     ) => {
       const snapshot = treeRef.current;
       const proposed = next(snapshot);
       apply(proposed);
       try {
-        await call(snapshot);
+        await call();
         if (labels.ok) toast.success(labels.ok);
       } catch (e) {
         // Only undo roots that still point at this optimistic edit.
@@ -157,7 +140,9 @@ export function useCatalogTree(): UseCatalogTree {
           if (!proposed.some(c => c.id === root.id) && !current.some(c => c.id === root.id)) rolled.splice(index, 0, root);
         }
         apply(rolled);
-        if (labels.err) toast.error(labels.err);
+        if (!catalogEdits.handleRecovery(e) && labels.err) toast.error(labels.err);
+        // A save can land on top of this edit and keep it from rolling back.
+        void watch.current?.refresh();
         throw e;
       }
     },
@@ -167,8 +152,8 @@ export function useCatalogTree(): UseCatalogTree {
   const createCollection = useCallback(
     async (name: string, initial?: { id: string; item: ItemIpc }) => {
       const c = buildCollection(name, initial);
-      await optimistic((prev) => [...prev, c], () => ipc.collectionUpsert(c), {
-        err: `Couldn't create "${name}"`,
+      await optimistic((prev) => [...prev, c], () => ipc.collectionCreate(c), {
+        err: m.createFailed(name),
       });
       return c.id;
     },
@@ -181,7 +166,7 @@ export function useCatalogTree(): UseCatalogTree {
       return optimistic(
         (prev) => removeCollectionFromTree(prev, collectionId),
         () => ipc.collectionDelete(collectionId),
-        { ok: `Deleted "${name}"`, err: `Couldn't delete "${name}"` },
+        { ok: m.deleted(name), err: m.deleteFailed(name) },
       );
     },
     [optimistic],
@@ -192,8 +177,9 @@ export function useCatalogTree(): UseCatalogTree {
       const prevName = collectionNameOf(treeRef.current, collectionId);
       return optimistic(
         (prev) => renameCollectionInTree(prev, collectionId, name),
-        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
-        { ok: `Renamed to "${name}"`, err: `Couldn't rename "${prevName}"` },
+        // Only the value being replaced has to match, not the whole collection.
+        () => ipc.collectionEdit(collectionId, { field: "name", base: prevName, next: name }),
+        { ok: m.renamed(name), err: m.renameFailed(prevName) },
       );
     },
     [optimistic],
@@ -202,10 +188,11 @@ export function useCatalogTree(): UseCatalogTree {
   const setPinned = useCallback(
     (collectionId: string, pinned: boolean) => {
       const name = collectionNameOf(treeRef.current, collectionId);
+      const base = !!treeRef.current.find((c) => c.id === collectionId)?.pinned;
       return optimistic(
         (prev) => setCollectionPinned(prev, collectionId, pinned),
-        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
-        { ok: pinned ? `Pinned "${name}"` : `Unpinned "${name}"`, err: `Couldn't update pin for "${name}"` },
+        () => ipc.collectionEdit(collectionId, { field: "pinned", base, next: pinned }),
+        { ok: pinned ? m.pinned(name) : m.unpinned(name), err: m.pinFailed(name) },
       );
     },
     [optimistic],
@@ -217,7 +204,7 @@ export function useCatalogTree(): UseCatalogTree {
         (prev) => setNodeExpanded(prev, collectionId, itemId, expanded),
         () => ipc.collectionSetExpanded(collectionId, itemId, expanded),
         // Expansion is silent on success; only surface a failure.
-        { err: "Couldn't save expansion" },
+        { err: m.expandFailed },
       ),
     [optimistic],
   );
@@ -228,7 +215,7 @@ export function useCatalogTree(): UseCatalogTree {
         (prev) => insertItemInTree(prev, collectionId, parentId, item),
         () => ipc.collectionAddItem(collectionId, parentId, item),
         // Adds are silent on success; only report failure.
-        { err: `Couldn't add ${item.type}` },
+        { err: m.addFailed(item.type) },
       ),
     [optimistic],
   );
@@ -239,20 +226,9 @@ export function useCatalogTree(): UseCatalogTree {
       return optimistic(
         (prev) => renameItemInTree(prev, collectionId, itemId, name),
         () => ipc.collectionRenameItem(collectionId, itemId, name),
-        { ok: `Renamed to "${name}"`, err: `Couldn't rename "${prevName}"` },
+        { ok: m.renamed(name), err: m.renameFailed(prevName) },
       );
     },
-    [optimistic],
-  );
-
-  const updateItemContent = useCallback(
-    (collectionId: string, itemId: string, content: RequestTemplateIpc) =>
-      optimistic(
-        (prev) => replaceItemInTree(prev, collectionId, itemId, content),
-        (before) => ipc.collectionUpsert(treeRef.current.find((c) => c.id === collectionId)!, before.find(c => c.id === collectionId)!),
-        // Saves are silent on success; only report failure.
-        { err: "Couldn't save request" },
-      ),
     [optimistic],
   );
 
@@ -275,13 +251,13 @@ export function useCatalogTree(): UseCatalogTree {
       return optimistic(
         (prev) => removeItemFromTree(prev, collectionId, itemId),
         () => ipc.collectionDeleteItem(collectionId, itemId),
-        { ok: `Deleted "${name}"`, err: `Couldn't delete "${name}"` },
+        { ok: m.deleted(name), err: m.deleteFailed(name) },
       );
     },
     [optimistic],
   );
 
-  // Backend assigns the new id and deep-copies; reload the affected collection
+  // Backend assigns the new id and deep-copies; refresh the tree
   // and hand the caller the duplicated item (null if not found — race, or a folder
   // the caller doesn't care about).
   const duplicateItem = useCallback(
@@ -289,16 +265,16 @@ export function useCatalogTree(): UseCatalogTree {
       const name = itemNameOf(treeRef.current, collectionId, itemId);
       try {
         const newItemId = await ipc.collectionDuplicateItem(collectionId, itemId);
-        const fresh = await ipc.collectionGet(collectionId);
-        apply(treeRef.current.map((c) => (c.id === collectionId ? fresh : c)));
         // Duplicates are silent on success; only report failure.
-        return findItemById(fresh.items, newItemId) ?? null;
+        await watch.current?.refresh();
+        const items = treeRef.current.find((c) => c.id === collectionId)?.items ?? [];
+        return findItemById(items, newItemId) ?? null;
       } catch (e) {
-        toast.error(`Couldn't duplicate "${name}"`);
+        if (!catalogEdits.handleRecovery(e)) toast.error(m.duplicateFailed(name));
         throw e;
       }
     },
-    [apply],
+    [],
   );
 
   const moveItem = useCallback(
@@ -307,7 +283,7 @@ export function useCatalogTree(): UseCatalogTree {
       return optimistic(
         (prev) => moveItemWithinTree(prev, collectionId, itemId, parentId, position),
         () => ipc.collectionMoveItem(collectionId, itemId, parentId, position),
-        { ok: `Moved "${name}"`, err: `Couldn't move "${name}"` },
+        { ok: m.moved(name), err: m.moveFailed(name) },
       );
     },
     [optimistic],
@@ -325,7 +301,7 @@ export function useCatalogTree(): UseCatalogTree {
       return optimistic(
         (prev) => moveItemAcrossTree(prev, sourceCollectionId, itemId, targetCollectionId, parentId, position),
         () => ipc.collectionMoveItemAcross(sourceCollectionId, itemId, targetCollectionId, parentId, position),
-        { ok: `Moved "${name}"`, err: `Couldn't move "${name}"` },
+        { ok: m.moved(name), err: m.moveFailed(name) },
       );
     },
     [optimistic],
@@ -334,7 +310,6 @@ export function useCatalogTree(): UseCatalogTree {
   return {
     tree,
     currentTree,
-    restored,
     loading,
     reload,
     createCollection,
@@ -344,7 +319,6 @@ export function useCatalogTree(): UseCatalogTree {
     setExpanded,
     addItem,
     renameItem,
-    updateItemContent,
     bumpUsage,
     deleteItem,
     duplicateItem,

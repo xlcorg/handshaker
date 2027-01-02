@@ -1,4 +1,5 @@
-import { CopyPlus, Save } from "lucide-react";
+import { useMemo } from "react";
+import { CopyPlus, LoaderCircle, Save, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { CallPanel } from "./CallPanel";
 import { HttpPanel } from "@/features/http/HttpPanel";
@@ -11,14 +12,22 @@ import {
 import { draftBreadcrumb } from "./draftHeader";
 import { useCatalog } from "@/features/catalog/CatalogProvider";
 import { openSavedRequest } from "@/features/catalog/actions";
+import { catalogEdits, editKey } from "@/features/catalog/catalogEdits";
+import {
+  reloadDraft,
+  useDraftSaveStatus,
+} from "@/features/catalog/draftAutosave";
 import { patchUiState } from "@/features/catalog/uiState";
 import { findSavedRequest } from "@/features/catalog/treeNav";
 import { isAutoName, suggestSaveTarget } from "@/features/catalog/grouping";
 import { useMethodChange } from "./methodChange";
+import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Step } from "./model";
 import { compactFocusRing } from "@/lib/focusRing";
 import { messages } from "@/lib/messages";
+
+const copy = messages.catalog.edits;
 
 export interface FocusViewProps {
   /** Open the Save dialog for the current unbound draft (Ctrl+S / the Save button). */
@@ -34,11 +43,23 @@ export function FocusView({
   const draft = useDraft();
   const origin = useDraftOrigin();
   const dirty = useDraftDirty();
+  const save = useDraftSaveStatus();
+  const saveStopped =
+    save === "failed" || save === "conflict" || save === "detached"
+      ? save
+      : null;
   const { tree, duplicateItem, renameItem, addItem } = useCatalog();
 
-  // Origin-bound drafts autosave, so duplicating never loses edits — no discard guard.
+  // The copy is made from the saved request, so the latest edit has to be saved first.
   async function duplicate() {
     if (!origin) return;
+    const { collectionId, requestId } = origin;
+    if (
+      !(await catalogEdits.flush(
+        editKey({ collectionId, field: "request", requestId }),
+      ))
+    )
+      return;
     const item = await duplicateItem(origin.collectionId, origin.requestId);
     if (!item || item.type !== "request") return;
     openSavedRequest(origin.collectionId, item);
@@ -80,9 +101,13 @@ export function FocusView({
     onMethodSelected: handleMethodSelected,
   });
 
-  const originVars = origin
+  const originRows = origin
     ? tree.find((c) => c.id === origin.collectionId)?.variables
     : undefined;
+  const originVars = useMemo(
+    () => originRows && Object.fromEntries(originRows),
+    [originRows],
+  );
   const originDefaultTls = origin
     ? tree.find((c) => c.id === origin.collectionId)?.default_tls
     : undefined;
@@ -109,24 +134,60 @@ export function FocusView({
           </span>
           {origin ? (
             <span className="flex items-center gap-2">
-              <Tooltip content={messages.workflow.focus.duplicateRequest}>
-                <button
-                  type="button"
-                  aria-label={messages.workflow.focus.duplicateRequest}
-                  onClick={() => void duplicate().catch(() => {})}
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${compactFocusRing}`}
-                >
-                  <CopyPlus className="size-3.5" />
-                </button>
-              </Tooltip>
-              <Tooltip content={messages.workflow.focus.saved}>
+              {saveStopped ? (
+                <>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onRequestSave?.()}
+                  >
+                    {copy.saveAsCopy}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void reloadDraft()}
+                  >
+                    {copy.reloadRequest}
+                  </Button>
+                </>
+              ) : (
+                <Tooltip content={messages.workflow.focus.duplicateRequest}>
+                  <button
+                    type="button"
+                    aria-label={messages.workflow.focus.duplicateRequest}
+                    onClick={() => void duplicate().catch(() => {})}
+                    className={`inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${compactFocusRing}`}
+                  >
+                    <CopyPlus className="size-3.5" />
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip
+                content={
+                  saveStopped ? copy.hint[saveStopped] : copy.status[save]
+                }
+              >
                 <span
                   role="status"
-                  aria-label={messages.workflow.focus.saved}
+                  aria-label={copy.status[save]}
                   data-testid="autosave-status"
-                  className="inline-flex h-5 w-5 items-center justify-center text-muted-foreground/70"
+                  className={`inline-flex h-5 items-center justify-center gap-1 ${
+                    saveStopped
+                      ? "text-warn"
+                      : "min-w-5 text-muted-foreground/70"
+                  }`}
                 >
-                  <Save className="size-3.5" />
+                  {saveStopped ? (
+                    <>
+                      <TriangleAlert className="size-3.5" />
+                      {copy.status[saveStopped]}
+                    </>
+                  ) : save === "saving" ? (
+                    <LoaderCircle className="size-3.5" />
+                  ) : (
+                    <Save className="size-3.5" />
+                  )}
                 </span>
               </Tooltip>
             </span>

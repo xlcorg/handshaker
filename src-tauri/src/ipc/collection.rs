@@ -4,8 +4,6 @@
 //! `ItemIpc` is a `#[serde(tag = "type")]` tagged union — the frontend (#3)
 //! discriminates on `type` ("folder" | "request").
 
-use indexmap::IndexMap;
-
 use handshaker_core::auth::{
     BasicAuthConfig, EnvVarAuthConfig, OAuth2ClientCredentialsConfig, SavedAuthConfig,
 };
@@ -225,6 +223,57 @@ impl RequestTemplateIpc {
     }
 }
 
+/// Both flags are compared and saved together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct TlsDefaultsIpc {
+    pub default_tls: bool,
+    pub skip_tls_verify: bool,
+}
+
+/// Names and values in row order. A JS object would list integer names first and lose it.
+pub type VariablesIpc = Vec<(String, String)>;
+
+/// One edit of a saved value. `base` is the confirmed value the user edited and must
+/// still equal the live one. Nothing outside the named target is written.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "field", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum CollectionEditIpc {
+    Name {
+        base: String,
+        next: String,
+    },
+    Pinned {
+        base: bool,
+        next: bool,
+    },
+    Description {
+        base: Option<String>,
+        next: Option<String>,
+    },
+    Tls {
+        base: TlsDefaultsIpc,
+        next: TlsDefaultsIpc,
+    },
+    Auth {
+        base: SavedAuthConfigIpc,
+        next: SavedAuthConfigIpc,
+    },
+    Variables {
+        base: VariablesIpc,
+        next: VariablesIpc,
+    },
+    Links {
+        base: Vec<CollectionLinkIpc>,
+        next: Vec<CollectionLinkIpc>,
+    },
+    Request {
+        item_id: String,
+        base: RequestTemplateIpc,
+        next: RequestTemplateIpc,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SavedRequestIpc {
     pub id: String,
@@ -310,7 +359,7 @@ pub struct CollectionIpc {
     pub id: String,
     pub name: String,
     pub items: Vec<ItemIpc>,
-    pub variables: IndexMap<String, String>,
+    pub variables: VariablesIpc,
     pub auth: SavedAuthConfigIpc,
     pub default_tls: bool,
     pub skip_tls_verify: bool,
@@ -329,7 +378,7 @@ impl CollectionIpc {
             id: c.id.0.to_string(),
             name: c.name,
             items: c.items.into_iter().map(ItemIpc::from_core).collect(),
-            variables: c.variables,
+            variables: c.variables.into_iter().collect(),
             auth: SavedAuthConfigIpc::from_core(c.auth),
             default_tls: c.default_tls,
             skip_tls_verify: c.skip_tls_verify,
@@ -347,7 +396,7 @@ impl CollectionIpc {
             id: parse_collection_id(&self.id)?,
             name: self.name,
             items,
-            variables: self.variables,
+            variables: self.variables.into_iter().collect(),
             auth: self.auth.into_core(),
             default_tls: self.default_tls,
             skip_tls_verify: self.skip_tls_verify,
@@ -390,6 +439,7 @@ mod tests {
     use super::*;
     use handshaker_core::auth::SavedAuthConfig;
     use handshaker_core::collections::{Collection, Folder, Item, MetadataRow, SavedRequest};
+    use indexmap::IndexMap;
 
     fn sample_collection() -> Collection {
         Collection {
@@ -495,7 +545,7 @@ mod tests {
             "id": "00000000-0000-0000-0000-000000000001",
             "name": "c",
             "items": [],
-            "variables": {},
+            "variables": [],
             "auth": { "kind": "none" },
             "default_tls": false,
             "skip_tls_verify": false,
@@ -552,7 +602,7 @@ mod tests {
             id: "not-a-uuid".into(),
             name: "c".into(),
             items: vec![],
-            variables: IndexMap::new(),
+            variables: vec![],
             auth: SavedAuthConfigIpc::None,
             default_tls: false,
             skip_tls_verify: false,

@@ -11,6 +11,7 @@ import type {
 } from "@/ipc/client";
 import type { VarCandidate } from "@/features/vars/candidates";
 import { usePrefs } from "@/lib/use-prefs";
+import { flushDraft } from "@/features/catalog/draftAutosave";
 import { MetadataEditor } from "./MetadataEditor";
 import type { MetadataRow, Step } from "./model";
 import { messages } from "@/lib/messages";
@@ -62,7 +63,10 @@ export function RequestTabs({
       <div className="h-10 flex-none flex items-center border-b border-border px-3.5">
         <UnderlineTabs<Tab>
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            if (next !== tab) flushDraft();
+            setTab(next);
+          }}
           items={[
             { value: "request", label: copy.request },
             { value: "metadata", label: copy.metadata },

@@ -22,7 +22,7 @@ function req(id: string): Extract<ItemIpc, { type: "request" }> {
 }
 function col(over: Partial<CollectionIpc> = {}): CollectionIpc {
   return {
-    id: "c1", name: "My Collection", items: [req("r1")], variables: {}, auth: { kind: "none" },
+    id: "c1", name: "My Collection", items: [req("r1")], variables: [], auth: { kind: "none" },
     default_tls: false, skip_tls_verify: false, pinned: false, description: null, created_at: 0, expanded: false, ...over,
   };
 }
