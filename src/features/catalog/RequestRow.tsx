@@ -138,9 +138,9 @@ export function RequestRow({
             <RequestMark req={req} />
             <RenameInput
               initial={req.name}
-              onCommit={(name) => {
+              onCommit={(name, base) => {
                 cb.onEditingChange(null);
-                cb.onRenameItem(collectionId, req.id, name);
+                cb.onRenameItem(collectionId, req.id, name, base);
               }}
               onCancel={() => cb.onEditingChange(null)}
             />

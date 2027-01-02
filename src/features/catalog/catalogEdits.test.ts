@@ -138,6 +138,18 @@ it("does not report success while some input is incomplete", async () => {
   expect(catalogEdits.status("c1/variables")).toBe("incomplete");
 });
 
+it("unreadable MCP settings fail the save without calling it stale", async () => {
+  open("description", "x");
+  catalogEdits.edit("c1/description", "xy", { now: true });
+  await tick();
+  calls[0].fail({ type: "ConfigCorrupt", message: "unreadable" });
+  await tick();
+  expect(catalogEdits.status("c1/description")).toBe("failed");
+  expect(catalogEdits.notices().map((n) => n.text)).toEqual([
+    expect.stringContaining("Check mcp_config.json"),
+  ]);
+});
+
 it("a failed target leaves the next one running and does not resume by typing", async () => {
   open("description", "x");
   open("description", "x", "c2");

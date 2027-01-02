@@ -14,6 +14,7 @@ use handshaker_core::auth::{
     AuthCredentials, OAuth2ClientCredentialsConfig, RequestAuth, SavedAuthConfig,
     StaticTokenSource, TokenSource,
 };
+use handshaker_core::catalog::coordinator::Coordinator;
 use handshaker_core::collections::{
     Collection, CollectionId, CollectionStore, InMemoryCollectionStore, Item, ItemId,
     RequestTemplate, SavedRequest,
@@ -49,12 +50,18 @@ use super::{serve, AgentHub, AgentSink, PresenceSnap, ServeStatus, SharedDeps};
 
 const GRPC_DECODE: usize = 16 * 1024 * 1024;
 
+type CatalogEvent = (u64, Vec<Uuid>, Vec<Uuid>);
+
 struct MemSink {
     failed: Mutex<Vec<String>>,
+    catalog: Mutex<Vec<CatalogEvent>>,
 }
 
 impl AgentSink for MemSink {
     fn presence(&self, _snap: PresenceSnap) {}
+    fn catalog_changed(&self, revision: u64, changed: Vec<Uuid>, removed: Vec<Uuid>) {
+        self.catalog.lock().unwrap().push((revision, changed, removed));
+    }
     fn history_changed(&self, _revision: u32) {}
     fn history_failed(&self, message: String) {
         self.failed.lock().expect("failed").push(message);
@@ -311,10 +318,9 @@ fn lab(replies: Vec<Result<HttpResponse, CoreError>>, seed_contract: bool) -> La
     let history = Arc::new(FileHistoryStore::load(&dir.path().join("history")).unwrap());
     let deps = SharedDeps {
         data_dir: dir.path().to_path_buf(),
-        mcp_lock: Arc::new(Mutex::new(())),
+        catalog: Arc::new(Coordinator::new(dir.path(), cols, AgentHub::new())),
         sender,
         contract_read: Arc::new(ContractRead::new(grpc.clone(), cache)),
-        collections: cols,
         envs,
         history,
     };
@@ -331,11 +337,13 @@ fn lab(replies: Vec<Result<HttpResponse, CoreError>>, seed_contract: bool) -> La
     }
 }
 
-async fn start(deps: SharedDeps, idle: Duration, max_frame: usize) -> Running {
+async fn start(mut deps: SharedDeps, idle: Duration, max_frame: usize) -> Running {
     let data_dir = deps.data_dir.clone();
     let hub = AgentHub::new();
+    deps.catalog = Arc::new(Coordinator::new(&data_dir, deps.catalog.store().clone(), hub.clone()));
     let sink = Arc::new(MemSink {
         failed: Mutex::new(Vec::new()),
+        catalog: Mutex::new(Vec::new()),
     });
     hub.set_sink(sink.clone());
     hub.set_idle(idle);
@@ -435,8 +443,12 @@ impl Client {
     }
 
     async fn hello(&mut self, token: &str, name: &str) -> Value {
+        self.hello_with(1, token, name).await
+    }
+
+    async fn hello_with(&mut self, protocol: u32, token: &str, name: &str) -> Value {
         self.send(&ClientFrame::Hello(Hello {
-            protocol: 1,
+            protocol,
             token: token.to_string(),
             client: ClientInfo {
                 name: name.into(),
@@ -669,10 +681,9 @@ fn hold_lab(hold: Arc<HoldHttp>, enabled: bool) -> Lab {
     ));
     let deps = SharedDeps {
         data_dir: dir.path().to_path_buf(),
-        mcp_lock: Arc::new(Mutex::new(())),
+        catalog: Arc::new(Coordinator::new(dir.path(), cols, AgentHub::new())),
         sender,
         contract_read: Arc::new(ContractRead::new(grpc.clone(), cache)),
-        collections: cols,
         envs,
         history: Arc::new(FileHistoryStore::load(&dir.path().join("history")).unwrap()),
     };
@@ -808,10 +819,9 @@ async fn cancel_during_reflection_and_oauth_fetch() {
     ));
     let deps = SharedDeps {
         data_dir: dir_owner.path().to_path_buf(),
-        mcp_lock: Arc::new(Mutex::new(())),
+        catalog: Arc::new(Coordinator::new(dir_owner.path(), cols, AgentHub::new())),
         sender,
         contract_read: Arc::new(ContractRead::new(grpc.clone(), cache)),
-        collections: cols,
         envs,
         history: Arc::new(FileHistoryStore::load(&dir_owner.path().join("history")).unwrap()),
     };
@@ -864,10 +874,9 @@ async fn cancel_during_reflection_and_oauth_fetch() {
     ));
     let deps = SharedDeps {
         data_dir: dir.path().to_path_buf(),
-        mcp_lock: Arc::new(Mutex::new(())),
+        catalog: Arc::new(Coordinator::new(dir.path(), cols, AgentHub::new())),
         sender,
         contract_read: Arc::new(ContractRead::new(Arc::new(FakeTransport::default()), cache)),
-        collections: cols,
         envs,
         history: Arc::new(FileHistoryStore::load(&dir.path().join("history")).unwrap()),
     };
@@ -1181,7 +1190,8 @@ async fn history_preserves_overrides_and_faults_across_reload() {
     };
     built
         .deps
-        .collections
+        .catalog
+        .store()
         .upsert(collection(
             Uuid::from_u128(0x21),
             vec![saved, saved_grpc(grpc_id)],
@@ -1488,10 +1498,9 @@ async fn responses_and_errors_are_redacted() {
     ));
     let deps = SharedDeps {
         data_dir: err_dir.path().to_path_buf(),
-        mcp_lock: Arc::new(Mutex::new(())),
+        catalog: Arc::new(Coordinator::new(err_dir.path(), cols, AgentHub::new())),
         sender,
         contract_read: Arc::new(ContractRead::new(Arc::new(FakeTransport::default()), cache)),
-        collections: cols,
         envs,
         history: Arc::new(FileHistoryStore::load(&err_dir.path().join("history")).unwrap()),
     };
@@ -1532,3 +1541,4 @@ impl HttpTransport for Explode {
 }
 
 mod proxy;
+mod recovery;

@@ -26,6 +26,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { ipc } from "@/ipc/client";
 import { toast } from "sonner";
 import type { CollectionIpc } from "@/ipc/bindings";
+import { messages } from "@/lib/messages";
 import { catalogEdits } from "./catalogEdits";
 import { useCatalogTree } from "./useCatalogTree";
 
@@ -151,16 +152,16 @@ describe("optimistic mutations + rollback", () => {
   it("renameItem applies immediately and persists", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockResolvedValue(undefined);
-    await act(async () => { await result.current.renameItem("c1", "r1", "Renamed"); });
+    await act(async () => { await result.current.renameItem("c1", "r1", "Renamed", "r1"); });
     expect(result.current.tree[0].items[0].name).toBe("Renamed");
-    expect(ipc.collectionRenameItem).toHaveBeenCalledWith("c1", "r1", "Renamed");
+    expect(ipc.collectionRenameItem).toHaveBeenCalledWith("c1", "r1", "Renamed", "r1");
   });
 
   it("rolls back when the IPC call rejects", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockRejectedValue({ message: "boom" });
     await act(async () => {
-      await expect(result.current.renameItem("c1", "r1", "Renamed")).rejects.toBeTruthy();
+      await expect(result.current.renameItem("c1", "r1", "Renamed", "r1")).rejects.toBeTruthy();
     });
     expect(result.current.tree[0].items[0].name).toBe("r1"); // reverted
   });
@@ -233,7 +234,7 @@ describe("optimistic mutations + rollback", () => {
   it("emits a success toast when an operation with an ok label resolves", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockResolvedValue(undefined);
-    await act(async () => { await result.current.renameItem("c1", "r1", "Renamed"); });
+    await act(async () => { await result.current.renameItem("c1", "r1", "Renamed", "r1"); });
     expect(toast.success).toHaveBeenCalledWith('Renamed to "Renamed"');
   });
 
@@ -241,7 +242,7 @@ describe("optimistic mutations + rollback", () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockRejectedValue({ message: "boom" });
     await act(async () => {
-      await expect(result.current.renameItem("c1", "r1", "Renamed")).rejects.toBeTruthy();
+      await expect(result.current.renameItem("c1", "r1", "Renamed", "r1")).rejects.toBeTruthy();
     });
     expect(result.current.tree[0].items[0].name).toBe("r1"); // reverted
     expect(toast.error).toHaveBeenCalledWith('Couldn\'t rename "r1"');
@@ -287,14 +288,14 @@ describe("optimistic mutations + rollback", () => {
   it("renameCollection toasts the new name on success and the old name on failure", async () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionEdit).mockResolvedValue(undefined);
-    await act(async () => { await result.current.renameCollection("c1", "Renamed Col"); });
+    await act(async () => { await result.current.renameCollection("c1", "Renamed Col", "c1"); });
     expect(toast.success).toHaveBeenCalledWith('Renamed to "Renamed Col"');
     expect(ipc.collectionEdit).toHaveBeenCalledWith("c1", { field: "name", base: "c1", next: "Renamed Col" });
 
     const { result: r2 } = await loaded();
     vi.mocked(ipc.collectionEdit).mockRejectedValue({ message: "boom" });
     await act(async () => {
-      await expect(r2.current.renameCollection("c1", "Renamed Col")).rejects.toBeTruthy();
+      await expect(r2.current.renameCollection("c1", "Renamed Col", "c1")).rejects.toBeTruthy();
     });
     expect(toast.error).toHaveBeenCalledWith('Couldn\'t rename "c1"');
   });
@@ -320,9 +321,21 @@ describe("optimistic mutations + rollback", () => {
     const { result } = await loaded();
     vi.mocked(ipc.collectionRenameItem).mockRejectedValue({ type: "RecoveryRequired", message: "restart" });
     await act(async () => {
-      await expect(result.current.renameItem("c1", "r1", "Renamed")).rejects.toBeTruthy();
+      await expect(result.current.renameItem("c1", "r1", "Renamed", "r1")).rejects.toBeTruthy();
     });
     expect(catalogEdits.notices()).toEqual([expect.objectContaining({ key: "recovery", reload: false })]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("a tree action blocked by unreadable MCP settings points at the settings file", async () => {
+    const { result } = await loaded();
+    vi.mocked(ipc.collectionRenameItem).mockRejectedValue({ type: "ConfigCorrupt", message: "unreadable" });
+    await act(async () => {
+      await expect(result.current.renameItem("c1", "r1", "Renamed", "r1")).rejects.toBeTruthy();
+    });
+    expect(catalogEdits.notices()).toEqual([
+      { key: "settings", text: messages.catalog.edits.settingsUnreadable, reload: false },
+    ]);
     expect(toast.error).not.toHaveBeenCalled();
   });
 

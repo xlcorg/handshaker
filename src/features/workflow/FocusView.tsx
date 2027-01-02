@@ -94,9 +94,12 @@ export function FocusView({
     if (!saved || !isAutoName(saved.name, prev.service, prev.method)) return;
     const newName = suggestSaveTarget(next.service, next.method).requestName;
     if (newName === saved.name) return; // no-op if the auto-name is unchanged
-    void renameItem(origin.collectionId, origin.requestId, newName).catch(
-      () => {},
-    );
+    void renameItem(
+      origin.collectionId,
+      origin.requestId,
+      newName,
+      saved.name,
+    ).catch(() => {});
   };
 
   function reload() {

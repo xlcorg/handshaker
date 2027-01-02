@@ -84,7 +84,7 @@ export async function applyImport(paths: string[], fingerprint: string): Promise
     toast.success(copy.imported(added, updated));
     return result;
   } catch (e) {
-    if (!catalogEdits.handleRecovery(e)) toast.error(importError(e));
+    if (!catalogEdits.handleBlocked(e)) toast.error(importError(e));
     return null;
   }
 }

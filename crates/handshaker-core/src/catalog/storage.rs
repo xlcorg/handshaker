@@ -10,7 +10,10 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::{digest, storage_error, versions, walk, Code, Result, WireError};
+use super::{
+    digest, recovery_required, settings_unreadable, storage_error, versions, walk, Code, Result,
+    WireError,
+};
 use crate::{
     collections::{Collection, CollectionId, Item},
     error::CoreError,
@@ -379,6 +382,15 @@ pub fn recover(dir: &Path) -> std::result::Result<(), CoreError> {
     Ok(())
 }
 
+/// A failed commit either removed its journal, which allows later writes, or left
+/// it for startup to finish.
+fn unfinished(dir: &Path) -> WireError {
+    match require_ready(dir) {
+        Ok(()) => storage_error(),
+        Err(_) => recovery_required(),
+    }
+}
+
 pub fn commit(
     dir: &Path,
     map: &mut HashMap<CollectionId, Record>,
@@ -386,7 +398,7 @@ pub fn commit(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
     let profile = dir.parent().ok_or_else(storage_error)?;
-    require_ready(dir).map_err(|_| storage_error())?;
+    require_ready(dir).map_err(|_| recovery_required())?;
     versions::clean_staged(profile).map_err(|_| storage_error())?;
     for r in &batch.before {
         if map.get(&r.collection.id) != Some(r) {
@@ -408,7 +420,7 @@ pub fn commit(
         private(&root).map_err(|_| storage_error())?;
         private(&root.join("receipts")).map_err(|_| storage_error())?;
     }
-    let mut current = load_mcp_config(profile).map_err(|_| storage_error())?;
+    let mut current = load_mcp_config(profile).map_err(|_| settings_unreadable())?;
     // Resolving an empty allowlist can materialize an empty approvals map.
     // Leave an untouched disabled profile on disk exactly as it was.
     if !current.enabled
@@ -446,14 +458,14 @@ pub fn commit(
         })?;
     atomic_write_json(&pending(dir), &Envelope::new(&journal)).map_err(|_| {
         let _ = versions::clean_staged(profile);
-        storage_error()
+        unfinished(dir)
     })?;
     if let Some(files) = staged {
         publish_import(dir, &journal, files)
     } else {
         apply(dir, &journal)
     }
-    .map_err(|_| storage_error())?;
+    .map_err(|_| unfinished(dir))?;
     let batch = journal.batch;
     for old in batch.before {
         map.remove(&old.collection.id);

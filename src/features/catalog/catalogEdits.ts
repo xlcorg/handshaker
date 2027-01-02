@@ -7,7 +7,7 @@ import type {
 import { ipc } from "@/ipc/client";
 import { messages } from "@/lib/messages";
 import { replaceItemInTree } from "./treeEdit";
-import { findSavedRequest } from "./treeNav";
+import { findItemById, findSavedRequest } from "./treeNav";
 
 const m = messages.catalog.edits;
 
@@ -28,6 +28,8 @@ export interface EditTarget {
   field: EditField;
   /** Set for `request` only. */
   requestId?: string;
+  /** The renamed folder or request. Set for `name` only, which else is the collection's. */
+  itemId?: string;
 }
 
 export interface CatalogNotice {
@@ -62,7 +64,12 @@ interface Session {
   seed: number;
 }
 
-type Problem = "failed" | "unconfirmed" | "conflict" | "recovery";
+type Problem =
+  | "failed"
+  | "unconfirmed"
+  | "conflict"
+  | "configuration"
+  | "recovery";
 
 interface Host {
   tree: () => CollectionIpc[];
@@ -73,7 +80,7 @@ interface Host {
 class NoReply extends Error {}
 
 export function editKey(t: EditTarget): string {
-  return [t.collectionId, t.field, t.requestId].filter(Boolean).join("/");
+  return [t.collectionId, t.field, t.requestId ?? t.itemId].filter(Boolean).join("/");
 }
 
 /** Undefined when the target is missing. */
@@ -129,16 +136,18 @@ export function withReply<T>(reply: Promise<T>): Promise<T> {
   return Promise.race([reply, timeout]).finally(() => clearTimeout(timer));
 }
 
-function isRecoveryRequired(error: unknown): boolean {
-  return (error as IpcError | null)?.type === "RecoveryRequired";
-}
-
 function problemOf(error: unknown): Problem {
   if (error instanceof Error) return "unconfirmed";
-  if (isRecoveryRequired(error)) return "recovery";
-  return (error as IpcError | null)?.type === "CatalogConflict"
-    ? "conflict"
-    : "failed";
+  switch ((error as IpcError | null)?.type) {
+    case "RecoveryRequired":
+      return "recovery";
+    case "CatalogConflict":
+      return "conflict";
+    case "ConfigCorrupt":
+      return "configuration";
+    default:
+      return "failed";
+  }
 }
 
 const disconnected: Host = {
@@ -173,14 +182,13 @@ function notify(key: string, text: string, reload: boolean) {
 
 function labelOf(t: EditTarget): string {
   const tree = host.tree();
-  const collection =
-    tree.find((c) => c.id === t.collectionId)?.name ?? m.unknownCollection;
-  const item =
-    t.field === "request"
-      ? (findSavedRequest(tree, t.collectionId, t.requestId ?? "")?.name ??
-        m.fields.request)
-      : m.fields[t.field];
-  return m.target(item, collection);
+  const collection = tree.find((c) => c.id === t.collectionId);
+  const itemId = t.requestId ?? t.itemId;
+  const item = itemId && findItemById(collection?.items ?? [], itemId);
+  return m.target(
+    item ? item.name : m.fields[t.field],
+    collection?.name ?? m.unknownCollection,
+  );
 }
 
 const settled = (s: Session) => !s.sending && s.pending.length === 0;
@@ -456,11 +464,17 @@ export const catalogEdits = {
     emit();
   },
 
-  /** True when `error` means a pending commit. Every catalog write then waits for a
-   *  restart, and the notice replaces the caller's own message. */
-  handleRecovery(error: unknown): boolean {
-    if (!isRecoveryRequired(error)) return false;
-    pauseForRecovery();
+  /** True when a notice explains what blocks catalog writes and replaces the caller's
+   *  own message. A pending commit pauses every write until a restart. A conflict needs
+   *  the `target` that has to be reloaded. */
+  handleBlocked(error: unknown, target?: EditTarget): boolean {
+    const problem = problemOf(error);
+    if (problem === "recovery") pauseForRecovery();
+    else if (problem === "configuration")
+      notify("settings", m.settingsUnreadable, false);
+    else if (problem === "conflict" && target)
+      notify(editKey(target), m.conflict(labelOf(target)), true);
+    else return false;
     emit();
     return true;
   },

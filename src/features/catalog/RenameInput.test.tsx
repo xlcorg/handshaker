@@ -15,7 +15,7 @@ describe("RenameInput", () => {
     const input = screen.getByLabelText("rename-input");
     fireEvent.change(input, { target: { value: "  new  " } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(onCommit).toHaveBeenCalledWith("new");
+    expect(onCommit).toHaveBeenCalledWith("new", "old");
     expect(onCancel).not.toHaveBeenCalled();
   });
 
@@ -35,5 +35,19 @@ describe("RenameInput", () => {
     fireEvent.blur(screen.getByLabelText("rename-input"));
     expect(onCommit).not.toHaveBeenCalled();
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("commits with the value it opened with after `initial` changes", () => {
+    const onCommit = vi.fn();
+    const onCancel = vi.fn();
+    const { rerender } = render(<RenameInput initial="old" onCommit={onCommit} onCancel={onCancel} />);
+    rerender(<RenameInput initial="remote" onCommit={onCommit} onCancel={onCancel} />);
+    const input = screen.getByLabelText("rename-input");
+    fireEvent.blur(input);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "new" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCommit).toHaveBeenCalledWith("new", "old");
   });
 });

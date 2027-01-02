@@ -111,7 +111,10 @@ pub fn mcp_config_path(data_dir: &Path) -> PathBuf {
 /// A corrupt file is an error (it is not quarantined — callers that must not
 /// write the disk, the MCP server among them, keep the file where it is).
 pub fn load_mcp_config(data_dir: &Path) -> Result<McpConfig, CoreError> {
-    read_json_or_default(&mcp_config_path(data_dir))
+    read_json_or_default(&mcp_config_path(data_dir)).map_err(|err| match err {
+        CoreError::Persistence(detail) => CoreError::ConfigCorrupt(detail),
+        other => other,
+    })
 }
 
 /// Atomically replace `mcp_config.json`. Not for the MCP server.
@@ -210,7 +213,7 @@ mod tests {
         let raw = r#"{"schema_version":99,"data":{"enabled":true}}"#;
         std::fs::write(&path, raw).unwrap();
         let err = load_mcp_config(dir.path()).unwrap_err();
-        assert!(matches!(err, CoreError::Persistence(ref m) if m.contains("unsupported schema")));
+        assert!(matches!(err, CoreError::ConfigCorrupt(ref m) if m.contains("unsupported schema")));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     }
 

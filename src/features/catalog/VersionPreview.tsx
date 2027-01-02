@@ -62,7 +62,7 @@ export function VersionPreview({ version, busy, setBusy, onBack, onClose }: Prop
       toast.success(copy ? m.restored : reset ? m.resetDone : m.switched);
       onClose();
     } catch (err) {
-      catalogEdits.handleRecovery(err);
+      catalogEdits.handleBlocked(err);
       setPreview(null);
       setWarning(historyError(err, m.restoreFailed));
       setRefresh((n) => n + 1);

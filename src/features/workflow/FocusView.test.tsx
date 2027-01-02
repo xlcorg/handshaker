@@ -426,7 +426,7 @@ describe("FocusView auto-rename on method change", () => {
       expect(screen.getByText("CALL:DeleteX")).toBeInTheDocument(),
     );
     expect(cat.renameItem).toHaveBeenCalledTimes(1);
-    expect(cat.renameItem).toHaveBeenCalledWith("c1", "r1", "DeleteX");
+    expect(cat.renameItem).toHaveBeenCalledWith("c1", "r1", "DeleteX", "GetX");
     expect(cat.moveItem).not.toHaveBeenCalled();
   });
 
@@ -531,7 +531,7 @@ describe("FocusView saved method confirmation", () => {
       expect(screen.getByText("CALL:DeleteX")).toBeInTheDocument(),
     );
     expect(cat.renameItem).toHaveBeenCalledTimes(1);
-    expect(cat.renameItem).toHaveBeenCalledWith("c1", "r1", "DeleteX");
+    expect(cat.renameItem).toHaveBeenCalledWith("c1", "r1", "DeleteX", "GetX");
     expect(ipc.grpcContractRead).toHaveBeenCalled();
   });
 

@@ -335,12 +335,14 @@ export async function collectionAddItem(
   if (r.status === "error") throw r.error;
 }
 
+/** Rejects with `CatalogConflict` if the item's live name is no longer `base`. */
 export async function collectionRenameItem(
   collectionId: string,
   itemId: string,
   name: string,
+  base: string,
 ): Promise<void> {
-  const r = await commands.collectionRenameItem(collectionId, itemId, name);
+  const r = await commands.collectionRenameItem(collectionId, itemId, name, base);
   if (r.status === "error") throw r.error;
 }
 

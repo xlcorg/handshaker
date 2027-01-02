@@ -1,6 +1,7 @@
 //! Profile-local catalog management. No network, reflection or secret resolution.
+pub mod coordinator;
 mod edit;
-pub mod history;
+mod history;
 mod policy;
 mod read;
 pub mod schema;
@@ -17,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     agent_wire::{WireError, WireErrorCode as Code},
     collections::{Collection, CollectionStore, Item},
+    error::CoreError,
     mcp::McpConfig,
 };
 use policy::{CatalogPolicy, Denial};
@@ -77,6 +79,17 @@ fn storage_error() -> WireError {
         "Catalog storage unavailable. Reconcile the profile before trying another change.",
     )
 }
+/// An unfinished commit. Only startup recovery can resolve it, so suggest nothing else.
+pub fn recovery_required() -> WireError {
+    WireError::new(Code::Storage, CoreError::RecoveryRequired.to_string())
+}
+/// Omit the parser's detail, which can quote the file.
+pub fn settings_unreadable() -> WireError {
+    WireError::new(
+        Code::ConfigCorrupt,
+        "Cannot read MCP settings. Check mcp_config.json in the Handshaker data directory.",
+    )
+}
 fn id(v: &Value) -> Result<Uuid> {
     v.as_str()
         .and_then(|s| Uuid::parse_str(s).ok())
@@ -100,10 +113,12 @@ fn walk<'a>(items: &'a [Item], f: &mut impl FnMut(&'a Item)) {
     }
 }
 
-/// Changes are published only by the owner of the profile lock, after persistence.
+/// Changes are published only by the [`coordinator`], after persistence.
 #[derive(Debug)]
 pub struct Outcome {
     pub reply: Value,
+    /// The catalog or its current history point changed in storage.
+    pub committed: bool,
     pub changed: Vec<Uuid>,
     pub removed: Vec<Uuid>,
 }
@@ -111,14 +126,15 @@ impl Outcome {
     fn plain(reply: Value) -> Self {
         Self {
             reply,
+            committed: false,
             changed: vec![],
             removed: vec![],
         }
     }
 }
 
-/// Call with the profile lock held. The caller also holds it for GUI writes and grants.
-pub fn execute(
+/// Only the [`coordinator`] calls this, with the profile lock held.
+pub(crate) fn execute(
     dir: &Path,
     store: &dyn CollectionStore,
     mut config: McpConfig,
@@ -235,8 +251,10 @@ pub fn execute(
         reason: tool.into(),
     };
     store.commit_catalog(batch, cancelled)?;
+    // An unchanged edit only stores its receipt for a retry.
     Ok(Outcome {
         reply,
+        committed: !noop,
         changed,
         removed,
     })
@@ -261,5 +279,7 @@ fn reconcile_grants(
     }
     granted - config.allowed_request_ids.len()
 }
+#[cfg(test)]
+mod coordinator_tests;
 #[cfg(test)]
 mod tests;

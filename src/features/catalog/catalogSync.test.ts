@@ -131,6 +131,35 @@ it("applies an import over an older reload, whichever of them was requested firs
   }
 });
 
+it("publishes a new tree for a change of history alone and keeps unsaved input", async () => {
+  let change!: (event: CatalogChanged) => void;
+  events.changed.mockImplementation(async (fn) => {
+    change = fn;
+    return vi.fn();
+  });
+  events.presence.mockResolvedValue(vi.fn());
+  events.snapshot
+    .mockResolvedValueOnce({ revision: 1, collections: [root("one")] })
+    .mockResolvedValue({ revision: 2, collections: [] });
+  const watch = connect();
+  try {
+    await watch.ready;
+    const before = tree;
+    const target = { collectionId: "one", field: "description" } as const;
+    catalogEdits.open(target, null);
+    catalogEdits.edit("one/description", "typed");
+    change({ revision: 2, changed_ids: [], removed_ids: [] });
+    await vi.waitFor(() => expect(tree).not.toBe(before));
+    expect(events.snapshot).toHaveBeenLastCalledWith([]);
+    expect(tree).toEqual(before);
+    expect(catalogEdits.status("one/description")).toBe("saving");
+    expect(catalogEdits.current(target)).toBe("typed");
+  } finally {
+    watch.stop();
+    catalogEdits.reset();
+  }
+});
+
 it("reports a failed or unanswered refresh once and keeps the queue going", async () => {
   vi.useFakeTimers();
   events.changed.mockResolvedValue(vi.fn());

@@ -169,7 +169,7 @@ fn catalog_limit_is_global_and_shared_objects_survive_pruning() {
     let mut index = Index::read(dir).unwrap();
     index.prune(50, 1);
     assert_eq!(index.versions.len(), 2);
-    clear(dir).unwrap();
+    clear(dir, || {}).unwrap();
     assert_files_removed(dir, 0);
     assert!(initialized(dir).unwrap());
     assert!(list(dir).unwrap().is_empty());
@@ -476,7 +476,7 @@ fn legacy_snapshot_requires_its_exact_committed_receipt_and_is_exempt_from_pruni
     let mut index = Index::read(dir).unwrap();
     index.prune(1, 1);
     assert_eq!(index.versions[1].kind, "legacy");
-    clear(dir).unwrap();
+    clear(dir, || {}).unwrap();
     assert!(!payload(dir, committed).exists());
     storage::remove(&index_path(dir)).unwrap();
     assert!(list(dir).unwrap().is_empty());

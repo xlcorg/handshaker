@@ -157,9 +157,9 @@ A malformed call envelope or unknown tool produces a JSON-RPC error. For a known
 | `Unauthorized`, `ProtocolMismatch` | The handshake failed. Token access or owner verification failures also return `Unauthorized`. |
 | `FrameTooLarge`, `ResultTooLarge` | The call frame or result is too large. The proxy rejects an oversized outgoing call before sending it. |
 | `AppNotRunning`, `ConnectionLost` | The selected profile has no listening endpoint, or an established connection dropped. The proxy generates these codes. |
-| `ConfigCorrupt`, `Storage`, `Internal` | The configuration is corrupt or incompatible, data access failed, or an internal failure occurred. |
+| `ConfigCorrupt`, `Storage`, `Internal` | The configuration is corrupt or incompatible, data access failed or a catalog change awaits recovery, or an internal failure occurred. |
 
-If the app finds a corrupt configuration while reading `welcome.limits` during the handshake, it returns `rejected` with `ConfigCorrupt`. A disconnect caused by a malformed frame may surface as `ConnectionLost` at the proxy.
+If the app finds a corrupt configuration while reading `welcome.limits` during the handshake, it returns `rejected` with `ConfigCorrupt`. If a catalog change awaits recovery, the handshake and every call return `Storage` with advice to restart Handshaker. The app checks this before it reads the configuration. A disconnect caused by a malformed frame may surface as `ConnectionLost` at the proxy.
 
 The proxy never automatically retries a transmitted `Call`. If the connection drops after transmission of `send_request` begins, the proxy returns `ConnectionLost` with the message “Lost connection to Handshaker. The request may have been executed.” A timeout or cancellation after transmission can also leave the remote outcome unknown. The same applies to `ResultTooLarge` after the service has responded. A later call can use a new session.
 

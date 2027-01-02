@@ -5,6 +5,9 @@ const variableResolution = {
   cycle: (chain: string[]) => `Cycle: ${chain.join(" → ")}`,
 } as const;
 
+const mcpSettingsUnreadable =
+  "MCP settings are unreadable. Check mcp_config.json in the Handshaker data directory.";
+
 /**
  * Centralized, English-first UI copy. Direct-import (no t() / runtime i18n yet) — a
  * small vertical slice to validate the approach before wider migration. Typed
@@ -198,6 +201,9 @@ export const messages = {
       conflict: (target: string) => `${target} — The saved value changed or was removed. Reload before editing it again.`,
       recovery:
         "Restart Handshaker to recover the pending catalog change. Collection changes are paused until then. You can still send requests.",
+      configuration: (target: string) =>
+        `${target} — Save failed. ${mcpSettingsUnreadable}`,
+      settingsUnreadable: `Couldn't change the collections. ${mcpSettingsUnreadable}`,
       refreshFailed: "Couldn't refresh the collections. Reload to see the saved values.",
       reload: "Reload",
       dismiss: "Dismiss",
@@ -1024,6 +1030,8 @@ export const messages = {
       badge: "MCP",
       loadFailed: "Couldn't load MCP settings.",
       saveFailed: "Couldn't save MCP settings.",
+      unreadable: mcpSettingsUnreadable,
+      recovery: "Restart Handshaker to recover the pending catalog change. MCP is paused until then.",
       loading: "Loading MCP settings…",
     },
   },

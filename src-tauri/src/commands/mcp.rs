@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use handshaker_core::catalog::storage::{bind, execution_keys};
 use handshaker_core::collections::Item;
 use handshaker_core::error::CoreError;
-use handshaker_core::mcp::{environment_id, load_mcp_config, mcp_config_path, store_mcp_config};
+use handshaker_core::mcp::{environment_id, mcp_config_path, store_mcp_config};
 use tauri::State;
 use uuid::Uuid;
 
@@ -23,12 +23,11 @@ impl AppState {
     /// Load the config, create the default file when it is missing, and prune
     /// ids that no longer name an environment or a saved request.
     pub fn mcp_config_get_impl(&self) -> Result<McpConfigStateIpc, CoreError> {
-        let _guard = self.mcp_lock.lock().expect("mcp config lock");
-        handshaker_core::catalog::storage::require_ready(&self.data_dir.join("collections"))?;
+        let profile = self.catalog.begin()?;
         let (env_ids, request_ids, environments) = self.mcp_allowlist_snapshot();
         let path = mcp_config_path(&self.data_dir);
         let missing = !path.exists();
-        let loaded = load_mcp_config(&self.data_dir)?;
+        let loaded = profile.settings()?;
         let keys = execution_keys(&self.collection_store.catalog_snapshot());
         let mut normalized = normalize_mcp_config(loaded.clone(), &env_ids, &request_ids);
         bind(&mut normalized, &keys);
@@ -46,11 +45,9 @@ impl AppState {
     }
 
     /// Normalize `config` against the current stores and replace the file.
-    /// The guard is the same `Mutex` style as the other storage fields: taken
-    /// for the read-modify-write and released before the command returns.
+    /// Holds the profile through the read-modify-write.
     pub fn mcp_config_set_impl(&self, config: McpConfigIpc) -> Result<McpConfigIpc, CoreError> {
-        let _guard = self.mcp_lock.lock().expect("mcp config lock");
-        handshaker_core::catalog::storage::require_ready(&self.data_dir.join("collections"))?;
+        let profile = self.catalog.begin()?;
         let (env_ids, request_ids, _) = self.mcp_allowlist_snapshot();
         if config
             .catalog_revision
@@ -64,9 +61,7 @@ impl AppState {
         let mut normalized = normalize_mcp_config(config.into_core(), &env_ids, &request_ids);
         if normalized.approvals.is_none() {
             normalized.approvals = Some(
-                load_mcp_config(&self.data_dir)?
-                    .approvals
-                    .unwrap_or_default(),
+                profile.settings()?.approvals.unwrap_or_default(),
             );
         }
         bind(&mut normalized, &keys);
@@ -227,7 +222,7 @@ mod tests {
     use handshaker_core::collections::template::{GrpcTemplate, RequestTemplate};
     use handshaker_core::collections::{Collection, Folder, Item, SavedRequest};
     use handshaker_core::env::Environment;
-    use handshaker_core::mcp::McpConfig;
+    use handshaker_core::mcp::{load_mcp_config, McpConfig};
     use indexmap::IndexMap;
 
     fn request(id: u128, name: &str) -> Item {

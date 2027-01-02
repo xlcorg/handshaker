@@ -202,8 +202,9 @@ export function SidebarShell({
           onEditingChange={setEditingId}
           onOpenRequest={(collectionId, req) => openRequest(collectionId, req)}
           onOpenCollection={onOpenCollection ?? (() => {})}
-          onRenameItem={cat.renameItem}
-          onRenameCollection={cat.renameCollection}
+          // The catalog reports a failed rename itself.
+          onRenameItem={(...edit) => void cat.renameItem(...edit).catch(() => {})}
+          onRenameCollection={(...edit) => void cat.renameCollection(...edit).catch(() => {})}
           onDuplicateItem={cat.duplicateItem}
           onDeleteItem={cat.deleteItem}
           onDeleteCollection={cat.deleteCollection}

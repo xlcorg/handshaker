@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use handshaker_core::agent::endpoint::{self, token_path};
-use handshaker_core::agent_wire::{ClientFrame, ServerFrame, Welcome, WireErrorCode};
-use handshaker_core::collections::CollectionStore;
+use handshaker_core::agent_wire::{ClientFrame, Rejected, ServerFrame, Welcome, WireErrorCode};
+use handshaker_core::catalog::coordinator::{ChangeSink, Coordinator};
 use handshaker_core::env::EnvironmentStore;
 use handshaker_core::grpc::ContractRead;
 use handshaker_core::history::FileHistoryStore;
@@ -60,10 +60,10 @@ pub trait AgentSink: Send + Sync {
 #[derive(Clone)]
 pub struct SharedDeps {
     pub data_dir: PathBuf,
-    pub mcp_lock: Arc<Mutex<()>>,
+    /// Shared with desktop commands.
+    pub catalog: Arc<Coordinator>,
     pub sender: Arc<Sender>,
     pub contract_read: Arc<ContractRead>,
-    pub collections: Arc<dyn CollectionStore>,
     pub envs: Arc<dyn EnvironmentStore>,
     pub history: Arc<FileHistoryStore>,
 }
@@ -175,12 +175,6 @@ impl AgentHub {
 
     pub fn catalog_revision(&self) -> u64 {
         self.inner.catalog_revision.load(Ordering::Acquire)
-    }
-    pub fn catalog_changed(&self, changed: Vec<Uuid>, removed: Vec<Uuid>) {
-        let rev = self.inner.catalog_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Some(sink) = self.sink() {
-            sink.catalog_changed(rev, changed, removed)
-        }
     }
     pub fn history_changed(&self, revision: u32) {
         if let Some(sink) = self.sink() {
@@ -304,6 +298,15 @@ impl AgentHub {
     }
 }
 
+impl ChangeSink for AgentHub {
+    fn catalog_changed(&self, changed: Vec<Uuid>, removed: Vec<Uuid>) {
+        let rev = self.inner.catalog_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(sink) = self.sink() {
+            sink.catalog_changed(rev, changed, removed)
+        }
+    }
+}
+
 fn snaps(table: &Table) -> Vec<SessionSnap> {
     let mut sessions: Vec<SessionSnap> = table
         .sessions
@@ -319,8 +322,8 @@ fn snaps(table: &Table) -> Vec<SessionSnap> {
 }
 
 pub async fn serve(hub: Arc<AgentHub>, deps: SharedDeps) -> ServeStatus {
-    let deps_for_reader = deps.clone();
-    hub.set_enabled_reader(Arc::new(move || dispatch::mcp_enabled(&deps_for_reader)));
+    let data_dir = deps.data_dir.clone();
+    hub.set_enabled_reader(Arc::new(move || dispatch::mcp_enabled(&data_dir)));
     #[cfg(unix)]
     {
         serve_unix(hub, deps).await
@@ -573,15 +576,8 @@ where
     }
     let limits = match load_limits(&deps, false) {
         Ok(snap) => snap.wire(),
-        Err(()) => {
-            let _ = write_frame(
-                &mut write,
-                &rejected(
-                    handshaker_core::agent_wire::WireErrorCode::ConfigCorrupt,
-                    "MCP config is unreadable",
-                ),
-            )
-            .await;
+        Err(error) => {
+            let _ = write_frame(&mut write, &ServerFrame::Rejected(Rejected { error })).await;
             return;
         }
     };
@@ -688,12 +684,8 @@ async fn handle_frame(
     let include_requests = !matches!(&call.call, handshaker_core::agent_wire::CallRequest::Catalog { .. });
     let snap = match load_limits(deps, include_requests) {
         Ok(snap) => snap,
-        Err(()) => {
-            reply.send(err_reply(
-                id,
-                WireErrorCode::ConfigCorrupt,
-                "MCP config is unreadable",
-            ));
+        Err(error) => {
+            reply.send(frame::error_reply(id, error));
             return true;
         }
     };
@@ -742,14 +734,11 @@ async fn handle_frame(
             let result = tokio::select! {
                 biased;
                 _ = notify.notified() => Err(handshaker_core::agent_wire::WireError::new(WireErrorCode::Cancelled, "Cancelled")),
-                value = catalog::execute(deps, hub, tool, arguments) => value,
+                value = catalog::execute(deps, tool, arguments) => value,
             };
             guard.frame = Some(match result {
                 Ok(value) => frame::ok_reply(id, value),
-                Err(error) => ServerFrame::Reply(handshaker_core::agent_wire::Reply {
-                    id,
-                    outcome: handshaker_core::agent_wire::Outcome::Err { error },
-                }),
+                Err(error) => frame::error_reply(id, error),
             });
             return;
         }

@@ -1,16 +1,16 @@
-//! Desktop transactions and recovery. The caller holds the profile lock across
-//! reading the live catalog, validating the selection and publishing the result.
+//! Desktop transactions and recovery. The [`super::coordinator`] holds the profile
+//! lock across reading the live catalog, validating the selection and publishing.
 use super::{
     digest, edit, policy,
     storage::{self, Batch, Receipt, Record},
-    versions, walk, Outcome,
+    versions, walk, Code, Outcome,
 };
 use crate::{
     auth::SavedAuthConfig,
     collections::{Collection, CollectionStore, Item},
     env::{Environment, EnvironmentStore},
     error::CoreError,
-    mcp::{load_mcp_config, McpConfig},
+    mcp::{load_mcp_config, mcp_config_path, McpConfig},
 };
 use serde_json::Value;
 use std::{
@@ -255,6 +255,7 @@ impl Transaction {
             outcome: Outcome {
                 changed,
                 removed,
+                committed: false,
                 reply: Value::Null,
             },
         })
@@ -265,7 +266,7 @@ impl Transaction {
     }
 
     fn publish(
-        self,
+        mut self,
         profile: &Path,
         store: &dyn CollectionStore,
         reason: &str,
@@ -297,8 +298,15 @@ impl Transaction {
             // A rolled back import removes its journal, so later writes can go on.
             storage::require_ready(&profile.join("collections"))
                 .err()
-                .unwrap_or(CoreError::Persistence(err.message))
+                .unwrap_or_else(|| match err.code {
+                    Code::Conflict => CoreError::CatalogConflict,
+                    Code::ConfigCorrupt => {
+                        CoreError::ConfigCorrupt(mcp_config_path(profile).display().to_string())
+                    }
+                    _ => CoreError::Persistence(err.message),
+                })
         })?;
+        self.outcome.committed = true;
         Ok(self.outcome)
     }
 }
@@ -359,7 +367,7 @@ fn prepare_desktop(
         let r = live
             .iter()
             .find(|r| r.collection.id == c.id && r.collection == c)
-            .ok_or_else(|| invalid("The collection changed. Review your edits."))?;
+            .ok_or(CoreError::CatalogConflict)?;
         if !seen.insert(c.id) {
             return Err(invalid("Duplicate collection in transaction."));
         }

@@ -199,6 +199,8 @@ Catalog denials distinguish missing access from protected inputs. For example, `
 | Missing visible node, invalid parent, duplicate reference, cycle or unknown field | `NotFound` or `InvalidArgument` |
 | Stale revision, cursor, operation ID reused with different arguments, or changed import artifact | `Conflict`. Read the current state before replanning. |
 | Old app or oversized input | `ProtocolMismatch` or `FrameTooLarge` before dispatch. The limit is 8 MiB for the complete IPC frame. |
+| Pending catalog recovery | JSON-RPC `-32603` with `data.code: "Storage"` and advice to restart Handshaker. It takes precedence over settings and revision problems and blocks the handshake and every tool, including reads. |
+| Unreadable MCP settings | JSON-RPC `-32603` with `data.code: "ConfigCorrupt"`. Check `mcp_config.json` in the data directory. |
 | Snapshot or storage failure | JSON-RPC `-32603` with `data.code: "Storage"`. No write proceeds without its required backup. |
 | Cancellation or lost reply | Before commit, stop without publishing a change. Once commit starts, finish it or recover it. `ConnectionLost` means the outcome may be unknown. Never replay a write automatically. |
 
@@ -234,7 +236,7 @@ The [MCP configuration](../crates/handshaker-core/src/mcp.rs) binds each approve
 
 An agent edit limited to fields, names or sibling order keeps a single recovery copy per affected collection outside the timeline. The next agent change to that collection replaces the copy. A user can choose **Save version** before asking for several edits. Recovery IDs expire when their snapshots are replaced, cleared or pruned. A retry of the original operation can still return its original receipt.
 
-Private snapshots under `agent-catalog/versions` may contain credentials. The profile keeps a metadata index in `agent-catalog/history.json` and MCP outcomes under `agent-catalog/receipts`. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Check the original operation ID before submitting another change.
+Private snapshots under `agent-catalog/versions` may contain credentials. The profile keeps a metadata index in `agent-catalog/history.json` and MCP outcomes under `agent-catalog/receipts`. The app writes `collections/.catalog-commit` before publishing a batch. Startup finishes any pending publication before loading the collection files. If storage fails after that point, repair the storage problem and restart the app. Until then the app pauses every catalog write, including unchanged saves, and all MCP access. Inspection in the desktop app and Send stay available. A failed import that rolls back completely removes `collections/.catalog-commit`, so later writes can continue. An interrupted rollback leaves it in place. A missing reply proves neither outcome. Check the original operation ID before submitting another change.
 
 ## Planned MCP restore and file transfer
 

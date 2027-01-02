@@ -54,10 +54,9 @@ pub fn install(app: &AppHandle) {
         let hub = state.agent.clone();
         let deps = SharedDeps {
             data_dir: state.data_dir.clone(),
-            mcp_lock: state.mcp_lock.clone(),
+            catalog: state.catalog.clone(),
             sender: state.sender.clone(),
             contract_read: state.contract_read.clone(),
-            collections: state.collection_store.clone(),
             envs: state.env_store.clone(),
             history: state.history_store.clone(),
         };

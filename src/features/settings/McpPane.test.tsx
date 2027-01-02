@@ -198,4 +198,25 @@ describe("McpPane", () => {
       }),
     );
   });
+
+  it.each([
+    ["RecoveryRequired", t.recovery],
+    ["ConfigCorrupt", t.unreadable],
+    ["Persistence", t.loadFailed],
+  ])("explains a failed load with %s", async (type, text) => {
+    api.mcpConfigGet.mockRejectedValue({ type, message: "detail" });
+    renderPane();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
+  it("keeps the restart advice when a save and its reload both hit a pending commit", async () => {
+    const user = userEvent.setup();
+    renderPane();
+    const master = await screen.findByRole("switch", { name: t.enableTitle });
+    const pending = { type: "RecoveryRequired", message: "restart" };
+    api.mcpConfigSet.mockRejectedValue(pending);
+    api.mcpConfigGet.mockRejectedValue(pending);
+    await user.click(master);
+    expect(await screen.findByText(t.recovery)).toBeInTheDocument();
+  });
 });

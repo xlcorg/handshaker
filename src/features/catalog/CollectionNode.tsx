@@ -88,9 +88,9 @@ export function CollectionNode({ col, cb }: CollectionNodeProps) {
           {editing ? (
             <RenameInput
               initial={col.name}
-              onCommit={(name) => {
+              onCommit={(name, base) => {
                 cb.onEditingChange(null);
-                cb.onRenameCollection(col.id, name);
+                cb.onRenameCollection(col.id, name, base);
               }}
               onCancel={() => cb.onEditingChange(null)}
             />

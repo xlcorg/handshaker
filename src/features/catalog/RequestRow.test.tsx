@@ -145,7 +145,7 @@ describe("RequestRow", () => {
     fireEvent.change(input, { target: { value: "New" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onEditingChange).toHaveBeenCalledWith(null);
-    expect(onRenameItem).toHaveBeenCalledWith("c1", "r1", "New");
+    expect(onRenameItem).toHaveBeenCalledWith("c1", "r1", "New", "Old");
   });
 
   it("menu Delete requests deletion via onRequestDeleteItem", async () => {
